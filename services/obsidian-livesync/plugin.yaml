@@ -78,6 +78,14 @@ services:
       # at ~0 idle CPU if nothing writes to notes/ on the host side.
       CHOKIDAR_USEPOLLING: "1"
       CHOKIDAR_INTERVAL: "60000"
+      # Delete guard (delete-guard.ts): a file that vanishes from notes/ reaches CouchDB as a
+      # deletion only after it has stayed absent for HOLD_MS, with the mount still listing files.
+      # More than BURST_LIMIT files vanishing within one hold is treated as a lost mount (a host
+      # shutdown or file-sharing restart looks exactly like that): nothing is deleted and the
+      # bridge restarts through its mount-readiness gate. Raise BURST_LIMIT for one run to delete
+      # more files than that from the host side in a single sweep.
+      LSB_DELETE_HOLD_MS: "30000"
+      LSB_DELETE_BURST_LIMIT: "500"
     volumes:
       # The vault's notes/ subfolder <-> the bridge's storage root. Same MEMORY_VAULT_PATH the
       # memory-vault MCP (RW) and rag-ingestion (RO) mount, so notes land in the ONE shared vault

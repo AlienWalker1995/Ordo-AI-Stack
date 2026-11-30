@@ -9,6 +9,9 @@ scripts/llamacpp/run-llama-server.sh text eol=lf
 # 2026-10-15), patches stop applying, and spliced skill markdown mixes endings. One rule for the
 # directory, so a new file is covered without an edit here (tests/test_image_contexts_lf.py).
 services/hermes/** text=auto eol=lf
+# The notes bridge's context too: its TypeScript (the delete guard, the build-time patches) is
+# compiled inside the image, and the image tag is a hash of these bytes.
+services/obsidian-livesync/** text=auto eol=lf
 
 # Bind-mounted into Linux containers as an executable (the trainer venv-python
 # lease seam) — a CRLF shebang (`python3\r`) breaks exec on Windows checkouts.
