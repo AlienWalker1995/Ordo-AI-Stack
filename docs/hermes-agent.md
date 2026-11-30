@@ -209,8 +209,8 @@ in the `agent` container (upstream's s6 `dashboard` service, `HERMES_DASHBOARD=1
 
 The image is upstream's published `nousresearch/hermes-agent` plus this stack's layer, and it never modifies Hermes: stack behavior is configuration in the boot hook, the `ops-router` plugin, the repo-owned ComfyUI skill notes and the seed `SOUL.md`. The base is pinned by digest in `services/hermes/Dockerfile`, next to `HERMES_PINNED_SHA` (the upstream commit that digest was built from; the build fails if they disagree). To upgrade:
 
-1. `docker buildx imagetools inspect nousresearch/hermes-agent:stable` for the new digest; pull it and read `revision` from `/etc/hermes/image-provenance.json`.
-2. Replace the digest and `HERMES_PINNED_SHA` together in `services/hermes/Dockerfile`, and commit.
+1. `docker buildx imagetools inspect nousresearch/hermes-agent:v<release>` for the new digest (upstream publishes a tag per release); pull it and read `revision` from `/etc/hermes/image-provenance.json`.
+2. Replace the tag, the digest and `HERMES_PINNED_SHA` together in `services/hermes/Dockerfile`, and commit.
 3. `ordo apply` from the repo root (it builds the image, renders and recreates `agent`).
 
 Upstream migrates `config.yaml` on the first boot of a new release and logs each change; read `docker logs ordo-agent-1` after an upgrade.

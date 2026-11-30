@@ -32,8 +32,11 @@ SITE = {"BASE_PATH": "/srv/ordo", "DATA_PATH": "/srv/ordo/data"}
 # open_webui/models/config.py (Config.persistent_enabled_for) before this pin moves.
 # v0.12.5: ENABLE_PERSISTENT_CONFIG and persistent_enabled_for are unchanged from v0.12.3; config.py
 # gains only a DICT_CONFIG_KEY_ALIASES entry for rag.mistral_ocr_params (re-checked 2026-11-02).
-VERIFIED_IMAGE = ("ghcr.io/open-webui/open-webui:v0.12.5"
-                  "@sha256:03443b8de6b617da9d900edd09b4bf1cb0ddbfdcba6afb42c548336a0b821ded")
+# v0.13.5: ENABLE_PERSISTENT_CONFIG and persistent_enabled_for are unchanged from v0.12.5; in
+# models/config.py only Config.get and Config.get_many changed (an optional db session argument)
+# (re-checked 2026-11-30).
+VERIFIED_IMAGE = ("ghcr.io/open-webui/open-webui:v0.13.5"
+                  "@sha256:e0dc5a8bf5c71cadf339d1e7b9408b357da75fb2854f82cad57a1609fadf2a22")
 
 
 def _render(plugins: list[str]):
