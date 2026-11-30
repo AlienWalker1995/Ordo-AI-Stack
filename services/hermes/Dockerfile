@@ -8,17 +8,17 @@
 # helper scripts. A Hermes behavior that configuration cannot express is an
 # upstream issue, not a local patch.
 #
-# Upstream pin: nousresearch/hermes-agent:stable at v0.23.0 (2026-11-05), by digest. Docker Hub
-# carries no per-release tag, so the digest IS the pin. HERMES_PINNED_SHA names the upstream commit
-# that digest was built from, and the build asserts it against the image's own provenance
+# Upstream pin: nousresearch/hermes-agent:v0.23.5 (2026-11-27), by release tag and digest (the
+# digest :stable pointed at on 2026-11-30). HERMES_PINNED_SHA names the upstream commit that digest
+# was built from, and the build asserts it against the image's own provenance
 # (/etc/hermes/image-provenance.json), so the two cannot disagree. scripts/stack_monitor.py reads
 # HERMES_PINNED_SHA + HERMES_REPO (its `<X>_PINNED_SHA` convention) to report releases behind.
-# To bump: resolve the new :stable digest (`docker buildx imagetools inspect
-# nousresearch/hermes-agent:stable`), read `revision` from that file in the pulled image, and
-# replace both values together.
-ARG HERMES_PINNED_SHA=2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19
+# To bump: resolve the release tag's digest (`docker buildx imagetools inspect
+# nousresearch/hermes-agent:v<release>`), read `revision` from that file in the pulled image, and
+# replace the tag, the digest and HERMES_PINNED_SHA together.
+ARG HERMES_PINNED_SHA=a428f5344f777ccafe389c79d5b09384abef1437
 ARG HERMES_REPO=https://github.com/NousResearch/hermes-agent.git
-FROM nousresearch/hermes-agent:stable@sha256:adb7890916de63245523492be8f68f9d2095fecbec4e2a6dab7960381f0fc002
+FROM nousresearch/hermes-agent:v0.23.5@sha256:bc79a80fc9cb97521f4380c5d5b2ad88e2469e50fc1d5027339bbb42cc206854
 ARG HERMES_PINNED_SHA
 
 USER root
