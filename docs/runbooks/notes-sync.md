@@ -91,9 +91,30 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
 - **Bridge stuck "waiting for CouchDB"** - CouchDB isn't up/healthy yet, or `COUCHDB_PASSWORD`
   mismatch between `couchdb` and `livesync-bridge` (both read it from `secrets.env`). Check
   `docker logs ordo-couchdb-1`.
-- **AI/host-written notes not syncing to devices** - the bridge polls bind mounts every 3s
-  (`CHOKIDAR_INTERVAL`); a note pre-existing at bridge start is caught by the offline scan on
-  (re)start. Live host writes need `CHOKIDAR_USEPOLLING=1` (default on).
+- **AI/host-written notes not syncing to devices** - the bridge polls the bind mount
+  (`CHOKIDAR_INTERVAL`, 60s); live host writes need `CHOKIDAR_USEPOLLING=1` (default on). A file
+  changed while the bridge was down syncs the next time it is touched (the offline scan is off: it
+  read a not-yet-mounted folder as deletions).
+- **A host-side deletion takes about a minute and a half to reach devices** - by design. The
+  bridge's delete guard holds every deletion for `LSB_DELETE_HOLD_MS` (30s) on top of the poll
+  interval and then confirms the file is really absent while the mount still lists files.
+- **Log line `delete guard: TRIPPED`, bridge restarted** - more than `LSB_DELETE_BURST_LIMIT`
+  (500) files vanished from `notes/` at once, or the folder became empty or unreadable. That is
+  what a host shutdown or a file-sharing restart looks like, so no deletion was sent to CouchDB
+  and the bridge restarted through its mount-readiness gate. Nothing to repair. To really delete
+  more than 500 files from the host in one sweep, raise `LSB_DELETE_BURST_LIMIT` in
+  `services/obsidian-livesync/plugin.yaml` for that run, or delete in smaller batches.
+- **Notes were wrongly deleted on every device** - LiveSync marks a deleted note with
+  `deleted: true` and keeps its content, so it is reversible. `doc_del_count` does not count
+  these. With the files still in the host's `notes/` folder (or restored there from a backup):
+
+  ```bash
+  python scripts/notes_undelete.py --notes-dir <vault>/notes       --since <UTC start of the deletions> --until <UTC end> --backup-dir <data>/_backups/<name>
+  ```
+
+  It reports what it would reinstate (only documents whose file is on disk with the same size);
+  add `--apply` to write. Devices then get the notes back on their next sync. Never wipe CouchDB
+  or press a device's "Overwrite remote" to fix this.
 - **Mobile can't connect** - CORS. The bridge sets the required origins
   (`app://obsidian.md`, `capacitor://localhost`) via the `_config` API at startup; confirm with
   `docker exec ordo-couchdb-1 curl -s -u <user>:<pw> localhost:5984/_node/_local/_config/cors`.

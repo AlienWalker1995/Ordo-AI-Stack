@@ -87,3 +87,21 @@ def test_couchdb_is_the_database_server_not_a_variant_image():
 
     image = _render().compose_dict()["services"]["couchdb"]["image"]
     assert re.fullmatch(r"couchdb:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", image), image
+
+
+def test_bridge_runs_the_delete_guard():
+    """A file that vanishes from the notes/ mirror must not reach CouchDB as a deletion until it is
+    proven real: a host shutdown made every file vanish at once and the bridge marked 5,434 notes
+    deleted on every device (2026-11-29). The guard is configured in the manifest, wired into the
+    pinned storage peer at build time, and its own tests gate the image build."""
+    env = _render().compose_dict()["services"]["livesync-bridge"]["environment"]
+    assert int(env["LSB_DELETE_HOLD_MS"]) >= 10_000, "a deletion must wait long enough to outlive a dying mount"
+    assert 1 <= int(env["LSB_DELETE_BURST_LIMIT"]) <= 1000, "a vault-sized burst must trip the guard"
+
+    context = ROOT / "services" / "obsidian-livesync"
+    dockerfile = (context / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY delete-guard.ts delete-guard.test.ts /app/" in dockerfile
+    assert "RUN deno run --allow-read --allow-write /usr/local/lib/patch-storage-peer.ts" in dockerfile
+    assert "RUN deno test " in dockerfile and "delete-guard.test.ts" in dockerfile
+    patch = (context / "patch-storage-peer.ts").read_text(encoding="utf-8")
+    assert "dispatchDeletedConfirmed" in patch and "Deno.exit(1)" in patch, "the patch must fail the build on drift"
