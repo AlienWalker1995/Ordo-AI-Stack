@@ -1,0 +1,281 @@
+"""notes_reconcile: what counts as drift between the LiveSync database and the notes/ mirror, and
+how the tool removes it.
+
+The comparison is a pure function over the documents and the mirror. The CouchDB transport (curl
+inside the container) is replaced with a fake that serves documents and records what was written;
+the fake also plays the bridge, turning a touched file into a live document.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+_PATH = Path(__file__).resolve().parent.parent / "scripts" / "notes_reconcile.py"
+_spec = importlib.util.spec_from_file_location("notes_reconcile_under_test", _PATH)
+nr = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = nr  # dataclasses resolves a class's module through sys.modules
+_spec.loader.exec_module(nr)
+
+PREFIX = "Projects/game/"
+NOW_MS = 1_796_000_000_000
+
+
+def _doc(path: str, size: int, deleted: bool = False) -> dict:
+    return {"_id": path.lower(), "_rev": "3-abc", "children": ["h:+one"], "path": path,
+            "ctime": 1_793_975_581_881, "mtime": 1_794_230_664_000, "size": size, "type": "plain", "eden": {},
+            "deleted": deleted}
+
+
+def _mirror_file(notes_dir: Path, path: str, content: bytes) -> Path:
+    target = notes_dir.joinpath(*path.split("/"))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
+    return target
+
+
+def _drift(docs, files, exclude=(), max_bytes=nr.DEFAULT_MAX_BYTES):
+    return nr.find_drift(docs, files, PREFIX, list(exclude), max_bytes)
+
+
+# ---- the comparison ----
+
+def test_a_live_document_with_no_file_is_stale():
+    drift = _drift([_doc("Projects/game/old/a.md", 5)], {})
+    assert [doc["path"] for doc in drift.stale] == ["Projects/game/old/a.md"]
+    assert drift.missing == []
+
+
+def test_a_file_with_no_document_is_missing():
+    drift = _drift([], {"Projects/game/new/a.md": 5})
+    assert drift.missing == ["Projects/game/new/a.md"]
+    assert drift.stale == []
+
+
+def test_a_file_whose_document_has_the_same_size_is_in_sync():
+    drift = _drift([_doc("Projects/game/a.md", 5)], {"Projects/game/a.md": 5})
+    assert (drift.in_sync, drift.stale, drift.missing) == (1, [], [])
+
+
+def test_a_file_whose_document_has_another_size_is_missing():
+    drift = _drift([_doc("Projects/game/a.md", 5)], {"Projects/game/a.md": 9})
+    assert drift.missing == ["Projects/game/a.md"]
+    assert drift.stale == [], "the document is not stale: its file exists"
+
+
+def test_a_soft_deleted_document_is_neither_stale_nor_a_match():
+    deleted = _doc("Projects/game/a.md", 5, deleted=True)
+    assert _drift([deleted], {}).stale == []
+    assert _drift([deleted], {"Projects/game/a.md": 5}).missing == ["Projects/game/a.md"]
+
+
+def test_documents_outside_the_prefix_are_ignored():
+    drift = _drift([_doc("Projects/gameplay/a.md", 5), _doc("Other/a.md", 5)], {})
+    assert drift.stale == []
+
+
+def test_the_id_range_is_case_blind_but_the_path_match_is_not():
+    # "projects/game/a.md" is in the id range of the prefix; its path is under another folder.
+    drift = _drift([_doc("projects/GAME/a.md", 5)], {})
+    assert drift.stale == []
+
+
+def test_an_excluded_path_is_left_alone_on_both_sides():
+    drift = _drift([_doc("Projects/game/renders/old.png", 5)], {"Projects/game/renders/new.png": 7},
+                   exclude=["Projects/game/renders/*"])
+    assert (drift.stale, drift.missing) == ([], [])
+    assert sorted(drift.excluded) == ["Projects/game/renders/new.png", "Projects/game/renders/old.png"]
+
+
+def test_a_file_larger_than_the_bridge_limit_is_reported_and_not_uploaded():
+    drift = _drift([], {"Projects/game/huge.png": 11}, max_bytes=10)
+    assert (drift.missing, drift.oversized) == ([], ["Projects/game/huge.png"])
+
+
+@pytest.mark.parametrize("path", ["Projects/game/../../outside.md", "Projects/game/x\\y.md"])
+def test_a_document_path_that_would_leave_the_notes_dir_is_never_deleted(path):
+    drift = _drift([_doc(path, 5)], {})
+    assert drift.stale == []
+    assert drift.unsafe_path == [path]
+
+
+def test_soft_deleted_keeps_everything_but_the_flag_and_the_time():
+    doc = _doc("Projects/game/a.md", 5)
+    deleted = nr.soft_deleted(doc, NOW_MS)
+    assert deleted["deleted"] is True
+    assert deleted["mtime"] == NOW_MS
+    for key in ("_id", "_rev", "children", "path", "ctime", "size", "type", "eden"):
+        assert deleted[key] == doc[key]
+    assert doc["deleted"] is False, "the input document (the pre-image) must not be mutated"
+
+
+@pytest.mark.parametrize(("given", "expected"), [
+    ("Projects/game", "Projects/game/"), ("Projects/game/", "Projects/game/"), ("Projects\\game", "Projects/game/"),
+])
+def test_normalise_prefix(given, expected):
+    assert nr.normalise_prefix(given) == expected
+
+
+@pytest.mark.parametrize("given", ["", "/", "/abs/path", "../up", "a/../../b"])
+def test_normalise_prefix_refuses_a_folder_outside_the_vault(given):
+    with pytest.raises(ValueError, match="inside the vault"):
+        nr.normalise_prefix(given)
+
+
+def test_mirror_files_lists_sizes_by_vault_relative_path(tmp_path):
+    _mirror_file(tmp_path, "Projects/game/a.md", b"hello")
+    _mirror_file(tmp_path, "Projects/game/sub/b.png", b"1234567")
+    _mirror_file(tmp_path, "Projects/other/c.md", b"x")
+    assert nr.mirror_files(tmp_path, PREFIX) == {"Projects/game/a.md": 5, "Projects/game/sub/b.png": 7}
+
+
+def test_mirror_files_of_a_missing_folder_is_empty(tmp_path):
+    assert nr.mirror_files(tmp_path, PREFIX) == {}
+
+
+# ---- the run ----
+
+class FakeCouch:
+    """Stands in for CouchViaDocker and for the bridge.
+
+    Serves the given documents and records the bulk write. With `notes_dir` set it also behaves as
+    the bridge does: each time the documents are listed, every file under the notes dir that was
+    touched since the fake was built appears as a live document (unless named in `never_uploads`).
+    """
+
+    def __init__(self, docs: list[dict], conflict_ids: tuple[str, ...] = (), notes_dir: Path | None = None,
+                 never_uploads: tuple[str, ...] = ()):
+        self.docs = {doc["path"]: doc for doc in docs}
+        self.conflict_ids = conflict_ids
+        self.notes_dir = notes_dir
+        self.never_uploads = never_uploads
+        self.written: list[dict] = []
+        self.baseline_mtimes = self._mtimes()
+
+    def _mtimes(self) -> dict[str, int]:
+        if self.notes_dir is None:
+            return {}
+        return {path.relative_to(self.notes_dir).as_posix(): path.stat().st_mtime_ns
+                for path in self.notes_dir.rglob("*") if path.is_file()}
+
+    def file_documents_under(self, prefix: str) -> list[dict]:
+        for path, mtime in self._mtimes().items():
+            if mtime != self.baseline_mtimes.get(path) and path not in self.never_uploads:
+                self.docs[path] = _doc(path, (self.notes_dir / path).stat().st_size)
+        return [doc for doc in self.docs.values() if doc["path"].startswith(prefix)]
+
+    def bulk_update(self, docs: list[dict]) -> list[dict]:
+        rows = []
+        for doc in docs:
+            if doc["_id"] in self.conflict_ids:
+                rows.append({"id": doc["_id"], "error": "conflict"})
+                continue
+            self.written.append(doc)
+            self.docs[doc["path"]] = doc
+            rows.append({"ok": True, "id": doc["_id"], "rev": "4-def"})
+        return rows
+
+
+def _run(monkeypatch, tmp_path, couch: FakeCouch, *extra: str) -> int:
+    monkeypatch.setattr(nr, "CouchViaDocker", lambda container, database: couch)
+    return nr.main(["--notes-dir", str(tmp_path / "notes"), "--prefix", PREFIX,
+                    "--backup-dir", str(tmp_path / "backup"), "--upload-poll", "0", "--upload-timeout", "5", *extra])
+
+
+def _old_mtime(target: Path) -> None:
+    """Give a file an mtime in the past, so a touch by the tool is visible to the fake bridge."""
+    import os
+    os.utime(target, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+
+
+def test_a_dry_run_writes_nothing_and_reports_drift_with_exit_code_1(monkeypatch, tmp_path, capsys):
+    target = _mirror_file(tmp_path / "notes", "Projects/game/new.md", b"hello")
+    before = target.stat().st_mtime_ns
+    couch = FakeCouch([_doc("Projects/game/old.md", 5)])
+
+    assert _run(monkeypatch, tmp_path, couch) == 1
+    assert couch.written == []
+    assert target.stat().st_mtime_ns == before, "a dry run must not touch a file"
+    assert not (tmp_path / "backup").exists()
+    assert "dry run" in capsys.readouterr().out
+
+
+def test_no_drift_is_exit_code_0(monkeypatch, tmp_path):
+    _mirror_file(tmp_path / "notes", "Projects/game/a.md", b"hello")
+    assert _run(monkeypatch, tmp_path, FakeCouch([_doc("Projects/game/a.md", 5)])) == 0
+
+
+def test_apply_soft_deletes_stale_documents_after_saving_the_pre_image(monkeypatch, tmp_path):
+    _mirror_file(tmp_path / "notes", "Projects/game/kept.md", b"hello")
+    stale = _doc("Projects/game/old.md", 5)
+    couch = FakeCouch([stale, _doc("Projects/game/kept.md", 5)])
+
+    assert _run(monkeypatch, tmp_path, couch, "--apply") == 0
+    assert [doc["path"] for doc in couch.written] == ["Projects/game/old.md"]
+    assert couch.written[0]["deleted"] is True
+    pre_images = list((tmp_path / "backup").glob("reconcile-pre-image-*.json"))
+    assert len(pre_images) == 1
+    assert json.loads(pre_images[0].read_text(encoding="utf-8")) == [stale]
+
+
+def test_apply_touches_missing_files_and_waits_for_the_bridge(monkeypatch, tmp_path):
+    notes = tmp_path / "notes"
+    for name in ("a.md", "b.md", "c.md"):
+        _old_mtime(_mirror_file(notes, f"Projects/game/{name}", b"hello"))
+    couch = FakeCouch([], notes_dir=notes)
+
+    assert _run(monkeypatch, tmp_path, couch, "--apply", "--upload-batch", "2") == 0
+    assert sorted(couch.docs) == ["Projects/game/a.md", "Projects/game/b.md", "Projects/game/c.md"]
+
+
+def test_a_file_the_bridge_never_uploads_is_reported_with_exit_code_1(monkeypatch, tmp_path, capsys):
+    notes = tmp_path / "notes"
+    _old_mtime(_mirror_file(notes, "Projects/game/a.md", b"hello"))
+    couch = FakeCouch([], notes_dir=notes, never_uploads=("Projects/game/a.md",))
+
+    assert _run(monkeypatch, tmp_path, couch, "--apply", "--upload-timeout", "0") == 1
+    assert "not uploaded: 1" in capsys.readouterr().out
+
+
+def test_a_conflict_is_reported_with_exit_code_1(monkeypatch, tmp_path, capsys):
+    (tmp_path / "notes" / "Projects" / "game").mkdir(parents=True)
+    _mirror_file(tmp_path / "notes", "Projects/game/kept.md", b"hello")
+    couch = FakeCouch([_doc("Projects/game/old.md", 5), _doc("Projects/game/kept.md", 5)],
+                      conflict_ids=("projects/game/old.md",))
+    assert _run(monkeypatch, tmp_path, couch, "--apply") == 1
+    assert "conflict" in capsys.readouterr().out
+
+
+def test_no_delete_and_no_upload_limit_what_apply_does(monkeypatch, tmp_path):
+    notes = tmp_path / "notes"
+    target = _mirror_file(notes, "Projects/game/new.md", b"hello")
+    _old_mtime(target)
+    before = target.stat().st_mtime_ns
+    couch = FakeCouch([_doc("Projects/game/old.md", 5)], notes_dir=notes)
+
+    assert _run(monkeypatch, tmp_path, couch, "--apply", "--no-delete", "--no-upload") == 0
+    assert couch.written == []
+    assert target.stat().st_mtime_ns == before
+
+
+def test_a_missing_or_empty_notes_dir_is_refused(monkeypatch, tmp_path, capsys):
+    couch = FakeCouch([_doc("Projects/game/old.md", 5)])
+    assert _run(monkeypatch, tmp_path, couch, "--apply") == 2
+    (tmp_path / "notes").mkdir()
+    assert _run(monkeypatch, tmp_path, couch, "--apply") == 2
+    assert couch.written == []
+    assert "refusing" in capsys.readouterr().err
+
+
+def test_a_missing_prefix_folder_is_refused_unless_declared_removed(monkeypatch, tmp_path):
+    _mirror_file(tmp_path / "notes", "Other/a.md", b"x")
+    couch = FakeCouch([_doc("Projects/game/old.md", 5)])
+
+    assert _run(monkeypatch, tmp_path, couch, "--apply") == 2
+    assert couch.written == [], "a vanished folder must not be read as a deletion of everything in it"
+
+    assert _run(monkeypatch, tmp_path, couch, "--apply", "--prefix-removed") == 0
+    assert [doc["path"] for doc in couch.written] == ["Projects/game/old.md"]

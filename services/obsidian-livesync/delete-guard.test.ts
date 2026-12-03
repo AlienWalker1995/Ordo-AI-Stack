@@ -1,8 +1,9 @@
 // Tests for the storage peer's delete guard. Run by the image build (`deno test`), so an image
 // whose guard does not hold cannot be built.
-import { DeleteGuard, type FilePresence, positiveIntegerFromEnv } from "./delete-guard.ts";
+import { anySurvivorUnder, DeleteGuard, type FilePresence, positiveIntegerFromEnv } from "./delete-guard.ts";
 
 const HOLD_MS = 30_000;
+const BULK_HOLD_MS = 300_000;
 
 // Assertions are local on purpose: the image builds with the pinned upstream lock file, and a
 // test-only dependency would have to be added to it.
@@ -41,6 +42,8 @@ function harness(overrides: { burstLimit?: number } = {}) {
     const state = {
         nowMs: 1_000_000,
         rootPopulated: true as boolean | Error,
+        // Whether a file that was not reported deleted still answers. A vanished mount has none.
+        survivor: true as boolean | Error,
         absentFiles: new Set<string>(),
         uncheckableFiles: new Set<string>(),
         propagated: [] as string[],
@@ -51,6 +54,13 @@ function harness(overrides: { burstLimit?: number } = {}) {
     const guard = new DeleteGuard({
         holdMs: HOLD_MS,
         burstLimit: overrides.burstLimit ?? 500,
+        bulkHoldMs: BULK_HOLD_MS,
+        hasSurvivor: () => {
+            if (state.survivor instanceof Error) {
+                return Promise.reject(state.survivor);
+            }
+            return Promise.resolve(state.survivor);
+        },
         rootIsPopulated: () => {
             if (state.rootPopulated instanceof Error) {
                 return Promise.reject(state.rootPopulated);
@@ -121,20 +131,188 @@ Deno.test("a file that is present again after the hold is not deleted", async ()
     assertTrue(state.logLines.some((line) => line.includes("present again")));
 });
 
-Deno.test("a vanished mount (every file reported at once) trips and propagates nothing", async () => {
-    const { guard, state, reallyDelete } = harness({ burstLimit: 500 });
-    for (let index = 0; index < 5434; index++) {
-        reallyDelete(`/notes/file-${index}.md`);
+/** Report `count` files as vanished. The fake filesystem agrees they are absent unless told otherwise. */
+function reportMany(h: ReturnType<typeof harness>, count: number): string[] {
+    const paths: string[] = [];
+    for (let index = 0; index < count; index++) {
+        const path = `/notes/file-${index}.md`;
+        paths.push(path);
+        h.reallyDelete(path);
+    }
+    return paths;
+}
+
+Deno.test("a bulk is neither propagated nor dropped when it is reported", async () => {
+    const h = harness({ burstLimit: 500 });
+    reportMany(h, 5434);
+
+    assertEqual(h.guard.isTripped, false, "a bulk may be a deliberate move: it must not trip on arrival");
+    assertEqual(h.guard.isBulk, true);
+    assertEqual(h.guard.waitingCount, 5434);
+    assertTrue(h.state.logLines.some((line) => line.includes("BULK")));
+
+    h.state.nowMs += HOLD_MS;
+    await h.guard.confirmDue();
+    assertEqual(h.state.propagated, [], "the ordinary hold is not enough for a bulk");
+    assertEqual(h.guard.waitingCount, 5434);
+});
+
+Deno.test("a deliberate bulk deletion is propagated once it has been quiet for the bulk hold", async () => {
+    const h = harness({ burstLimit: 3 });
+    const paths = reportMany(h, 10);
+
+    h.state.nowMs += BULK_HOLD_MS - 1;
+    await h.guard.confirmDue();
+    assertEqual(h.state.propagated, []);
+
+    h.state.nowMs += 1;
+    await h.guard.confirmDue();
+    assertEqual(h.state.propagated, paths);
+    assertEqual(h.guard.waitingCount, 0);
+    assertEqual(h.guard.isBulk, false);
+    assertEqual(h.guard.isTripped, false);
+});
+
+Deno.test("a bulk that is still growing restarts its quiet period", async () => {
+    const h = harness({ burstLimit: 3 });
+    reportMany(h, 10);
+
+    h.state.nowMs += BULK_HOLD_MS - 1;
+    h.reallyDelete("/notes/late.md");
+    h.state.nowMs += 1;
+    await h.guard.confirmDue();
+    assertEqual(h.state.propagated, [], "a file vanished a moment ago: the batch is not quiet yet");
+
+    h.state.nowMs += BULK_HOLD_MS;
+    await h.guard.confirmDue();
+    assertEqual(h.state.propagated.length, 11);
+});
+
+Deno.test("a vanished mount (every file reported, the root empty) trips and propagates nothing", async () => {
+    const h = harness({ burstLimit: 500 });
+    reportMany(h, 5434);
+    h.state.rootPopulated = false;
+
+    h.state.nowMs += BULK_HOLD_MS;
+    await h.guard.confirmDue();
+
+    assertEqual(h.guard.isTripped, true);
+    assertEqual(h.state.tripReasons.length, 1, "the trip is reported once, not once per file");
+    assertMatch(h.state.tripReasons[0], /storage root is empty/);
+    assertEqual(h.state.propagated, [], "a tripped guard never propagates");
+    assertEqual(h.guard.waitingCount, 0);
+});
+
+Deno.test("a bulk with no surviving file trips: a dead mount with a cached root listing", async () => {
+    const h = harness({ burstLimit: 500 });
+    reportMany(h, 5434);
+    h.state.survivor = false;
+
+    h.state.nowMs += BULK_HOLD_MS;
+    await h.guard.confirmDue();
+
+    assertEqual(h.state.propagated, []);
+    assertMatch(h.state.tripReasons[0], /5434 files disappeared and no other file is left/);
+});
+
+Deno.test("a bulk whose survivors cannot be searched trips", async () => {
+    const h = harness({ burstLimit: 3 });
+    reportMany(h, 10);
+    h.state.survivor = new Error("Transport endpoint is not connected");
+
+    h.state.nowMs += BULK_HOLD_MS;
+    await h.guard.confirmDue();
+
+    assertEqual(h.state.propagated, []);
+    assertMatch(h.state.tripReasons[0], /cannot be searched.*Transport endpoint/);
+});
+
+Deno.test("a mount that vanished and came back propagates nothing and does not trip", async () => {
+    const h = harness({ burstLimit: 3 });
+    const paths = reportMany(h, 10);
+    for (const path of paths) {
+        h.state.absentFiles.delete(path); // every file answers again
     }
 
-    assertEqual(guard.isTripped, true);
-    assertEqual(state.tripReasons.length, 1, "the trip is reported once, not once per file");
-    assertMatch(state.tripReasons[0], /501 files disappeared/);
+    h.state.nowMs += BULK_HOLD_MS;
+    await h.guard.confirmDue();
 
-    state.nowMs += HOLD_MS * 10;
-    await guard.confirmDue();
-    assertEqual(state.propagated, [], "a tripped guard never propagates");
-    assertEqual(guard.waitingCount, 0);
+    assertEqual(h.state.propagated, []);
+    assertEqual(h.guard.isTripped, false);
+    assertEqual(h.guard.waitingCount, 0);
+    assertEqual(h.guard.isBulk, false);
+});
+
+Deno.test("when part of a bulk comes back, the rest is held again and only then propagated", async () => {
+    const h = harness({ burstLimit: 3 });
+    const paths = reportMany(h, 10);
+    // The mount is still repopulating: the first four files are visible again.
+    for (const path of paths.slice(0, 4)) {
+        h.state.absentFiles.delete(path);
+    }
+
+    h.state.nowMs += BULK_HOLD_MS;
+    await h.guard.confirmDue();
+    assertEqual(h.state.propagated, [], "a pass in which files came back propagates nothing");
+    assertEqual(h.guard.waitingCount, 6);
+    assertTrue(h.state.logLines.some((line) => line.includes("4 of 10 files are present again")));
+
+    h.state.nowMs += BULK_HOLD_MS - 1;
+    await h.guard.confirmDue();
+    assertEqual(h.state.propagated, [], "the rest waits a full bulk hold again");
+
+    // Two more came back during the second hold: the batch is held a third time.
+    for (const path of paths.slice(4, 6)) {
+        h.state.absentFiles.delete(path);
+    }
+    h.state.nowMs += 1;
+    await h.guard.confirmDue();
+    assertEqual(h.state.propagated, []);
+    assertEqual(h.guard.waitingCount, 4);
+
+    h.state.nowMs += BULK_HOLD_MS;
+    await h.guard.confirmDue();
+    assertEqual(h.state.propagated, paths.slice(6), "only the files that never came back are deleted");
+    assertEqual(h.guard.isTripped, false);
+});
+
+Deno.test("a file of a bulk whose state cannot be read trips and propagates nothing", async () => {
+    const h = harness({ burstLimit: 3 });
+    reportMany(h, 10);
+    h.state.uncheckableFiles.add("/notes/file-5.md");
+
+    h.state.nowMs += BULK_HOLD_MS;
+    await h.guard.confirmDue();
+
+    assertEqual(h.state.propagated, [], "a bulk is propagated whole or not at all");
+    assertMatch(h.state.tripReasons[0], /file-5\.md cannot be checked/);
+});
+
+Deno.test("the timer of a bulk is armed for the bulk hold", async () => {
+    const h = harness({ burstLimit: 1 });
+    h.reallyDelete("/notes/a.md");
+    h.reallyDelete("/notes/b.md");
+    assertEqual(h.guard.isBulk, true);
+    // Simulate the timer firing early: the guard re-arms for what is left of the bulk hold.
+    h.state.scheduledDelays.length = 0;
+    h.state.nowMs += 1000;
+    await h.guard.confirmDue();
+    assertEqual(h.state.propagated, []);
+});
+
+Deno.test("anySurvivorUnder finds a file that was not reported, and none when all were", async () => {
+    const root = await Deno.makeTempDir();
+    try {
+        await Deno.mkdir(`${root}/a/b`, { recursive: true });
+        await Deno.writeTextFile(`${root}/a/b/kept.md`, "kept");
+        await Deno.writeTextFile(`${root}/a/gone.md`, "gone");
+
+        assertEqual(await anySurvivorUnder(root, new Set([`${root}/a/gone.md`])), true);
+        assertEqual(await anySurvivorUnder(root, new Set([`${root}/a/gone.md`, `${root}/a/b/kept.md`])), false);
+        assertEqual(await anySurvivorUnder(`${root}/a/b`, new Set()), true);
+    } finally {
+        await Deno.remove(root, { recursive: true });
+    }
 });
 
 Deno.test("exactly the burst limit is still an ordinary bulk deletion", async () => {
@@ -215,10 +393,12 @@ Deno.test("only the deletions whose hold is over are confirmed", async () => {
     assertEqual(state.propagated, ["/notes/early.md", "/notes/late.md"]);
 });
 
-Deno.test("a report after a trip is dropped", () => {
-    const { guard, state, reallyDelete } = harness({ burstLimit: 1 });
+Deno.test("a report after a trip is dropped", async () => {
+    const { guard, state, reallyDelete } = harness();
     reallyDelete("/notes/a.md");
-    reallyDelete("/notes/b.md");
+    state.rootPopulated = false;
+    state.nowMs += HOLD_MS;
+    await guard.confirmDue();
     assertEqual(guard.isTripped, true);
 
     reallyDelete("/notes/c.md");
