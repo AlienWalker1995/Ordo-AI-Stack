@@ -65,8 +65,9 @@ ALL_DOCS_PAGE_SIZE = 2000
 BULK_BATCH_SIZE = 500
 # The highest code point CouchDB collates: the end of every key range that starts with a prefix.
 HIGH_KEY = "￰"
-# What the bridge refuses to materialize (WATCH: SKIP oversized). Touching a larger file is useless.
-DEFAULT_MAX_BYTES = 100 * 1024 * 1024
+# No size limit by default: the bridge uploads a file of any size (it only refuses to write a
+# document over its own limit from the database back to the mirror). 0 means no limit.
+DEFAULT_MAX_BYTES = 0
 # LiveSync stores file content as chunk documents whose ids start with a short family tag ("h:...").
 # They hold no path and outnumber the file documents by far, so the folder scan jumps over a family.
 CHUNK_FAMILY = re.compile(r"^[a-z]{1,2}:")
@@ -156,7 +157,7 @@ def find_drift(docs: list[dict], files: dict[str, int], prefix: str, exclude_glo
         if doc is not None and doc.get("size") == size:
             drift.in_sync += 1
             continue
-        if size > max_bytes:
+        if max_bytes and size > max_bytes:
             drift.oversized.append(file_path)
             continue
         drift.missing.append(file_path)
@@ -353,7 +354,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                         help="vault-relative glob left alone on both sides (repeatable)")
     parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES,
-                        help="files larger than this are reported and not uploaded (the bridge skips them)")
+                        help="report, and do not upload, files larger than this many bytes (default 0: no limit)")
     parser.add_argument("--prefix-removed", action="store_true",
                         help="the folder named by --prefix (with --all: every folder missing from disk) was "
                              "deleted on purpose: its absence is not an error")

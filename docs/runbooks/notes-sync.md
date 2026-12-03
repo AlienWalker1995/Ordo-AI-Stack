@@ -168,7 +168,8 @@ ordo notes-drift --status             # the state: readings in a row, alert open
   checks in a row. One reading proves nothing: a file an agent wrote a minute ago is uploaded by the
   bridge's watcher on its own. A reading at or below the threshold clears the count, and ends an
   open alert with a "back in step" post. An open alert is posted again after 24 hours.
-  Oversized files (over 100 MB, skipped by the bridge by design) are listed but never counted.
+  Files over a `--max-bytes` limit, when one is given, are listed but never counted (by default
+  there is no limit: a file of any size is compared and uploaded).
 - **What the post says**: stale documents (devices show them, the host has no file), missing files
   (the host has them, devices do not), the counts per top-level folder, and the one command that
   repairs it. It never names a document below the top-level folder, and never shows content.

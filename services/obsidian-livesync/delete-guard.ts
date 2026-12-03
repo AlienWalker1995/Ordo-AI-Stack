@@ -24,6 +24,18 @@
 //           another bulkHoldMs. Only a pass in which nothing came back is propagated.
 //      A deliberate move or delete of any size therefore reaches every device, a few minutes
 //      late. A mount that vanished and returned propagates nothing.
+//      The quiet period restarts with every new unlink, but a bulk is examined at the latest
+//      BULK_MAX_HOLDS bulk holds after it began: in a vault that agents write to all day, single
+//      deletions elsewhere must not postpone a move for ever.
+//
+// A deletion that is being held must also not be undone by the database. Until it is propagated
+// the document is still live there, and any change event for it (the bridge's own upload coming
+// back through the changes feed, a device re-saving the note unchanged) would make the storage
+// peer write the file again: the folder that was just moved away reappears and the guard, seeing
+// the files present, cancels the deletion. So an incoming version that is not newer than the
+// local deletion is not written (versionIsNewerThanDeletion). A version that IS newer means a
+// device edited the note after it was deleted here: that edit wins, the file is restored and
+// the held deletion is cancelled.
 //
 // When the mount cannot be trusted (the root is empty or unreadable, a file cannot be looked at,
 // a bulk has no survivor), the guard trips: nothing waiting is propagated, and the process exits
@@ -68,6 +80,8 @@ export class DeleteGuard {
     private bulk = false;
     /** When the most recent unlink of the current bulk was reported. */
     private bulkLastReportAt = 0;
+    /** When the current bulk began (the report that took the batch over the limit). */
+    private bulkStartedAt = 0;
 
     constructor(options: DeleteGuardOptions) {
         this.options = options;
@@ -85,6 +99,34 @@ export class DeleteGuard {
         return this.bulk;
     }
 
+    /** When the unlink of this path was reported, or undefined when no deletion of it is held. */
+    reportedAt(path: string): number | undefined {
+        return this.waiting.get(path);
+    }
+
+    /**
+     * Decide what to do with a version of a file that arrives from the database while the
+     * deletion of that file is held here. Returns true when the version must be written: it is
+     * newer than the local deletion, so the held deletion is cancelled. Returns false when the
+     * version is the one that was deleted here (or older): writing it would undo the deletion.
+     * A path with no held deletion always returns true.
+     */
+    versionIsNewerThanDeletion(path: string, versionMtimeMs: number): boolean {
+        const deletedAt = this.waiting.get(path);
+        if (deletedAt === undefined) {
+            return true;
+        }
+        if (versionMtimeMs <= deletedAt) {
+            return false;
+        }
+        this.waiting.delete(path);
+        if (this.waiting.size === 0) {
+            this.bulk = false;
+        }
+        this.options.log(`delete guard: ${path} was changed elsewhere after it was deleted here: restored, deletion cancelled`);
+        return true;
+    }
+
     /** Report that the watcher saw a file disappear. Never propagates immediately. */
     submit(path: string): void {
         if (this.tripped) {
@@ -95,6 +137,7 @@ export class DeleteGuard {
         }
         if (this.waiting.size > this.options.burstLimit && !this.bulk) {
             this.bulk = true;
+            this.bulkStartedAt = this.options.now();
             this.options.log(
                 `delete guard: BULK, more than ${this.options.burstLimit} files disappeared at once. ` +
                     `Nothing is propagated until no file has disappeared for ${this.options.bulkHoldMs} ms ` +
@@ -158,7 +201,7 @@ export class DeleteGuard {
      * files that came back and hold the rest again, or propagate the whole batch.
      */
     private async confirmBulk(): Promise<void> {
-        if (this.options.now() - this.bulkLastReportAt < this.options.bulkHoldMs) {
+        if (this.options.now() < this.bulkDueAt()) {
             return;
         }
 
@@ -214,6 +257,7 @@ export class DeleteGuard {
                     `still coming back. Their deletion is not propagated; ${absentPaths.length} stay held`,
             );
             this.bulkLastReportAt = this.options.now();
+            this.bulkStartedAt = this.options.now();
             if (this.waiting.size === 0) {
                 this.bulk = false;
             }
@@ -232,7 +276,15 @@ export class DeleteGuard {
         this.bulk = this.waiting.size > this.options.burstLimit;
         if (this.bulk) {
             this.bulkLastReportAt = this.options.now();
+            this.bulkStartedAt = this.options.now();
         }
+    }
+
+    /** When the current bulk may be examined: quiet for one bulk hold, or BULK_MAX_HOLDS after it began. */
+    private bulkDueAt(): number {
+        const quietAt = this.bulkLastReportAt + this.options.bulkHoldMs;
+        const latestAt = this.bulkStartedAt + BULK_MAX_HOLDS * this.options.bulkHoldMs;
+        return Math.min(quietAt, latestAt);
     }
 
     private pathsWhoseWaitIsOver(): string[] {
@@ -262,7 +314,7 @@ export class DeleteGuard {
     private delayUntilNextIsDue(): number {
         const now = this.options.now();
         if (this.bulk) {
-            return Math.max(0, this.bulkLastReportAt + this.options.bulkHoldMs - now);
+            return Math.max(0, this.bulkDueAt() - now);
         }
         let earliestReportedAt = now;
         for (const reportedAt of this.waiting.values()) {
@@ -306,6 +358,8 @@ export function positiveIntegerFromEnv(name: string, defaultValue: number, minim
 export const DEFAULT_HOLD_MS = 30_000;
 export const DEFAULT_BURST_LIMIT = 500;
 export const DEFAULT_BULK_HOLD_MS = 300_000;
+/** A bulk that never goes quiet is examined after this many bulk holds from its start. */
+export const BULK_MAX_HOLDS = 3;
 
 /**
  * True when some file under `root` that is not in `reported` answers a fresh lstat(). Stops at the
