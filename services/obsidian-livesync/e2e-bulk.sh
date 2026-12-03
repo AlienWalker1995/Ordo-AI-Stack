@@ -100,7 +100,7 @@ while [ "$waited" -lt $(( BULK_HOLD_MS / 1000 * 3 + 120 )) ] && [ "$(count_docs 
   [ "$(old_files_on_disk)" = "0" ] || fail "a held deletion was undone: $(old_files_on_disk) old files were written back"
   sleep 10; waited=$((waited + 10))
 done
-echo "info: $(docker logs "$BRIDGE" 2>&1 | grep -c 'not restored: it was deleted here') returning versions were refused while the deletion was held"
+echo "info: $(docker logs "$BRIDGE" 2>&1 | grep -c 'not restored: it is the version that was deleted here') returning versions were refused while the deletion was held"
 wait_for 60 "old paths deleted" "$FILES" count_docs "moved-from/" true
 wait_for 600 "new paths uploaded" "$FILES" count_docs "moved-to/" false
 [ "$(old_files_on_disk)" = "0" ] || fail "old files exist again after the move was propagated"

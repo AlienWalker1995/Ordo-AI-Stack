@@ -78,8 +78,16 @@ replaceExactlyOnce(
         `        if (this.deleteGuard && !this.deleteGuard.incomingVersionMustBeWritten(path, data.mtime, sameAsDeleted)) {\n` +
         `            this.receiveLog(\`\${lp} not restored: it is the version that was deleted here\`);\n` +
         `            return false;\n` +
-        `        }\n` +
-        `        this.contentHashes.set(path, incomingHash);\n`,
+        `        }\n`,
+);
+
+// The hash is remembered only once the content is on disk: a failed write must not leave the map
+// claiming content the file does not have.
+replaceExactlyOnce(
+    "content hash remembered after a successful write in put",
+    `            this.receiveLog(\`\${lp} saved\`);\n`,
+    `            this.receiveLog(\`\${lp} saved\`);\n` +
+        `            this.contentHashes.set(path, incomingHash);\n`,
 );
 
 replaceExactlyOnce(
