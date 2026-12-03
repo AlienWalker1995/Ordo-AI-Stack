@@ -15,9 +15,13 @@
 //    the content was already written, skipped recording the file's stat (so the watcher saw its
 //    own write as a host edit and uploaded the file back with a new mtime) and never closed the
 //    handle. The content write is what matters: the mtime failure is logged and the save succeeds.
-// 3. put() does not write a version that is not newer than a deletion the guard is holding for
-//    the same file. Until a held deletion is propagated the document is still live in CouchDB,
-//    and any change event for it would write the file back and undo the deletion.
+// 3. put() does not write back the version of a file whose deletion the guard is holding. Until a
+//    held deletion is propagated the document is still live in CouchDB, and any change event for
+//    it (a client saving the note again unchanged, the bridge's own upload coming back) would
+//    write the file back and undo the deletion. The storage peer remembers a hash of the content
+//    of every file it reads or writes (contentHashes, by storage path), so put() can tell the
+//    deleted version (same hash: not written) from an edit made elsewhere (other hash: written,
+//    the held deletion is cancelled).
 const target = "/app/PeerStorage.ts";
 let source = Deno.readTextFileSync(target);
 
@@ -38,7 +42,8 @@ replaceExactlyOnce(
     "delete guard import",
     `import chokidar from "chokidar";\n`,
     `import chokidar from "chokidar";\n` +
-        `import { createStorageDeleteGuard, type DeleteGuard } from "./delete-guard.ts";\n`,
+        `import { createStorageDeleteGuard, type DeleteGuard } from "./delete-guard.ts";\n` +
+        `import { computeHash } from "./util.ts";\n`,
 );
 
 replaceExactlyOnce(
@@ -67,10 +72,29 @@ replaceExactlyOnce(
         `            this.receiveLog(\`\${lp} save repeating\`);\n` +
         `            return false;\n` +
         `        }\n` +
-        `        if (this.deleteGuard && !this.deleteGuard.versionIsNewerThanDeletion(path, data.mtime)) {\n` +
-        `            this.receiveLog(\`\${lp} not restored: it was deleted here after this version was written\`);\n` +
+        `        const incomingHash = await computeHash(data.data);\n` +
+        `        const knownHash = this.contentHashes.get(path);\n` +
+        `        const sameAsDeleted = knownHash === undefined ? undefined : knownHash === incomingHash;\n` +
+        `        if (this.deleteGuard && !this.deleteGuard.incomingVersionMustBeWritten(path, data.mtime, sameAsDeleted)) {\n` +
+        `            this.receiveLog(\`\${lp} not restored: it is the version that was deleted here\`);\n` +
         `            return false;\n` +
-        `        }\n`,
+        `        }\n` +
+        `        this.contentHashes.set(path, incomingHash);\n`,
+);
+
+replaceExactlyOnce(
+    "content hash remembered in dispatch",
+    `        const data = await this.get(path);\n\n        if (data === false) return;\n`,
+    `        const data = await this.get(path);\n\n        if (data === false) return;\n` +
+        `        this.contentHashes.set(pathSrc, await computeHash(data.data));\n`,
+);
+
+replaceExactlyOnce(
+    "content hash map on the storage peer",
+    `    deleteGuard?: DeleteGuard;\n`,
+    `    deleteGuard?: DeleteGuard;\n` +
+        `    /** Hash of the content each file had when this peer last read or wrote it, by storage path. */\n` +
+        `    contentHashes = new Map<string, string>();\n`,
 );
 
 replaceExactlyOnce(

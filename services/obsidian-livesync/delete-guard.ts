@@ -32,10 +32,15 @@
 // the document is still live there, and any change event for it (the bridge's own upload coming
 // back through the changes feed, a device re-saving the note unchanged) would make the storage
 // peer write the file again: the folder that was just moved away reappears and the guard, seeing
-// the files present, cancels the deletion. So an incoming version that is not newer than the
-// local deletion is not written (versionIsNewerThanDeletion). A version that IS newer means a
-// device edited the note after it was deleted here: that edit wins, the file is restored and
-// the held deletion is cancelled.
+// the files present, cancels the deletion. So an incoming version is compared with the content
+// the file had on this side before it vanished (incomingVersionMustBeWritten):
+//   - the same content is the version that was deleted here. It is not written, whatever its
+//     modification time says: a client that receives a new note saves it again with the time of
+//     its own write, so "newer" by the clock is the normal case for an unchanged note;
+//   - different content means the note was edited elsewhere after it was deleted here: that edit
+//     wins, the file is restored and the held deletion is cancelled;
+//   - when this side has no record of the content (the bridge restarted since it last read the
+//     file), the modification time decides: only a version later than the deletion is written.
 //
 // When the mount cannot be trusted (the root is empty or unreadable, a file cannot be looked at,
 // a bulk has no survivor), the guard trips: nothing waiting is propagated, and the process exits
@@ -106,17 +111,27 @@ export class DeleteGuard {
 
     /**
      * Decide what to do with a version of a file that arrives from the database while the
-     * deletion of that file is held here. Returns true when the version must be written: it is
-     * newer than the local deletion, so the held deletion is cancelled. Returns false when the
-     * version is the one that was deleted here (or older): writing it would undo the deletion.
-     * A path with no held deletion always returns true.
+     * deletion of that file is held here. Returns true when the version must be written (the
+     * held deletion is then cancelled), false when writing it would only undo the deletion.
+     *
+     * `sameContentAsDeleted` says whether the version has the content the file had here before it
+     * vanished: true means it is the deleted version (never written), false means it was edited
+     * elsewhere (written), undefined means this side has no record of the content, and then only
+     * a version modified after the deletion is written. A path with no held deletion returns true.
      */
-    versionIsNewerThanDeletion(path: string, versionMtimeMs: number): boolean {
+    incomingVersionMustBeWritten(
+        path: string,
+        versionMtimeMs: number,
+        sameContentAsDeleted: boolean | undefined,
+    ): boolean {
         const deletedAt = this.waiting.get(path);
         if (deletedAt === undefined) {
             return true;
         }
-        if (versionMtimeMs <= deletedAt) {
+        if (sameContentAsDeleted === true) {
+            return false;
+        }
+        if (sameContentAsDeleted === undefined && versionMtimeMs <= deletedAt) {
             return false;
         }
         this.waiting.delete(path);
