@@ -21,9 +21,9 @@ function assertTrue(condition: boolean, message = ""): void {
     }
 }
 
-function assertMatch(text: string, pattern: RegExp): void {
+function assertMatch(text: string, pattern: RegExp, message = ""): void {
     if (!pattern.test(text)) {
-        throw new Error(`expected "${text}" to match ${pattern}`);
+        throw new Error(`expected "${text}" to match ${pattern}. ${message}`);
     }
 }
 
@@ -490,6 +490,106 @@ Deno.test("a file whose state cannot be read trips and stops the batch", async (
 
     assertEqual(state.propagated, ["/notes/a.md"], "nothing after the unreadable file may propagate");
     assertMatch(state.tripReasons[0], /b\.md cannot be checked/);
+});
+
+/** A promise the caller settles by hand: forwards that stay open until the test says so. */
+function deferred(): { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void } {
+    let resolve!: () => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<void>((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
+Deno.test("when a forward fails, no new path is taken up and the pass rejects only after the in-flight forwards settle", async () => {
+    const nowMs = { at: 1_000_000 };
+    const started: string[] = [];
+    const slots = new Map<string, ReturnType<typeof deferred>>();
+    const guard = new DeleteGuard({
+        holdMs: HOLD_MS,
+        burstLimit: 500,
+        bulkHoldMs: BULK_HOLD_MS,
+        propagateConcurrency: 3,
+        hasSurvivor: async () => true,
+        rootIsPopulated: async () => true,
+        filePresence: async () => "absent",
+        propagate: (path) => {
+            started.push(path);
+            const slot = deferred();
+            slots.set(path, slot);
+            return slot.promise;
+        },
+        onTrip: () => {},
+        log: () => {},
+        now: () => nowMs.at,
+        schedule: () => {},
+    });
+    for (let index = 0; index < 5; index++) {
+        guard.submit(`/notes/file-${index}.md`);
+    }
+    nowMs.at += HOLD_MS;
+
+    let rejection: unknown;
+    const settled = guard.confirmDue().then(
+        () => { throw new Error("confirmDue should reject when a forward fails"); },
+        (error) => { rejection = error; },
+    );
+    // Let every microtask run, including the workers' first pickup of their paths.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assertEqual(started, ["/notes/file-0.md", "/notes/file-1.md", "/notes/file-2.md"],
+        "exactly the concurrent workers take a path; the rest wait their turn");
+
+    slots.get("/notes/file-0.md")!.reject(new Error("database blip"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assertTrue(rejection === undefined, "the pass cannot report the failure while forwards are still in flight");
+
+    slots.get("/notes/file-1.md")!.resolve();
+    slots.get("/notes/file-2.md")!.resolve();
+    await settled;
+    assertMatch(String(rejection), /database blip/, "the first failure is what the pass reports");
+    assertEqual(started.length, 3, "no new path is taken up once a forward has failed");
+    assertEqual(guard.isTripped, false, "the guard does not trip itself: the timer's catch decides");
+});
+
+Deno.test("an unreadable file keeps its own trip reason even when the earlier forwards fail", async () => {
+    const nowMs = { at: 1_000_000 };
+    const reasons: string[] = [];
+    const forwarded: string[] = [];
+    const guard = new DeleteGuard({
+        holdMs: HOLD_MS,
+        burstLimit: 500,
+        bulkHoldMs: BULK_HOLD_MS,
+        propagateConcurrency: 2,
+        hasSurvivor: async () => true,
+        rootIsPopulated: async () => true,
+        filePresence: (path) =>
+            path === "/notes/b.md"
+                ? Promise.reject(new Error("Input/output error"))
+                : Promise.resolve("absent"),
+        propagate: async (path) => {
+            forwarded.push(path);
+            throw new Error(`the hub refused ${path}`);
+        },
+        onTrip: (reason) => { reasons.push(reason); },
+        log: () => {},
+        now: () => nowMs.at,
+        schedule: () => {},
+    });
+    guard.submit("/notes/a.md");
+    guard.submit("/notes/b.md");
+    nowMs.at += HOLD_MS;
+
+    await guard.confirmDue();
+
+    assertEqual(forwarded, ["/notes/a.md"], "only the file confirmed before the unreadable one is forwarded");
+    assertEqual(guard.isTripped, true);
+    assertEqual(reasons.length, 1, "the trip is reported once");
+    assertMatch(reasons[0], /b\.md cannot be checked \(Error: Input\/output error\)/,
+        "the TRIPPED line must say WHICH file could not be checked, not just that confirming failed");
+    assertMatch(reasons[0], /forwarding the confirmed deletions also failed.*refused \/notes\/a\.md/,
+        "the failed forward is recorded too, hidden behind neither the generic line nor the I/O error");
 });
 
 Deno.test("only the deletions whose hold is over are confirmed", async () => {

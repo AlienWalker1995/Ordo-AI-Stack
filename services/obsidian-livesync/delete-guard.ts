@@ -205,8 +205,18 @@ export class DeleteGuard {
                 presence = await this.options.filePresence(path);
             } catch (error) {
                 // What was confirmed before the unreadable file is real: forward it, then stop.
-                await this.propagateAll(confirmedAbsent);
-                this.trip(`${path} cannot be checked (${describe(error)})`);
+                // A failing forward does not replace this trip reason: the unreadable file is what
+                // stops the batch, and losing its name from the TRIPPED line loses the diagnosis.
+                let forwardFailure: unknown;
+                try {
+                    await this.propagateAll(confirmedAbsent);
+                } catch (caught) {
+                    forwardFailure = caught;
+                }
+                const reason = `${path} cannot be checked (${describe(error)})`;
+                this.trip(forwardFailure === undefined
+                    ? reason
+                    : `${reason}, and forwarding the confirmed deletions also failed (${describe(forwardFailure)})`);
                 return;
             }
             if (presence === "present") {
@@ -218,17 +228,34 @@ export class DeleteGuard {
         await this.propagateAll(confirmedAbsent);
     }
 
-    /** Forward confirmed deletions, propagateConcurrency at a time, in the order given. */
+    /**
+     * Forward confirmed deletions, propagateConcurrency at a time, in the order given. On the
+     * first failed forward no further path is taken up; the forwards already in flight settle
+     * (or fail) before the first failure is rethrown. Nothing unconfirmed reaches CouchDB either
+     * way, but a rejection observed mid-batch would trip the guard while other workers were still
+     * dispatching deletes against it, and an unreadable file's own trip reason would be replaced
+     * by the generic "confirming deletions failed" line.
+     */
     private async propagateAll(paths: string[]): Promise<void> {
         let nextIndex = 0;
+        let firstFailure: unknown;
         const worker = async () => {
-            while (nextIndex < paths.length && !this.tripped) {
+            while (nextIndex < paths.length && firstFailure === undefined && !this.tripped) {
                 const path = paths[nextIndex++];
-                await this.options.propagate(path);
+                try {
+                    await this.options.propagate(path);
+                } catch (error) {
+                    if (firstFailure === undefined) {
+                        firstFailure = error;
+                    }
+                }
             }
         };
         const workerCount = Math.max(1, Math.min(this.options.propagateConcurrency, paths.length));
-        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        await Promise.allSettled(Array.from({ length: workerCount }, () => worker()));
+        if (firstFailure !== undefined) {
+            throw firstFailure;
+        }
     }
 
     /**

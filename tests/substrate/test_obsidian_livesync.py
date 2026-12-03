@@ -98,6 +98,7 @@ def test_bridge_runs_the_delete_guard():
     assert int(env["LSB_DELETE_HOLD_MS"]) >= 10_000, "a deletion must wait long enough to outlive a dying mount"
     assert 1 <= int(env["LSB_DELETE_BURST_LIMIT"]) <= 1000, "a vault-sized burst must be handled as a bulk"
     assert int(env["LSB_DELETE_BULK_HOLD_MS"]) >= 120_000, "a bulk must wait long enough for a mount to come back"
+    assert 1 <= int(env["LSB_DELETE_CONCURRENCY"]) <= 32, "forwarding needs at least one worker; an unbounded fan-out would turn a database blip into dozens of parallel deletes"
 
     context = ROOT / "services" / "obsidian-livesync"
     dockerfile = (context / "Dockerfile").read_text(encoding="utf-8")

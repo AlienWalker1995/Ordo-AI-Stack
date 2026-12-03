@@ -97,7 +97,8 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
   read a not-yet-mounted folder as deletions).
 - **A host-side deletion takes about a minute and a half to reach devices** - by design. The
   bridge's delete guard holds every deletion for `LSB_DELETE_HOLD_MS` (30s) on top of the poll
-  interval and then confirms the file is really absent while the mount still lists files. A
+  interval and then confirms the file is really absent while the mount still lists files; the
+  confirmed deletions are forwarded `LSB_DELETE_CONCURRENCY` (8) at a time. A
   bulk (more than 500 files at once) is held for five quiet minutes instead: see below.
 - **A folder was moved, renamed or deleted on the host (more than `LSB_DELETE_BURST_LIMIT`, 500,
   files)** - the guard logs `delete guard: BULK` and holds the batch. Once no file has vanished
