@@ -286,17 +286,22 @@ def stack(tmp_path):
 class Script:
     """A report_fn that serves the given readings in order, and a post_fn that records the posts."""
 
-    def __init__(self, *readings: Report | None):
+    def __init__(self, *readings: Report | None, failing_posts: int = 0):
         self.readings = list(readings)
         self.posts: list[str] = []
         self.checks = 0
+        self.failing_posts = failing_posts   # the first N posts are lost (Discord unreachable)
 
     def report(self, settings, project):
         self.checks += 1
         return self.readings.pop(0)
 
     def post(self, out, text):
+        if self.failing_posts:
+            self.failing_posts -= 1
+            return False
         self.posts.append(text)
+        return True
 
 
 def _pass(out: Path, script: Script, now: float, force: bool = False) -> int:
@@ -401,7 +406,7 @@ def test_the_post_goes_through_the_operators_channel_and_cannot_ping_anyone(tmp_
 
     monkeypatch.setattr(deploy.urllib.request, "urlopen",
                         lambda request, timeout: sent.append(json.loads(request.data)) or Response())
-    deploy.post_to_operator_channel(tmp_path, "text")
+    assert deploy.post_to_operator_channel(tmp_path, "text") is True
     assert sent == [{"content": "text", "allowed_mentions": {"parse": []}}]
 
 
@@ -447,3 +452,96 @@ def test_the_restart_alert_names_the_bridge_service_the_plugin_renders():
     assert "ordo_container_restarts_total" in rule["expr"]
     assert rule["labels"]["severity"] == "critical"
     assert "for" not in rule, "a trip restarts the bridge once: waiting would let the alert miss it"
+
+
+# --------------------------------------------------------------------------- #
+# Review fixes: lost posts, forced runs, a damaged state file, odd folder names.
+# --------------------------------------------------------------------------- #
+
+
+def test_the_post_reports_whether_it_was_delivered(tmp_path):
+    assert deploy.post_to_operator_channel(tmp_path, "x") is False, "no webhook set: not delivered"
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / deploy.WEBHOOK_SECRET_FILE).write_text("not a url", encoding="utf-8")
+    assert deploy.post_to_operator_channel(tmp_path, "x") is False
+
+
+def test_a_lost_alert_post_is_retried_on_the_next_pass_and_not_forgotten_for_a_day(stack):
+    script = Script(DRIFTED, DRIFTED, DRIFTED, failing_posts=1)
+    _pass(stack, script, 0)
+    assert _pass(stack, script, 1800) == 1, "the confirming check posts; Discord is down"
+    state = State.load(stack / "notes-drift" / "state.json")
+    assert (state.readings_above, state.alert_open) == (1, False), "the alert is not recorded as sent"
+
+    assert _pass(stack, script, 1800 + 600) == 0, "the next tick retries"
+    assert len(script.posts) == 1 and "out of step" in script.posts[0]
+    assert State.load(stack / "notes-drift" / "state.json").alert_open is True
+
+
+def test_a_lost_recovery_post_keeps_the_alert_open_until_delivered(stack):
+    script = Script(DRIFTED, DRIFTED, CLEAN, CLEAN)
+    _pass(stack, script, 0)
+    _pass(stack, script, 1800)
+    script.failing_posts = 1
+    assert _pass(stack, script, 1800 + 6 * HOUR) == 1
+    assert State.load(stack / "notes-drift" / "state.json").alert_open is True
+    assert _pass(stack, script, 1800 + 6 * HOUR + 600) == 0
+    assert "back in step" in script.posts[-1]
+    assert State.load(stack / "notes-drift" / "state.json").alert_open is False
+
+
+def test_a_lost_cannot_run_post_is_posted_again_not_marked_as_posted(stack):
+    script = Script(None, None, None, failing_posts=1)
+    _pass(stack, script, 0)
+    assert _pass(stack, script, 600) == 1
+    assert State.load(stack / "notes-drift" / "state.json").failure_posted is False
+    _pass(stack, script, 1200)
+    assert len(script.posts) == 1 and "cannot run" in script.posts[0]
+
+
+def test_a_forced_run_measures_and_prints_but_leaves_the_state_and_posts_nothing(stack):
+    script = Script(DRIFTED, DRIFTED, DRIFTED)
+    assert _pass(stack, script, 0, force=True) == 0
+    assert _pass(stack, script, 5, force=True) == 0
+    assert script.checks == 2 and script.posts == []
+    assert not (stack / "notes-drift").exists(), "no state was written"
+    # and a counted reading afterwards still starts at one
+    _pass(stack, script, 100)
+    assert State.load(stack / "notes-drift" / "state.json").readings_above == 1
+
+
+def test_a_forced_run_does_not_shorten_the_confirmation_gap(stack):
+    script = Script(DRIFTED, DRIFTED, DRIFTED)
+    _pass(stack, script, 0)
+    _pass(stack, script, 60, force=True)
+    assert script.posts == []
+    _pass(stack, script, 120)
+    assert script.checks == 2, "the counted second reading still waits for CONFIRM_AFTER_SECONDS"
+
+
+@pytest.mark.parametrize("content", ["", "{\"last_checked\": 17", "[]", "nonsense"])
+def test_a_damaged_state_file_starts_fresh_and_says_so(tmp_path, capsys, content):
+    path = tmp_path / "state.json"
+    path.write_text(content, encoding="utf-8")
+    state = State.load(path)
+    assert state == State()
+    assert "fresh state" in capsys.readouterr().err
+
+
+def test_the_check_goes_on_after_a_damaged_state_file(stack):
+    (stack / "notes-drift").mkdir()
+    (stack / "notes-drift" / "state.json").write_text("{\"last_che", encoding="utf-8")
+    script = Script(CLEAN)
+    assert _pass(stack, script, 0) == 0 and script.checks == 1
+    assert State.load(stack / "notes-drift" / "state.json").last_checked == T0
+
+
+def test_skipped_folder_names_and_the_root_come_through_the_report():
+    text = json.dumps({"folders": {"(vault root)": {"stale": 1, "missing": 0, "oversized": 0, "in_sync": 3,
+                                                     "on_disk": True}}, "skipped_names": 2})
+    report = notes_drift.parse_report(text)
+    assert report.skipped_names == 2 and report.stale == 1
+    alert = notes_drift.alert_text(report, SETTINGS)
+    assert "- (vault root): 1 / 0 / 0" in alert
+    assert "2 folder name(s) in the database cannot be checked" in alert
+    assert notes_drift.parse_report(json.dumps({"folders": {}})).skipped_names == 0

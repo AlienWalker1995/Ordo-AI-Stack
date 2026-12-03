@@ -165,10 +165,13 @@ class FakeCouch:
         for path, mtime in self._mtimes().items():
             if mtime != self.baseline_mtimes.get(path) and path not in self.never_uploads:
                 self.docs[path] = _doc(path, (self.notes_dir / path).stat().st_size)
+        if prefix == nr.ROOT_PREFIX:
+            return [doc for doc in self.docs.values() if "/" not in doc["path"]]
         return [doc for doc in self.docs.values() if doc["path"].startswith(prefix)]
 
-    def top_level_folders(self) -> list[str]:
-        return sorted({doc["path"].split("/", 1)[0] for doc in self.docs.values() if "/" in doc["path"]})
+    def scan_top_level(self) -> tuple[list[str], list[dict]]:
+        folders = sorted({doc["path"].split("/", 1)[0] for doc in self.docs.values() if "/" in doc["path"]})
+        return folders, self.file_documents_under(nr.ROOT_PREFIX)
 
     def bulk_update(self, docs: list[dict]) -> list[dict]:
         rows = []
@@ -307,9 +310,10 @@ def test_json_reports_counts_per_top_level_folder_and_no_path(monkeypatch, tmp_p
     assert _run_all(monkeypatch, tmp_path, couch, "--json") == 1
     out = capsys.readouterr().out
     assert json.loads(out) == {"folders": {
+        "(vault root)": {"stale": 0, "missing": 0, "oversized": 0, "in_sync": 0, "on_disk": True},
         "Ideas": {"stale": 0, "missing": 0, "oversized": 0, "in_sync": 1, "on_disk": True},
         "Projects": {"stale": 1, "missing": 1, "oversized": 0, "in_sync": 1, "on_disk": True},
-    }}
+    }, "skipped_names": 0}
     assert "old.md" not in out and "new.md" not in out, "a path below the top-level folder must never be printed"
     assert couch.written == []
 
@@ -390,7 +394,9 @@ def test_the_folder_scan_jumps_over_folders_and_chunk_families_and_keeps_the_fol
     scan = FakeFolderScanPost(chunks + files)
     couch._post = scan
 
-    assert couch.top_level_folders() == ["Ideas", "Projects"]
+    folders, root_documents = couch.scan_top_level()
+    assert folders == ["Ideas", "Projects"]
+    assert [doc["path"] for doc in root_documents] == ["root.md"]
     assert scan.requests < 12, "one request per folder, family and root file, not one per document"
 
 
@@ -399,4 +405,39 @@ def test_the_folder_scan_that_never_finishes_fails_loudly(monkeypatch):
     couch = nr.CouchViaDocker("couch", "db")
     couch._post = FakeFolderScanPost([_doc(f"root{n}.md", 5) for n in range(10)])
     with pytest.raises(RuntimeError, match="did not finish"):
-        couch.top_level_folders()
+        couch.scan_top_level()
+
+
+def test_a_folder_name_the_tool_rejects_is_skipped_and_counted_not_fatal(monkeypatch, tmp_path, capsys):
+    _two_folder_vault(tmp_path)
+    couch = FakeCouch([_doc("Projects/x/kept.md", 5), _doc("Projects/x/new.md", 5), _doc("Ideas/kept.md", 5),
+                       _doc("../escape/a.md", 5)])
+    assert _run_all(monkeypatch, tmp_path, couch, "--json") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["skipped_names"] == 1
+    assert sorted(out["folders"]) == ["(vault root)", "Ideas", "Projects"]
+
+    assert _run_all(monkeypatch, tmp_path, couch) == 0
+    assert "skipped 1 folder name(s)" in capsys.readouterr().out
+
+
+def test_files_in_the_vault_root_are_reported_and_repaired_like_a_folder(monkeypatch, tmp_path, capsys):
+    notes = _two_folder_vault(tmp_path)
+    _old_mtime(_mirror_file(notes, "new-root.md", b"hello"))
+    _mirror_file(notes, "same.md", b"hello")
+    couch = FakeCouch([_doc("Projects/x/kept.md", 5), _doc("Projects/x/new.md", 5), _doc("Ideas/kept.md", 5),
+                       _doc("same.md", 5), _doc("old-root.md", 5)], notes_dir=notes)
+
+    assert _run_all(monkeypatch, tmp_path, couch, "--json") == 1
+    root = json.loads(capsys.readouterr().out)["folders"]["(vault root)"]
+    assert (root["stale"], root["missing"], root["in_sync"]) == (1, 1, 1)
+
+    assert _run_all(monkeypatch, tmp_path, couch, "--apply", "--backup-dir", str(tmp_path / "backup")) == 0
+    assert [doc["path"] for doc in couch.written] == ["old-root.md"]
+    assert "new-root.md" in couch.docs, "the missing root file was uploaded"
+
+
+def test_mirror_files_of_the_root_lists_only_the_files_directly_in_it(tmp_path):
+    _mirror_file(tmp_path, "top.md", b"abc")
+    _mirror_file(tmp_path, "Projects/x/deep.md", b"abcd")
+    assert nr.mirror_files(tmp_path, nr.ROOT_PREFIX) == {"top.md": 3}

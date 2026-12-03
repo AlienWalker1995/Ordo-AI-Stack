@@ -84,6 +84,7 @@ class Report:
     """What one check measured: counts per top-level folder, nothing below the folder."""
 
     folders: Mapping[str, FolderCounts]
+    skipped_names: int = 0   # folder names in the database the tool could not use as a folder
 
     @property
     def stale(self) -> int:
@@ -121,8 +122,15 @@ class State:
             doc = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return cls()
+        except (OSError, ValueError):
+            print(f"notes-drift state {path} is unreadable: starting from a fresh state", file=sys.stderr)
+            return cls()
         fields = {field.name for field in dataclasses.fields(cls)}
-        return cls(**{key: value for key, value in doc.items() if key in fields})
+        try:
+            return cls(**{key: value for key, value in doc.items() if key in fields})
+        except (AttributeError, TypeError):
+            print(f"notes-drift state {path} is not a state: starting from a fresh state", file=sys.stderr)
+            return cls()
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -180,9 +188,10 @@ def parse_report(text: str) -> Report:
         folders = {name: FolderCounts(stale=int(row["stale"]), missing=int(row["missing"]),
                                       oversized=int(row["oversized"]), on_disk=bool(row["on_disk"]))
                    for name, row in doc["folders"].items()}
+        skipped = int(doc.get("skipped_names", 0))
     except (json.JSONDecodeError, KeyError, TypeError, ValueError, AttributeError) as e:
         raise ValueError(f"not a notes_reconcile --json report ({type(e).__name__})") from None
-    return Report(folders=folders)
+    return Report(folders=folders, skipped_names=skipped)
 
 
 def check_is_due(state: State, settings: Settings, now: float) -> bool:
@@ -240,6 +249,8 @@ def alert_text(report: Report, settings: Settings, *, reminder: bool = False) ->
                      + ("" if folder.on_disk else " (folder not on the host)"))
     if len(drifting) > MAX_FOLDERS_LISTED:
         lines.append(f"- and {len(drifting) - MAX_FOLDERS_LISTED} more folders")
+    if report.skipped_names:
+        lines.append(f"{report.skipped_names} folder name(s) in the database cannot be checked (not a folder inside the vault).")
     lines.append("Repair, from the repo checkout (leave out --apply to list the paths first; "
                  f"soft-deletes are reversible with scripts/notes_undelete.py): `{repair_command(settings)}`")
     if any(not folder.on_disk and (folder.stale or folder.missing) for folder in report.folders.values()):
@@ -287,9 +298,16 @@ def run_report(settings: Settings, project: str, *, run: Runner = subprocess.run
 
 def run_once(out: Path, project: str, *, force: bool = False, now: float,
              report_fn: Callable[[Settings, str], Report | None] = run_report,
-             post_fn: Callable[[Path, str], None] = deploy.post_to_operator_channel) -> int:
-    """One pass: run a check if one is due, update the state, post if the decision says so.
-    0 = nothing to report or the check is not due; 1 = the check could not run."""
+             post_fn: Callable[[Path, str], bool] = deploy.post_to_operator_channel) -> int:
+    """One pass: run a check if one is due, post if the decision says so, then save the state.
+    0 = nothing to report or the check is not due; 1 = the check could not run or a post was lost.
+
+    A forced run (`--force`) only measures and prints: it neither counts as a reading nor posts, so
+    running it twice cannot skip the confirmation gap between two readings.
+
+    The state is saved only once its post was delivered. A post that fails leaves the state as it was
+    before this check, so the check is still due on the next pass and the post is tried again.
+    """
     env_file = out / ".env"
     if not env_file.exists():
         print(f"no rendered stack in {out}: run `ordo render` first", file=sys.stderr)
@@ -306,23 +324,34 @@ def run_once(out: Path, project: str, *, force: bool = False, now: float,
 
     state_path = out / COMMAND / "state.json"
     state = State.load(state_path)
-    if not force and not check_is_due(state, settings, now):
+    if force:
+        report = report_fn(settings, project)
+        if report is None:
+            return 1
+        print(_summary(report, settings))
+        print("forced run: measured only, the state is untouched and nothing is posted")
+        return 0
+    if not check_is_due(state, settings, now):
         return 0
 
     report = report_fn(settings, project)
-    state, decision = decide(state, report, now=now, threshold=settings.threshold)
-    state.save(state_path)
+    new_state, decision = decide(state, report, now=now, threshold=settings.threshold)
     if report is not None:
-        print(f"checked: {report.stale} stale, {report.missing} missing, {report.oversized} oversized "
-              f"(threshold {settings.threshold}, readings above it in a row: {state.readings_above}): "
-              f"{decision.value}")
-    if decision in (Decision.ALERT, Decision.REMIND):
-        post_fn(out, alert_text(report, settings, reminder=decision is Decision.REMIND))
-    elif decision is Decision.RECOVERED:
-        post_fn(out, recovered_text(report))
-    elif decision is Decision.CHECK_FAILED:
-        post_fn(out, failed_text())
+        print(f"{_summary(report, settings)}: {decision.value}")
+    text = {Decision.ALERT: lambda: alert_text(report, settings), Decision.REMIND: lambda: alert_text(report, settings, reminder=True),
+            Decision.RECOVERED: lambda: recovered_text(report), Decision.CHECK_FAILED: failed_text}.get(decision)
+    if text is not None and not post_fn(out, text()):
+        print(f"the {decision.value} post was not delivered: the state is kept as it was, so the next pass tries again",
+              file=sys.stderr)
+        return 1
+    new_state.save(state_path)
     return 0 if report is not None else 1
+
+
+def _summary(report: Report, settings: Settings) -> str:
+    skipped = f", {report.skipped_names} folder name(s) skipped" if report.skipped_names else ""
+    return (f"checked: {report.stale} stale, {report.missing} missing, {report.oversized} oversized{skipped} "
+            f"(threshold {settings.threshold})")
 
 
 def print_status(out: Path) -> int:

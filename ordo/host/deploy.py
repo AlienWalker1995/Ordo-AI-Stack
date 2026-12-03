@@ -929,17 +929,18 @@ class RealHost:
         post_to_operator_channel(self.out, f"**Ordo deploy** {text}")
 
 
-def post_to_operator_channel(out: Path, content: str) -> None:
+def post_to_operator_channel(out: Path, content: str) -> bool:
     """Post to the operator's Discord channel (the webhook Alertmanager uses). Best effort: no
-    webhook set is silent, and an unreachable or malformed one is logged, never raised. Every
+    webhook set is silent, and an unreachable or malformed one is logged, never raised. Returns
+    whether the post was delivered, so a caller that must not lose a post can try again. Every
     scheduled host check (`ordo deploy`, `ordo notes-drift`) reports through here."""
     secret = out / "secrets" / WEBHOOK_SECRET_FILE
     try:
         url = secret.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
-        return
+        return False
     if not url:
-        return
+        return False
     try:
         # Built inside the try: a URL urllib cannot parse (no scheme) raises ValueError here.
         request = urllib.request.Request(url, data=json.dumps({"content": content, "allowed_mentions": {"parse": []}}).encode(),
@@ -948,6 +949,8 @@ def post_to_operator_channel(out: Path, content: str) -> None:
         urllib.request.urlopen(request, timeout=20).close()
     except (urllib.error.URLError, OSError, ValueError) as e:
         print(f"could not post to Discord: {e}", file=sys.stderr)
+        return False
+    return True
 
 
 # --------------------------------------------------------------------------- #

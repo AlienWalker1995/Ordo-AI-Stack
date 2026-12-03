@@ -122,8 +122,9 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
   ```
 
   `--all` covers every top-level folder (the folders on disk and the ones only the database
-  knows); `--prefix "<folder>/"` does the same for one. Files directly in the vault root are not
-  covered. Without `--apply` the tool only reports (exit code 1 when there is drift). With
+  knows) and the files directly in the vault root, reported as "(vault root)"; `--prefix "<folder>/"`
+  does the same for one folder. A folder name in the database that cannot name a folder inside the
+  vault is skipped and counted in the output. Without `--apply` the tool only reports (exit code 1 when there is drift). With
   `--apply` it soft-deletes documents whose file is gone (pre-image saved, reversible with
   `notes_undelete.py`) and touches files that have no document, batch by batch, waiting until
   the bridge has uploaded each batch. A folder that is not on disk is reported but left alone:
@@ -156,7 +157,7 @@ notes folder are out of step. It reports and never repairs.
 
 ```bash
 ordo notes-drift --install-schedule   # a scheduled task (Windows) runs a pass every 10 minutes
-ordo notes-drift --force              # a check now, whether or not one is due
+ordo notes-drift --force              # measure now and print; nothing is counted or posted
 ordo notes-drift --status             # the state: readings in a row, alert open, last check
 ```
 
@@ -177,7 +178,12 @@ ordo notes-drift --status             # the state: readings in a row, alert open
   `notes_undelete.py`; the pre-image is under `<data>/_backups/notes-reconcile`.
 - **"drift check cannot run"**: two checks in a row failed (Docker down, CouchDB unreachable, a
   broken setting). `ordo notes-drift --force` prints why; the log is `out/notes-drift/notes-drift.log`.
-- **State**: `out/notes-drift/state.json` in the rendered stack directory, beside the deploy's.
+- **Lost posts**: the state is saved only after its post reaches Discord. A post that fails (Discord
+  or the network is down, no webhook set) leaves the state as it was, so the next pass, 10 minutes
+  later, checks again and posts again.
+- **State**: `out/notes-drift/state.json` in the rendered stack directory, beside the deploy's. A
+  damaged file is logged and replaced by a fresh state, so the check goes on. `--force` never
+  touches it.
 
 A tripped delete guard does not wait for the next check: the bridge exits when it trips, and the
 `NotesBridgeRestarted` alert (Prometheus, `docs/runbooks/alerting.md`) posts to the same channel

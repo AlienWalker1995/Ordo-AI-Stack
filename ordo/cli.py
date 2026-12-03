@@ -244,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
     pnd.add_argument("--out", default="out", help="the config + rendered stack directory (default: out)")
     pnd.add_argument("--project", default="ordo", help="compose project name (default: ordo)")
     pnd.add_argument("--log", default=None, help="append this pass's output to this file")
-    pnd.add_argument("--force", action="store_true", help="run a check now, whether or not one is due")
+    pnd.add_argument("--force", action="store_true", help="measure and print now; counts as no reading, changes no state, posts nothing")
     pnd_mode = pnd.add_mutually_exclusive_group()
     pnd_mode.add_argument("--status", action="store_true", help="print the check's state, change nothing")
     pnd_mode.add_argument("--install-schedule", action="store_true",
