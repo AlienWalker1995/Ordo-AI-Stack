@@ -106,3 +106,24 @@ def test_bridge_runs_the_delete_guard():
     assert "RUN deno test " in dockerfile and "delete-guard.test.ts" in dockerfile
     patch = (context / "patch-storage-peer.ts").read_text(encoding="utf-8")
     assert "dispatchDeletedConfirmed" in patch and "Deno.exit(1)" in patch, "the patch must fail the build on drift"
+
+
+def test_e2e_bulk_refusal_count_matches_the_guard_log_message():
+    """e2e-bulk.sh counts the refused returning uploads by grepping the bridge logs for the
+    guard's refusal line. If that message is renamed in patch-storage-peer.ts while the script
+    keeps the old wording, the count silently prints 0 (#503 review): the one diagnostic that
+    shows the guard actually refused the returning uploads dies while every check still passes."""
+    import re
+
+    context = ROOT / "services" / "obsidian-livesync"
+    script = (context / "e2e-bulk.sh").read_text(encoding="utf-8")
+    hits = re.findall(r"grep -c '([^']+)'\) returning versions were refused", script)
+    assert len(hits) == 1, "e2e-bulk.sh must keep counting the refused returning versions"
+
+    # The line the patched put() logs when it refuses a held deletion's own version
+    # ("${lp} <message>"). The grep pattern must match it, or it counts nothing.
+    patch = (context / "patch-storage-peer.ts").read_text(encoding="utf-8")
+    m = re.search(r"\$\{lp\} (not restored:[^`\\]+)", patch)
+    assert m, "the patched put() must log why it refuses to restore a held deletion's version"
+    log_line = "data/notes/moved-from/note.md " + m.group(1)
+    assert hits[0] in log_line, f"e2e-bulk.sh greps {hits[0]!r} but the guard logs {m.group(1)!r}"

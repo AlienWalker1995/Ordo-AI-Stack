@@ -319,23 +319,43 @@ Deno.test("a bulk that never goes quiet is examined after three bulk holds from 
     assertEqual(h.state.propagated.length, 10 + extra, "the cap examines the bulk although it never went quiet");
 });
 
-Deno.test("a version that is not newer than a held deletion is not written", () => {
+Deno.test("the deleted version coming back is never written, even with a later modification time", () => {
     const h = harness();
     h.reallyDelete("/notes/a.md");
     const deletedAt = h.state.nowMs;
 
-    assertEqual(h.guard.versionIsNewerThanDeletion("/notes/a.md", deletedAt - 60_000), false, "the version we deleted");
-    assertEqual(h.guard.versionIsNewerThanDeletion("/notes/a.md", deletedAt), false, "the same instant is not newer");
+    // A client received the note and saved it again: same content, stamped five minutes later.
+    assertEqual(h.guard.incomingVersionMustBeWritten("/notes/a.md", deletedAt + 300_000, true), false);
+    assertEqual(h.guard.incomingVersionMustBeWritten("/notes/a.md", deletedAt - 60_000, true), false);
     assertEqual(h.guard.waitingCount, 1, "the deletion stays held");
     assertEqual(h.guard.reportedAt("/notes/a.md"), deletedAt);
 });
 
-Deno.test("a version newer than a held deletion is written and cancels the deletion", async () => {
+Deno.test("a version with other content is written and cancels the deletion, whatever its time", async () => {
+    const h = harness();
+    h.reallyDelete("/notes/a.md");
+    h.reallyDelete("/notes/b.md");
+    const deletedAt = h.state.nowMs;
+
+    assertEqual(h.guard.incomingVersionMustBeWritten("/notes/a.md", deletedAt + 1, false), true);
+    assertEqual(h.guard.incomingVersionMustBeWritten("/notes/b.md", deletedAt - 60_000, false), true,
+        "an edit made on a client whose clock is behind still wins");
+    assertEqual(h.guard.waitingCount, 0);
+
+    h.state.nowMs += HOLD_MS;
+    await h.guard.confirmDue();
+    assertEqual(h.state.propagated, [], "a cancelled deletion is never propagated");
+});
+
+Deno.test("with no record of the content, only a version modified after the deletion is written", async () => {
     const h = harness();
     h.reallyDelete("/notes/a.md");
     const deletedAt = h.state.nowMs;
 
-    assertEqual(h.guard.versionIsNewerThanDeletion("/notes/a.md", deletedAt + 1), true);
+    assertEqual(h.guard.incomingVersionMustBeWritten("/notes/a.md", deletedAt - 60_000, undefined), false);
+    assertEqual(h.guard.incomingVersionMustBeWritten("/notes/a.md", deletedAt, undefined), false);
+    assertEqual(h.guard.waitingCount, 1);
+    assertEqual(h.guard.incomingVersionMustBeWritten("/notes/a.md", deletedAt + 1, undefined), true);
     assertEqual(h.guard.waitingCount, 0);
     assertEqual(h.guard.reportedAt("/notes/a.md"), undefined);
     assertTrue(h.state.logLines.some((line) => line.includes("restored, deletion cancelled")));
@@ -347,7 +367,8 @@ Deno.test("a version newer than a held deletion is written and cancels the delet
 
 Deno.test("a version of a file with no held deletion is always written", () => {
     const h = harness();
-    assertEqual(h.guard.versionIsNewerThanDeletion("/notes/never-deleted.md", 1), true);
+    assertEqual(h.guard.incomingVersionMustBeWritten("/notes/never-deleted.md", 1, true), true);
+    assertEqual(h.guard.incomingVersionMustBeWritten("/notes/never-deleted.md", 1, undefined), true);
 });
 
 Deno.test("cancelling the last held deletion of a bulk ends the bulk", () => {
@@ -356,8 +377,8 @@ Deno.test("cancelling the last held deletion of a bulk ends the bulk", () => {
     h.reallyDelete("/notes/b.md");
     assertEqual(h.guard.isBulk, true);
     const later = h.state.nowMs + 1;
-    h.guard.versionIsNewerThanDeletion("/notes/a.md", later);
-    h.guard.versionIsNewerThanDeletion("/notes/b.md", later);
+    h.guard.incomingVersionMustBeWritten("/notes/a.md", later, false);
+    h.guard.incomingVersionMustBeWritten("/notes/b.md", later, false);
     assertEqual(h.guard.isBulk, false);
     assertEqual(h.guard.waitingCount, 0);
 });
