@@ -7,26 +7,44 @@
 // unlink, and the bridge used to forward every one of them at once: thousands of notes were
 // marked deleted on every device although no file had been deleted.
 //
-// A reported unlink now has to pass three checks before it reaches CouchDB:
+// A reported unlink now has to pass these checks before it reaches CouchDB:
 //   1. It waits holdMs. A container that is being shut down with its host never gets that far,
 //      and a mount that comes back is seen as back.
-//   2. No more than burstLimit unlinks may be waiting at once. More than that is a vanished
-//      mount, not a person or an agent deleting notes.
-//   3. When the wait is over, the storage root must still list entries, and the file itself
+//   2. When the wait is over, the storage root must still list entries, and the file itself
 //      must be confirmed absent by a fresh stat(). A file that is present again is not deleted.
+//   3. More than burstLimit unlinks waiting at once is a BULK: either a vanished mount, or a
+//      person or an agent moving or deleting a whole folder. The two look the same when they are
+//      reported, so a bulk is neither propagated nor dropped on the spot. It is held until no new
+//      unlink has been reported for bulkHoldMs, and then the mount has to prove itself:
+//        a. the storage root lists entries;
+//        b. at least one file that was NOT reported deleted still answers (a survivor). A
+//           vanished mount has none;
+//        c. every reported file is looked at again. If any is present again, the mount was
+//           still coming back: those files are dropped from the batch and the rest is held for
+//           another bulkHoldMs. Only a pass in which nothing came back is propagated.
+//      A deliberate move or delete of any size therefore reaches every device, a few minutes
+//      late. A mount that vanished and returned propagates nothing.
 //
-// When check 2 or 3 says the mount cannot be trusted, the guard trips: nothing waiting is
-// propagated, and the process exits so that the container restarts through the entrypoint's
-// mount-readiness gate. A dropped deletion is harmless (the note stays on every device and can
-// be deleted again); a wrong deletion is not.
+// When the mount cannot be trusted (the root is empty or unreadable, a file cannot be looked at,
+// a bulk has no survivor), the guard trips: nothing waiting is propagated, and the process exits
+// so that the container restarts through the entrypoint's mount-readiness gate. A dropped
+// deletion is repairable (scripts/notes_reconcile.py makes CouchDB match the mirror again); a
+// wrong deletion reaches every device.
 
 export type FilePresence = "present" | "absent";
 
 export interface DeleteGuardOptions {
     /** How long a reported unlink waits before it may be propagated. */
     holdMs: number;
-    /** The most unlinks that may be waiting at once before the guard trips. */
+    /** More unlinks than this waiting at once are handled as a bulk (held longer, proven harder). */
     burstLimit: number;
+    /** How long a bulk must stay quiet (no new unlink reported) before it is examined. */
+    bulkHoldMs: number;
+    /**
+     * True when at least one file under the storage root that is not in `reported` still answers.
+     * May throw: that trips the guard.
+     */
+    hasSurvivor: (reported: ReadonlySet<string>) => Promise<boolean>;
     /** True when the storage root lists at least one entry. May throw: that trips the guard. */
     rootIsPopulated: () => Promise<boolean>;
     /** A fresh look at one file. Throws on anything other than a clear present / absent. */
@@ -46,6 +64,10 @@ export class DeleteGuard {
     private readonly waiting = new Map<string, number>();
     private timerArmed = false;
     private tripped = false;
+    /** True while more than burstLimit unlinks are waiting, until that batch is settled. */
+    private bulk = false;
+    /** When the most recent unlink of the current bulk was reported. */
+    private bulkLastReportAt = 0;
 
     constructor(options: DeleteGuardOptions) {
         this.options = options;
@@ -59,6 +81,10 @@ export class DeleteGuard {
         return this.waiting.size;
     }
 
+    get isBulk(): boolean {
+        return this.bulk;
+    }
+
     /** Report that the watcher saw a file disappear. Never propagates immediately. */
     submit(path: string): void {
         if (this.tripped) {
@@ -67,12 +93,16 @@ export class DeleteGuard {
         if (!this.waiting.has(path)) {
             this.waiting.set(path, this.options.now());
         }
-        if (this.waiting.size > this.options.burstLimit) {
-            this.trip(
-                `${this.waiting.size} files disappeared within ${this.options.holdMs} ms ` +
-                    `(limit ${this.options.burstLimit}): the storage mount is not trustworthy`,
+        if (this.waiting.size > this.options.burstLimit && !this.bulk) {
+            this.bulk = true;
+            this.options.log(
+                `delete guard: BULK, more than ${this.options.burstLimit} files disappeared at once. ` +
+                    `Nothing is propagated until no file has disappeared for ${this.options.bulkHoldMs} ms ` +
+                    `and the mount has proven itself`,
             );
-            return;
+        }
+        if (this.bulk) {
+            this.bulkLastReportAt = this.options.now();
         }
         this.armTimer();
     }
@@ -80,6 +110,10 @@ export class DeleteGuard {
     /** Check every unlink whose wait is over. Called by the timer; tests call it directly. */
     async confirmDue(): Promise<void> {
         if (this.tripped) {
+            return;
+        }
+        if (this.bulk) {
+            await this.confirmBulk();
             return;
         }
         const duePaths = this.pathsWhoseWaitIsOver();
@@ -119,6 +153,88 @@ export class DeleteGuard {
         }
     }
 
+    /**
+     * Examine a bulk once it has been quiet for bulkHoldMs: prove the mount, then either drop the
+     * files that came back and hold the rest again, or propagate the whole batch.
+     */
+    private async confirmBulk(): Promise<void> {
+        if (this.options.now() - this.bulkLastReportAt < this.options.bulkHoldMs) {
+            return;
+        }
+
+        let rootPopulated: boolean;
+        try {
+            rootPopulated = await this.options.rootIsPopulated();
+        } catch (error) {
+            this.trip(`the storage root cannot be listed (${describe(error)})`);
+            return;
+        }
+        if (!rootPopulated) {
+            this.trip("the storage root is empty: the mount is gone");
+            return;
+        }
+
+        const reported = new Set(this.waiting.keys());
+        let survivorFound: boolean;
+        try {
+            survivorFound = await this.options.hasSurvivor(reported);
+        } catch (error) {
+            this.trip(`the storage root cannot be searched for a surviving file (${describe(error)})`);
+            return;
+        }
+        if (!survivorFound) {
+            this.trip(
+                `${reported.size} files disappeared and no other file is left under the storage root: ` +
+                    `a vanished mount cannot be told from a deliberate wipe`,
+            );
+            return;
+        }
+
+        const absentPaths: string[] = [];
+        let presentAgain = 0;
+        for (const path of reported) {
+            let presence: FilePresence;
+            try {
+                presence = await this.options.filePresence(path);
+            } catch (error) {
+                this.trip(`${path} cannot be checked (${describe(error)})`);
+                return;
+            }
+            if (presence === "present") {
+                presentAgain++;
+                this.waiting.delete(path);
+            } else {
+                absentPaths.push(path);
+            }
+        }
+
+        if (presentAgain > 0) {
+            this.options.log(
+                `delete guard: BULK, ${presentAgain} of ${reported.size} files are present again: the mount was ` +
+                    `still coming back. Their deletion is not propagated; ${absentPaths.length} stay held`,
+            );
+            this.bulkLastReportAt = this.options.now();
+            if (this.waiting.size === 0) {
+                this.bulk = false;
+            }
+            return;
+        }
+
+        this.options.log(`delete guard: BULK confirmed, propagating ${absentPaths.length} deletions`);
+        for (const path of absentPaths) {
+            if (this.tripped) {
+                return;
+            }
+            this.waiting.delete(path);
+            await this.options.propagate(path);
+        }
+        // Unlinks reported while this pass ran are an ordinary batch again unless they exceed the limit.
+        this.bulk = this.waiting.size > this.options.burstLimit;
+        if (this.bulk) {
+            this.bulkLastReportAt = this.options.now();
+        }
+    }
+
     private pathsWhoseWaitIsOver(): string[] {
         const now = this.options.now();
         const duePaths: string[] = [];
@@ -145,6 +261,9 @@ export class DeleteGuard {
 
     private delayUntilNextIsDue(): number {
         const now = this.options.now();
+        if (this.bulk) {
+            return Math.max(0, this.bulkLastReportAt + this.options.bulkHoldMs - now);
+        }
         let earliestReportedAt = now;
         for (const reportedAt of this.waiting.values()) {
             earliestReportedAt = Math.min(earliestReportedAt, reportedAt);
@@ -157,6 +276,7 @@ export class DeleteGuard {
             return;
         }
         this.tripped = true;
+        this.bulk = false;
         const dropped = this.waiting.size;
         this.waiting.clear();
         this.options.log(
@@ -185,6 +305,37 @@ export function positiveIntegerFromEnv(name: string, defaultValue: number, minim
 
 export const DEFAULT_HOLD_MS = 30_000;
 export const DEFAULT_BURST_LIMIT = 500;
+export const DEFAULT_BULK_HOLD_MS = 300_000;
+
+/**
+ * True when some file under `root` that is not in `reported` answers a fresh lstat(). Stops at the
+ * first one, so on a healthy mount it reads a handful of directory entries, not the whole tree.
+ */
+export async function anySurvivorUnder(root: string, reported: ReadonlySet<string>): Promise<boolean> {
+    const pendingFolders = [root];
+    while (pendingFolders.length > 0) {
+        const folder = pendingFolders.pop() as string;
+        for await (const entry of Deno.readDir(folder)) {
+            const path = `${folder}/${entry.name}`;
+            if (entry.isDirectory) {
+                pendingFolders.push(path);
+                continue;
+            }
+            if (!entry.isFile || reported.has(path)) {
+                continue;
+            }
+            try {
+                await Deno.lstat(path);
+                return true;
+            } catch (error) {
+                if (!(error instanceof Deno.errors.NotFound)) {
+                    throw error;
+                }
+            }
+        }
+    }
+    return false;
+}
 
 /** The guard the storage peer runs: real filesystem, real clock, exits the process on a trip. */
 export function createStorageDeleteGuard(wiring: {
@@ -195,6 +346,8 @@ export function createStorageDeleteGuard(wiring: {
     return new DeleteGuard({
         holdMs: positiveIntegerFromEnv("LSB_DELETE_HOLD_MS", DEFAULT_HOLD_MS, 1000),
         burstLimit: positiveIntegerFromEnv("LSB_DELETE_BURST_LIMIT", DEFAULT_BURST_LIMIT, 1),
+        bulkHoldMs: positiveIntegerFromEnv("LSB_DELETE_BULK_HOLD_MS", DEFAULT_BULK_HOLD_MS, 1000),
+        hasSurvivor: (reported) => anySurvivorUnder(wiring.storageRoot, reported),
         rootIsPopulated: async () => {
             for await (const _entry of Deno.readDir(wiring.storageRoot)) {
                 return true;

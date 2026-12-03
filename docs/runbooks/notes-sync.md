@@ -97,13 +97,35 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
   read a not-yet-mounted folder as deletions).
 - **A host-side deletion takes about a minute and a half to reach devices** - by design. The
   bridge's delete guard holds every deletion for `LSB_DELETE_HOLD_MS` (30s) on top of the poll
-  interval and then confirms the file is really absent while the mount still lists files.
-- **Log line `delete guard: TRIPPED`, bridge restarted** - more than `LSB_DELETE_BURST_LIMIT`
-  (500) files vanished from `notes/` at once, or the folder became empty or unreadable. That is
+  interval and then confirms the file is really absent while the mount still lists files. A
+  bulk (more than 500 files at once) is held for five quiet minutes instead: see below.
+- **A folder was moved, renamed or deleted on the host (more than `LSB_DELETE_BURST_LIMIT`, 500,
+  files)** - the guard logs `delete guard: BULK` and holds the batch. Once no file has vanished
+  for `LSB_DELETE_BULK_HOLD_MS` (5 minutes) it checks that the mount is alive (a file outside
+  the batch still answers) and that none of the reported files has come back, then logs
+  `BULK confirmed` and propagates the deletions. The new paths of a move upload as ordinary new
+  files. Devices follow within about ten minutes; nothing needs to be done.
+- **Log line `delete guard: TRIPPED`, bridge restarted** - the mount could not prove itself: the
+  folder became empty or unreadable, or every file was reported gone with no survivor. That is
   what a host shutdown or a file-sharing restart looks like, so no deletion was sent to CouchDB
-  and the bridge restarted through its mount-readiness gate. Nothing to repair. To really delete
-  more than 500 files from the host in one sweep, raise `LSB_DELETE_BURST_LIMIT` in
-  `services/obsidian-livesync/plugin.yaml` for that run, or delete in smaller batches.
+  and the bridge restarted through its mount-readiness gate. If files really were deleted, the
+  database now holds documents the host no longer has: repair it with `notes_reconcile.py`
+  (next entry).
+- **Devices show folders or files the host no longer has, or lack files the host has** - the
+  database has drifted from the mirror (a tripped guard, or files changed while the bridge was
+  down: the offline scan is off). Report the drift for one folder, then repair it:
+
+  ```bash
+  python scripts/notes_reconcile.py --notes-dir <vault>/notes --prefix "<folder>/" \
+      --backup-dir <data>/_backups/notes-reconcile
+  ```
+
+  Without `--apply` it only reports (exit code 1 when there is drift). With `--apply` it
+  soft-deletes documents whose file is gone (pre-image saved, reversible with
+  `notes_undelete.py`) and touches files that have no document, batch by batch, waiting until
+  the bridge has uploaded each batch. `--exclude <glob>` leaves paths alone on both sides;
+  `--prefix-removed` is required when the whole folder was deleted on purpose. The disk is the
+  source of truth: the tool refuses to run against a missing or empty notes folder.
 - **Notes were wrongly deleted on every device** - LiveSync marks a deleted note with
   `deleted: true` and keeps its content, so it is reversible. `doc_del_count` does not count
   these. With the files still in the host's `notes/` folder (or restored there from a backup):

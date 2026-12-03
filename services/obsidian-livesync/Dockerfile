@@ -48,7 +48,7 @@ USER 1000:1000
 RUN deno run --allow-read --allow-write /usr/local/lib/patch-watch-resilience.ts
 RUN deno run --allow-read --allow-write /usr/local/lib/patch-storage-peer.ts
 # The guard's own tests gate the build: an image whose delete guard does not hold is never built.
-RUN deno test --allow-env=LSB_DELETE_GUARD_TEST_VALUE delete-guard.test.ts
+RUN deno test --allow-env=LSB_DELETE_GUARD_TEST_VALUE --allow-read=/tmp --allow-write=/tmp delete-guard.test.ts
 # `deno install` may partial-fail (optional deps) — tolerate. `deno cache` is STRICT: a missing
 # module (e.g. an un-cloned submodule) must fail the build here, not at container start.
 RUN deno install || true

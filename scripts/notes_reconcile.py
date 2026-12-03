@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""Make the LiveSync CouchDB database match the host's notes/ mirror under one folder.
+
+The bridge (services/obsidian-livesync) carries live edits between notes/ and CouchDB, but two
+kinds of host-side change never reach the database by themselves:
+
+  * A bulk move or delete. More than LSB_DELETE_BURST_LIMIT files vanishing at once looks like a
+    lost mount, so the bridge's delete guard drops every one of those deletions and restarts.
+    The old paths stay on every device, and the new paths that appeared during the restart are
+    never uploaded.
+  * Anything changed while the bridge was down. The offline scan is off (it once read a
+    half-mounted folder as deletions), so such a file syncs only when it is next touched.
+
+This tool compares the two sides under --prefix and reports the drift:
+
+  stale     a live document whose file is not on disk (devices still show it)
+  missing   a file on disk with no live document, or with a document of another size
+            (devices do not have it, or have an older version)
+
+With --apply it removes the drift through the same paths the bridge itself uses:
+
+  * stale documents are soft-deleted (`deleted: true`, `mtime` = now). Their content chunks stay,
+    so `notes_undelete.py` can reverse it. A pre-image of every changed document is saved first.
+  * missing files are touched (mtime set to now) in batches. The bridge's watcher sees each touch
+    as an edit and uploads the file. The tool waits for every batch to appear in the database
+    before it touches the next one, so the bridge is never flooded and the result is verified.
+
+The disk is the source of truth, so the tool refuses to run when the disk cannot be trusted: the
+notes dir must exist and hold files, and the folder named by --prefix must exist unless
+--prefix-removed says the whole folder was deleted on purpose.
+
+CouchDB publishes no host port, so requests run through `docker exec` inside the CouchDB
+container, with the credentials that container already holds. No secret reaches this process.
+Document content is never read or printed: only paths, sizes and counts.
+
+Usage:
+  python scripts/notes_reconcile.py --notes-dir data/memory-vault/notes --prefix "Projects/x/" \\
+      --backup-dir data/_backups/notes-reconcile
+  ... add --apply to write. Without it the tool only reports. Exit code 1 means drift remains.
+"""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import os
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
+
+ALL_DOCS_PAGE_SIZE = 2000
+BULK_BATCH_SIZE = 500
+# The highest code point CouchDB collates: the end of every key range that starts with a prefix.
+HIGH_KEY = "￰"
+# What the bridge refuses to materialize (WATCH: SKIP oversized). Touching a larger file is useless.
+DEFAULT_MAX_BYTES = 100 * 1024 * 1024
+
+
+@dataclass
+class Drift:
+    """The difference between the database and the mirror under one prefix."""
+
+    stale: list[dict] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    in_sync: int = 0
+    excluded: list[str] = field(default_factory=list)
+    oversized: list[str] = field(default_factory=list)
+    unsafe_path: list[str] = field(default_factory=list)
+
+
+def normalise_prefix(prefix: str) -> str:
+    """A vault-relative folder as "a/b/": forward slashes, no leading slash, one trailing slash."""
+    parts = PurePosixPath(prefix.replace("\\", "/")).parts
+    if not parts or parts[0] == "/" or ".." in parts:
+        raise ValueError(f"--prefix must name a folder inside the vault, got {prefix!r}")
+    return "/".join(parts) + "/"
+
+
+def is_safe_path(doc_path: str) -> bool:
+    """True when a document path names a file inside the notes dir."""
+    parts = PurePosixPath(doc_path).parts
+    return bool(parts) and not PurePosixPath(doc_path).is_absolute() and ".." not in parts and "\\" not in doc_path
+
+
+def is_excluded(path: str, exclude_globs: list[str]) -> bool:
+    return any(fnmatch.fnmatchcase(path, pattern) for pattern in exclude_globs)
+
+
+def mirror_files(notes_dir: Path, prefix: str) -> dict[str, int]:
+    """Every file under notes_dir/prefix as vault-relative path -> size in bytes."""
+    root = notes_dir.joinpath(*prefix.rstrip("/").split("/"))
+    sizes: dict[str, int] = {}
+    if not root.is_dir():
+        return sizes
+    for folder, _dirs, names in os.walk(root):
+        relative_folder = Path(folder).relative_to(notes_dir).as_posix()
+        for name in names:
+            sizes[f"{relative_folder}/{name}"] = (Path(folder) / name).stat().st_size
+    return sizes
+
+
+def find_drift(docs: list[dict], files: dict[str, int], prefix: str, exclude_globs: list[str],
+               max_bytes: int) -> Drift:
+    """Compare the documents under a prefix with the files under it. Pure: touches nothing."""
+    drift = Drift()
+    live_by_path: dict[str, dict] = {}
+    for doc in docs:
+        doc_path = doc.get("path", "")
+        if not doc_path.startswith(prefix) or doc.get("deleted"):
+            continue
+        if not is_safe_path(doc_path):
+            drift.unsafe_path.append(doc_path)
+            continue
+        live_by_path[doc_path] = doc
+
+    for doc_path, doc in sorted(live_by_path.items()):
+        if doc_path in files:
+            continue
+        if is_excluded(doc_path, exclude_globs):
+            drift.excluded.append(doc_path)
+            continue
+        drift.stale.append(doc)
+
+    for file_path, size in sorted(files.items()):
+        if is_excluded(file_path, exclude_globs):
+            drift.excluded.append(file_path)
+            continue
+        doc = live_by_path.get(file_path)
+        if doc is not None and doc.get("size") == size:
+            drift.in_sync += 1
+            continue
+        if size > max_bytes:
+            drift.oversized.append(file_path)
+            continue
+        drift.missing.append(file_path)
+    return drift
+
+
+def soft_deleted(doc: dict, now_ms: int) -> dict:
+    """The document as LiveSync writes a deletion: flagged, stamped, content chunks kept."""
+    deleted = dict(doc)
+    deleted["deleted"] = True
+    deleted["mtime"] = now_ms
+    return deleted
+
+
+class CouchViaDocker:
+    """The CouchDB calls this tool makes, run with curl inside the CouchDB container."""
+
+    def __init__(self, container: str, database: str):
+        self.container = container
+        self.database = database
+
+    def _post(self, endpoint: str, body: dict) -> dict | list:
+        curl = (
+            'curl -fsS -u "$COUCHDB_USER:$COUCHDB_PASSWORD" -H "Content-Type: application/json" '
+            f"-X POST http://127.0.0.1:5984/{self.database}/{endpoint} -d @-"
+        )
+        result = subprocess.run(
+            ["docker", "exec", "-i", self.container, "sh", "-c", curl],
+            input=json.dumps(body).encode(),
+            capture_output=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"CouchDB {endpoint} failed: {result.stderr.decode(errors='replace').strip()}")
+        return json.loads(result.stdout)
+
+    def file_documents_under(self, prefix: str) -> list[dict]:
+        """Every file document (live or soft-deleted) whose path starts with prefix.
+
+        A file document's id is its path in lower case, so the id range of the lower-cased prefix
+        holds them all and the primary index answers without scanning the content chunks. The
+        `path` field is then matched exactly, because the id has lost the case.
+        """
+        low = prefix.lower()
+        docs: list[dict] = []
+        start_key = low
+        skip = 0
+        while True:
+            page = self._post("_all_docs?include_docs=true", {
+                "startkey": start_key, "endkey": low + HIGH_KEY, "limit": ALL_DOCS_PAGE_SIZE, "skip": skip,
+            })
+            rows = page["rows"]
+            docs.extend(row["doc"] for row in rows if row.get("doc") and row["doc"].get("path", "").startswith(prefix))
+            if len(rows) < ALL_DOCS_PAGE_SIZE:
+                return docs
+            start_key = rows[-1]["id"]
+            skip = 1
+
+    def bulk_update(self, docs: list[dict]) -> list[dict]:
+        """Write the documents; one result row per document (a stale _rev is a per-row conflict)."""
+        rows: list[dict] = []
+        for start in range(0, len(docs), BULK_BATCH_SIZE):
+            rows.extend(self._post("_bulk_docs", {"docs": docs[start:start + BULK_BATCH_SIZE]}))
+        return rows
+
+
+def write_pre_image(backup_dir: Path, docs: list[dict]) -> Path:
+    """Save the documents exactly as found, so the run can be reversed."""
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    target = backup_dir / f"reconcile-pre-image-{stamp}.json"
+    target.write_text(json.dumps(docs), encoding="utf-8")
+    return target
+
+
+def report(drift: Drift, prefix: str) -> None:
+    print(f"prefix:    {prefix}")
+    print(f"in sync:   {drift.in_sync}")
+    for label, paths in (
+        ("stale (document, no file)", [doc["path"] for doc in drift.stale]),
+        ("missing (file, no document)", drift.missing),
+        ("skip, excluded", drift.excluded),
+        ("skip, oversized", drift.oversized),
+        ("skip, unsafe path", drift.unsafe_path),
+    ):
+        print(f"{label + ':':<29}{len(paths)}")
+        for path in paths[:10]:
+            print(f"    {path}")
+        if len(paths) > 10:
+            print(f"    ... and {len(paths) - 10} more")
+
+
+def delete_stale(couch: CouchViaDocker, stale: list[dict], backup_dir: Path, now_ms: int) -> int:
+    """Soft-delete the stale documents. Returns how many could not be written."""
+    if not stale:
+        return 0
+    print(f"pre-image: {write_pre_image(backup_dir, stale)}")
+    rows = couch.bulk_update([soft_deleted(doc, now_ms) for doc in stale])
+    failed = [row for row in rows if not row.get("ok")]
+    print(f"soft-deleted: {len(rows) - len(failed)}")
+    for row in failed[:10]:
+        print(f"    not written ({row.get('error')}): {row.get('id')}")
+    if failed:
+        print(f"not written: {len(failed)} (a conflict means the document changed meanwhile: run again)")
+    return len(failed)
+
+
+def upload_missing(couch: CouchViaDocker, notes_dir: Path, prefix: str, missing: list[str], batch_size: int,
+                   batch_timeout_s: float, poll_s: float, sleep=time.sleep, clock=time.monotonic) -> list[str]:
+    """Touch the missing files batch by batch and wait for the bridge to upload each batch.
+
+    Returns the paths that did not appear in the database in time.
+    """
+    not_uploaded: list[str] = []
+    for start in range(0, len(missing), batch_size):
+        batch = missing[start:start + batch_size]
+        wanted: dict[str, int] = {}
+        for path in batch:
+            target = notes_dir.joinpath(*path.split("/"))
+            if not target.is_file():
+                continue  # removed since the comparison: nothing to upload
+            os.utime(target, None)
+            wanted[path] = target.stat().st_size
+        deadline = clock() + batch_timeout_s
+        while wanted and clock() < deadline:
+            sleep(poll_s)
+            uploaded = {doc["path"]: doc for doc in couch.file_documents_under(prefix) if not doc.get("deleted")}
+            wanted = {path: size for path, size in wanted.items()
+                      if uploaded.get(path, {}).get("size") != size}
+        done = min(start + batch_size, len(missing))
+        print(f"uploaded: {done - len(not_uploaded) - len(wanted)} of {len(missing)}"
+              + (f" ({len(wanted)} of this batch not seen in time)" if wanted else ""))
+        not_uploaded.extend(sorted(wanted))
+    return not_uploaded
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--notes-dir", type=Path, required=True, help="the host's notes/ mirror")
+    parser.add_argument("--prefix", required=True, help='vault-relative folder to reconcile, e.g. "Projects/x/"')
+    parser.add_argument("--backup-dir", type=Path, required=True, help="where the pre-image JSON is written")
+    parser.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                        help="vault-relative glob left alone on both sides (repeatable)")
+    parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES,
+                        help="files larger than this are reported and not uploaded (the bridge skips them)")
+    parser.add_argument("--prefix-removed", action="store_true",
+                        help="the folder named by --prefix was deleted on purpose: its absence is not an error")
+    parser.add_argument("--no-delete", action="store_true", help="do not soft-delete stale documents")
+    parser.add_argument("--no-upload", action="store_true", help="do not touch missing files")
+    parser.add_argument("--upload-batch", type=int, default=200, help="files touched per batch")
+    parser.add_argument("--upload-timeout", type=float, default=900.0, help="seconds to wait for one batch")
+    parser.add_argument("--upload-poll", type=float, default=30.0, help="seconds between checks of a batch")
+    parser.add_argument("--container", default="ordo-couchdb-1")
+    parser.add_argument("--database", default="obsidian-notes")
+    parser.add_argument("--apply", action="store_true", help="write the change (default: report only)")
+    args = parser.parse_args(argv)
+
+    try:
+        prefix = normalise_prefix(args.prefix)
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    if not args.notes_dir.is_dir() or not any(args.notes_dir.iterdir()):
+        print(f"notes dir missing or empty, refusing to treat it as the truth: {args.notes_dir}", file=sys.stderr)
+        return 2
+    prefix_dir = args.notes_dir.joinpath(*prefix.rstrip("/").split("/"))
+    if not prefix_dir.is_dir() and not args.prefix_removed:
+        print(f"{prefix_dir} does not exist. If the folder was deleted on purpose, say so with "
+              "--prefix-removed; otherwise the mirror is not whole and nothing is done.", file=sys.stderr)
+        return 2
+
+    couch = CouchViaDocker(args.container, args.database)
+    files = mirror_files(args.notes_dir, prefix)
+    drift = find_drift(couch.file_documents_under(prefix), files, prefix, args.exclude, args.max_bytes)
+    report(drift, prefix)
+
+    pending_stale = [] if args.no_delete else drift.stale
+    pending_missing = [] if args.no_upload else drift.missing
+    if not args.apply:
+        print("dry run: nothing written (add --apply)")
+        return 1 if (pending_stale or pending_missing) else 0
+
+    failures = delete_stale(couch, pending_stale, args.backup_dir, int(time.time() * 1000))
+    not_uploaded = upload_missing(couch, args.notes_dir, prefix, pending_missing, args.upload_batch,
+                                  args.upload_timeout, args.upload_poll)
+    for path in not_uploaded[:10]:
+        print(f"    not uploaded: {path}")
+    if not_uploaded:
+        print(f"not uploaded: {len(not_uploaded)} (is the bridge running? run again to retry)")
+    return 1 if (failures or not_uploaded) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
