@@ -10,6 +10,7 @@
     ordo recreate SVC…          # force-recreate services from the host (GPU-lease checked)
     ordo apply [--dry-run]      # the deploy: build, render, secrets, then recreate exactly what changed
     ordo secrets list|materialize|set|rotate|import   # the secret store (ordo/host/secret_store.py)
+    ordo notes-drift            # one pass of the scheduled notes sync drift check (ordo/host/notes_drift.py)
     ordo backup [--out DIR]     # the config + every stateful volume, to one archive (ordo/host/backup.py)
     ordo restore ARCHIVE        # put a backup back (refuses during a GPU lease)
 
@@ -237,6 +238,18 @@ def main(argv: list[str] | None = None) -> int:
     pdp_mode.add_argument("--install-schedule", action="store_true",
                           help="register the scheduled task that runs `ordo deploy` every few minutes")
     pdp.set_defaults(func=_handler("ordo.host.cli_stack", "cmd_deploy"))
+    # `notes-drift`: the scheduled check that the notes database and the host's notes folder agree
+    # (ordo/host/notes_drift.py); it reports to the operator's channel and never repairs.
+    pnd = sub.add_parser("notes-drift", help="check the notes database against the host's notes folder (one pass)")
+    pnd.add_argument("--out", default="out", help="the config + rendered stack directory (default: out)")
+    pnd.add_argument("--project", default="ordo", help="compose project name (default: ordo)")
+    pnd.add_argument("--log", default=None, help="append this pass's output to this file")
+    pnd.add_argument("--force", action="store_true", help="run a check now, whether or not one is due")
+    pnd_mode = pnd.add_mutually_exclusive_group()
+    pnd_mode.add_argument("--status", action="store_true", help="print the check's state, change nothing")
+    pnd_mode.add_argument("--install-schedule", action="store_true",
+                          help="register the scheduled task that runs `ordo notes-drift` every few minutes")
+    pnd.set_defaults(func=_handler("ordo.host.cli_stack", "cmd_notes_drift"))
     # `backup` / `restore`: the stack's state (config + named volumes) to one archive and back. Each
     # volume's method comes from its manifest's `backup:` declaration (ordo/render/backup_policy.py).
     # `--out` is where the archive goes, so the rendered stack directory is `--stack` here.

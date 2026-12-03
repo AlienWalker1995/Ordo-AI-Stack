@@ -167,6 +167,9 @@ class FakeCouch:
                 self.docs[path] = _doc(path, (self.notes_dir / path).stat().st_size)
         return [doc for doc in self.docs.values() if doc["path"].startswith(prefix)]
 
+    def top_level_folders(self) -> list[str]:
+        return sorted({doc["path"].split("/", 1)[0] for doc in self.docs.values() if "/" in doc["path"]})
+
     def bulk_update(self, docs: list[dict]) -> list[dict]:
         rows = []
         for doc in docs:
@@ -279,3 +282,121 @@ def test_a_missing_prefix_folder_is_refused_unless_declared_removed(monkeypatch,
 
     assert _run(monkeypatch, tmp_path, couch, "--apply", "--prefix-removed") == 0
     assert [doc["path"] for doc in couch.written] == ["Projects/game/old.md"]
+
+
+# ---- the whole vault in one call (--all) ----
+
+def _run_all(monkeypatch, tmp_path, couch, *extra: str) -> int:
+    monkeypatch.setattr(nr, "CouchViaDocker", lambda container, database: couch)
+    return nr.main(["--notes-dir", str(tmp_path / "notes"), "--all", "--upload-poll", "0", "--upload-timeout", "5",
+                    *extra])
+
+
+def _two_folder_vault(tmp_path):
+    notes = tmp_path / "notes"
+    _mirror_file(notes, "Projects/x/kept.md", b"hello")
+    _mirror_file(notes, "Projects/x/new.md", b"hello")
+    _mirror_file(notes, "Ideas/kept.md", b"hello")
+    return notes
+
+
+def test_json_reports_counts_per_top_level_folder_and_no_path(monkeypatch, tmp_path, capsys):
+    _two_folder_vault(tmp_path)
+    couch = FakeCouch([_doc("Projects/x/kept.md", 5), _doc("Projects/x/old.md", 5), _doc("Ideas/kept.md", 5)])
+
+    assert _run_all(monkeypatch, tmp_path, couch, "--json") == 1
+    out = capsys.readouterr().out
+    assert json.loads(out) == {"folders": {
+        "Ideas": {"stale": 0, "missing": 0, "oversized": 0, "in_sync": 1, "on_disk": True},
+        "Projects": {"stale": 1, "missing": 1, "oversized": 0, "in_sync": 1, "on_disk": True},
+    }}
+    assert "old.md" not in out and "new.md" not in out, "a path below the top-level folder must never be printed"
+    assert couch.written == []
+
+
+def test_all_covers_a_folder_that_only_the_database_knows(monkeypatch, tmp_path, capsys):
+    _two_folder_vault(tmp_path)
+    couch = FakeCouch([_doc("Gone/a.md", 5), _doc("Gone/b.md", 5)])
+
+    assert _run_all(monkeypatch, tmp_path, couch, "--json") == 1
+    folders = json.loads(capsys.readouterr().out)["folders"]
+    assert folders["Gone"] == {"stale": 2, "missing": 0, "oversized": 0, "in_sync": 0, "on_disk": False}
+
+
+def test_all_with_nothing_out_of_step_is_exit_code_0(monkeypatch, tmp_path):
+    _two_folder_vault(tmp_path)
+    docs = [_doc("Projects/x/kept.md", 5), _doc("Projects/x/new.md", 5), _doc("Ideas/kept.md", 5)]
+    assert _run_all(monkeypatch, tmp_path, FakeCouch(docs), "--json") == 0
+
+
+def test_all_apply_writes_one_pre_image_for_every_folder(monkeypatch, tmp_path):
+    notes = _two_folder_vault(tmp_path)
+    for name in ("Projects/x/new.md",):
+        _old_mtime(notes / name)
+    couch = FakeCouch([_doc("Projects/x/kept.md", 5), _doc("Projects/x/old.md", 5), _doc("Ideas/kept.md", 5),
+                       _doc("Ideas/old.md", 5)], notes_dir=notes)
+
+    assert _run_all(monkeypatch, tmp_path, couch, "--apply", "--backup-dir", str(tmp_path / "backup")) == 0
+    assert sorted(doc["path"] for doc in couch.written) == ["Ideas/old.md", "Projects/x/old.md"]
+    assert len(list((tmp_path / "backup").glob("reconcile-pre-image-*.json"))) == 1, "a second would overwrite the first"
+    assert "Projects/x/new.md" in couch.docs, "the missing file was uploaded"
+
+
+def test_all_apply_leaves_a_folder_missing_from_disk_alone_unless_declared_removed(monkeypatch, tmp_path):
+    _two_folder_vault(tmp_path)
+    couch = FakeCouch([_doc("Projects/x/kept.md", 5), _doc("Projects/x/new.md", 5), _doc("Ideas/kept.md", 5),
+                       _doc("Gone/a.md", 5)])
+    backup = str(tmp_path / "backup")
+
+    assert _run_all(monkeypatch, tmp_path, couch, "--apply", "--backup-dir", backup) == 0
+    assert couch.written == [], "a folder missing from the mirror must not be read as deleted on purpose"
+
+    assert _run_all(monkeypatch, tmp_path, couch, "--apply", "--backup-dir", backup, "--prefix-removed") == 0
+    assert [doc["path"] for doc in couch.written] == ["Gone/a.md"]
+
+
+@pytest.mark.parametrize("argv", [
+    ["--all", "--json", "--apply", "--backup-dir", "b"],   # a count report never writes
+    ["--json", "--prefix", "Projects/x/"],                  # --json is the --all report
+    ["--all", "--apply"],                                   # a write needs its pre-image folder
+    ["--all", "--prefix", "Projects/x/"],                   # one scope per run
+    [],                                                     # a scope is required
+])
+def test_unsafe_or_incomplete_flag_combinations_are_refused(monkeypatch, tmp_path, argv):
+    couch = FakeCouch([])
+    monkeypatch.setattr(nr, "CouchViaDocker", lambda container, database: couch)
+    with pytest.raises(SystemExit) as stopped:
+        nr.main(["--notes-dir", str(tmp_path), *argv])
+    assert stopped.value.code == 2
+
+
+class FakeFolderScanPost:
+    """CouchViaDocker._post for the folder scan: serves _all_docs as CouchDB does, ids in byte order."""
+
+    def __init__(self, docs: list[dict]):
+        self.docs = sorted(docs, key=lambda doc: doc["_id"])
+        self.requests = 0
+
+    def __call__(self, endpoint: str, body: dict) -> dict:
+        self.requests += 1
+        rows = [{"id": doc["_id"], "doc": doc} for doc in self.docs if doc["_id"] >= body["startkey"]]
+        return {"rows": rows[:body["limit"]]}
+
+
+def test_the_folder_scan_jumps_over_folders_and_chunk_families_and_keeps_the_folder_case():
+    chunks = [{"_id": f"h:+chunk{n}"} for n in range(50)] + [{"_id": "i:index"}]
+    files = [_doc(f"Projects/x/{n}.md", 5) for n in range(40)] + [_doc("Ideas/a.md", 5), _doc("root.md", 5)]
+    couch = nr.CouchViaDocker("couch", "db")
+    scan = FakeFolderScanPost(chunks + files)
+    couch._post = scan
+
+    assert couch.top_level_folders() == ["Ideas", "Projects"]
+    assert scan.requests < 12, "one request per folder, family and root file, not one per document"
+
+
+def test_the_folder_scan_that_never_finishes_fails_loudly(monkeypatch):
+    monkeypatch.setattr(nr, "MAX_FOLDER_SCAN_REQUESTS", 3)
+    couch = nr.CouchViaDocker("couch", "db")
+    couch._post = FakeFolderScanPost([_doc(f"root{n}.md", 5) for n in range(10)])
+    with pytest.raises(RuntimeError, match="did not finish"):
+        couch.top_level_folders()

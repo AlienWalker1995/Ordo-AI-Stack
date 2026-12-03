@@ -19,7 +19,7 @@ from ..render.config import Source
 from ..render.engine import DEFAULT_PLUGINS_DIR, render
 from ..render.image_tags import load_record
 from ..render.plugins import PluginRegistry
-from . import apply, backup, bringup, cli_render, cli_secrets, deploy, fetch, images, parity, preflight
+from . import apply, backup, bringup, cli_render, cli_secrets, deploy, fetch, images, notes_drift, parity, preflight
 
 
 def _local_images() -> set[str]:  # pragma: no cover - shells to docker
@@ -309,19 +309,24 @@ def cmd_deploy(args: argparse.Namespace) -> int:
         return deploy.print_status(out)
     if args.install_schedule:
         return deploy.install_schedule(out=out.resolve(), project=args.project)
-    if not args.log:
-        return _deploy_pass(out, args.project)
-    # The scheduled task has no console: keep what a pass printed, and only passes that printed
-    # something (a pass with nothing to deploy is silent), so the log stays readable.
+    return _run_logged(args.log, "ordo deploy", lambda: _deploy_pass(out, args.project))
+
+
+def _run_logged(log_path: str | None, name: str, run) -> int:
+    """Run one pass of a scheduled command. With a log file, keep what the pass printed there: the
+    scheduled task has no console, and only passes that printed something are logged (a pass with
+    nothing to do is silent), so the log stays readable."""
+    if not log_path:
+        return run()
     captured = io.StringIO()
     code = 1
     try:
         with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
-            code = _deploy_pass(out, args.project)
+            code = run()
     except Exception as e:  # noqa: BLE001 - the log is the only place a scheduled pass can report
-        captured.write(f"ordo deploy crashed: {type(e).__name__}: {e}\n")
+        captured.write(f"{name} crashed: {type(e).__name__}: {e}\n")
     if captured.getvalue():
-        log = Path(args.log)
+        log = Path(log_path)
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a", encoding="utf-8") as stream:
             stream.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} (exit {code})\n{captured.getvalue()}")
@@ -336,6 +341,27 @@ def _deploy_pass(out: Path, project: str) -> int:
         return 0
     with lock:
         return deploy.run_once(deploy.RealHost(out=out, project=project), out=out)
+
+
+def cmd_notes_drift(args: argparse.Namespace) -> int:
+    """`ordo notes-drift`: one pass of the scheduled notes drift check (ordo/host/notes_drift.py)."""
+    out = Path(args.out)
+    if args.status:
+        return notes_drift.print_status(out)
+    if args.install_schedule:
+        return notes_drift.install_schedule(out=out.resolve(), project=args.project)
+
+    def one_pass() -> int:
+        lock_path = out / notes_drift.COMMAND / "lock"
+        lock = deploy.acquire_lock(lock_path)
+        if lock is None:
+            print(f"another `ordo notes-drift` holds {lock_path}")
+            return 0
+        with lock:
+            return notes_drift.run_once(out, args.project, force=args.force, now=time.time())
+
+    return _run_logged(args.log, "ordo notes-drift", one_pass)
+
 
 def cmd_build(args: argparse.Namespace) -> int:
     if int(args.all) + int(bool(args.services)) != 1:

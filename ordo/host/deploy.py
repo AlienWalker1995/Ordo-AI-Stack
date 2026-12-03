@@ -926,21 +926,28 @@ class RealHost:
         return self._ordo(["prune-images"], log)
 
     def notify(self, text: str) -> None:
-        secret = self.out / "secrets" / WEBHOOK_SECRET_FILE
-        try:
-            url = secret.read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
-            return
-        if not url:
-            return
-        try:
-            # Built inside the try: a URL urllib cannot parse (no scheme) raises ValueError here.
-            request = urllib.request.Request(url, data=json.dumps({"content": f"**Ordo deploy** {text}"}).encode(),
-                                             headers={"Content-Type": "application/json",
-                                                      "User-Agent": "ordo-deploy"})
-            urllib.request.urlopen(request, timeout=20).close()
-        except (urllib.error.URLError, OSError, ValueError) as e:
-            print(f"could not post to Discord: {e}", file=sys.stderr)
+        post_to_operator_channel(self.out, f"**Ordo deploy** {text}")
+
+
+def post_to_operator_channel(out: Path, content: str) -> None:
+    """Post to the operator's Discord channel (the webhook Alertmanager uses). Best effort: no
+    webhook set is silent, and an unreachable or malformed one is logged, never raised. Every
+    scheduled host check (`ordo deploy`, `ordo notes-drift`) reports through here."""
+    secret = out / "secrets" / WEBHOOK_SECRET_FILE
+    try:
+        url = secret.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return
+    if not url:
+        return
+    try:
+        # Built inside the try: a URL urllib cannot parse (no scheme) raises ValueError here.
+        request = urllib.request.Request(url, data=json.dumps({"content": content, "allowed_mentions": {"parse": []}}).encode(),
+                                         headers={"Content-Type": "application/json",
+                                                  "User-Agent": "ordo-deploy"})
+        urllib.request.urlopen(request, timeout=20).close()
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        print(f"could not post to Discord: {e}", file=sys.stderr)
 
 
 # --------------------------------------------------------------------------- #
@@ -973,12 +980,22 @@ def acquire_lock(path: Path) -> IO[str] | None:
 def install_schedule(*, out: Path, project: str, repo: Path = REPO_ROOT) -> int:
     """Register the scheduled task that runs `ordo deploy` every SCHEDULE_MINUTES (Windows), or
     print the crontab line to add (elsewhere). Re-running replaces the task."""
+    return install_task(task_name=SCHEDULED_TASK_NAME, minutes=SCHEDULE_MINUTES, command="deploy",
+                        out=out, project=project, repo=repo)
+
+
+def install_task(*, task_name: str, minutes: int, command: str, out: Path, project: str,
+                 repo: Path = REPO_ROOT) -> int:
+    """Register the scheduled task that runs `ordo <command>` every `minutes` (Windows), or print the
+    crontab line to add (elsewhere). Its state and log live in <out>/<command>/. Re-running replaces
+    the task. Every scheduled host job registers through here, so there is one way to schedule."""
     python = Path(sys.executable)
-    args = f"-m ordo deploy --out \"{out}\" --project {project}"
+    args = f"-m ordo {command} --out \"{out}\" --project {project}"
+    log = f"{out}/{command}/{command}.log"
     if os.name != "nt":
         print(f"add to the operator's crontab (crontab -e):\n"
-              f"*/{SCHEDULE_MINUTES} * * * * mkdir -p \"{out}/deploy\" && cd \"{repo}\" && \"{python}\" {args} "
-              f">> \"{out}/deploy/deploy.log\" 2>&1")
+              f"*/{minutes} * * * * mkdir -p \"{out}/{command}\" && cd \"{repo}\" && \"{python}\" {args} "
+              f">> \"{log}\" 2>&1")
         return 0
     # `conhost --headless` gives the pass a console no window shows, which every git and docker
     # child inherits (a console-less pythonw would open a window for each of them). The task runs
@@ -986,12 +1003,11 @@ def install_schedule(*, out: Path, project: str, repo: Path = REPO_ROOT) -> int:
     # needs no elevation and stores no password.
     # The paths reach PowerShell as environment variables, never spliced into its source, so no
     # character in them (an apostrophe, say) can break the script.
-    log = Path(out) / "deploy" / "deploy.log"
     env = dict(os.environ, ORDO_TASK_ARGUMENT=f'--headless "{python}" {args} --log "{log}"',
-               ORDO_TASK_DIRECTORY=str(repo), ORDO_TASK_NAME=SCHEDULED_TASK_NAME)
+               ORDO_TASK_DIRECTORY=str(repo), ORDO_TASK_NAME=task_name)
     script = f"""
 $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument $env:ORDO_TASK_ARGUMENT -WorkingDirectory $env:ORDO_TASK_DIRECTORY
-$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes {SCHEDULE_MINUTES})
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes {minutes})
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\\$env:USERNAME" -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName $env:ORDO_TASK_NAME -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
@@ -1001,8 +1017,7 @@ Register-ScheduledTask -TaskName $env:ORDO_TASK_NAME -Action $action -Trigger $t
     if proc.returncode != 0:
         print(f"could not register the scheduled task: {(proc.stderr or proc.stdout).strip()}", file=sys.stderr)
         return 1
-    print(f"registered scheduled task '{SCHEDULED_TASK_NAME}': `ordo deploy` every {SCHEDULE_MINUTES} min, "
-          f"log {log}")
+    print(f"registered scheduled task '{task_name}': `ordo {command}` every {minutes} min, log {log}")
     return 0
 
 

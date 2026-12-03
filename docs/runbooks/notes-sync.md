@@ -113,19 +113,23 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
   (next entry).
 - **Devices show folders or files the host no longer has, or lack files the host has** - the
   database has drifted from the mirror (a tripped guard, or files changed while the bridge was
-  down: the offline scan is off). Report the drift for one folder, then repair it:
+  down: the offline scan is off). `ordo notes-drift` finds it on a schedule (see "The drift check"
+  below). Report the drift for the whole vault, then repair it:
 
   ```bash
-  python scripts/notes_reconcile.py --notes-dir <vault>/notes --prefix "<folder>/" \
-      --backup-dir <data>/_backups/notes-reconcile
+  python scripts/notes_reconcile.py --notes-dir <vault>/notes --all
+  python scripts/notes_reconcile.py --notes-dir <vault>/notes --all       --backup-dir <data>/_backups/notes-reconcile --apply
   ```
 
-  Without `--apply` it only reports (exit code 1 when there is drift). With `--apply` it
-  soft-deletes documents whose file is gone (pre-image saved, reversible with
+  `--all` covers every top-level folder (the folders on disk and the ones only the database
+  knows); `--prefix "<folder>/"` does the same for one. Files directly in the vault root are not
+  covered. Without `--apply` the tool only reports (exit code 1 when there is drift). With
+  `--apply` it soft-deletes documents whose file is gone (pre-image saved, reversible with
   `notes_undelete.py`) and touches files that have no document, batch by batch, waiting until
-  the bridge has uploaded each batch. `--exclude <glob>` leaves paths alone on both sides;
-  `--prefix-removed` is required when the whole folder was deleted on purpose. The disk is the
-  source of truth: the tool refuses to run against a missing or empty notes folder.
+  the bridge has uploaded each batch. A folder that is not on disk is reported but left alone:
+  `--prefix-removed` says it was deleted on purpose, and is required when `--prefix` names it.
+  `--exclude <glob>` leaves paths alone on both sides. The disk is the source of truth: the tool
+  refuses to run against a missing or empty notes folder.
 - **Notes were wrongly deleted on every device** - LiveSync marks a deleted note with
   `deleted: true` and keeps its content, so it is reversible. `doc_del_count` does not count
   these. With the files still in the host's `notes/` folder (or restored there from a backup):
@@ -143,6 +147,42 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
 - **Reset a device** - LiveSync's "rebuild" fetches the whole vault fresh from CouchDB.
 - **Never** expose CouchDB's Fauxton admin UI publicly - the edge blocks `/couchdb/_utils`; the
   Funnel path proxies CouchDB directly, so rely on `require_valid_user` there.
+
+## The drift check
+
+`ordo notes-drift` runs the report (`notes_reconcile.py --all --json`, no write flag) and posts to
+the operator's Discord channel (the webhook Alertmanager uses) when the database and the host's
+notes folder are out of step. It reports and never repairs.
+
+```bash
+ordo notes-drift --install-schedule   # a scheduled task (Windows) runs a pass every 10 minutes
+ordo notes-drift --force              # a check now, whether or not one is due
+ordo notes-drift --status             # the state: readings in a row, alert open, last check
+```
+
+- **Schedule**: a pass runs a check every `NOTES_DRIFT_CHECK_INTERVAL_HOURS` (default 6), set under
+  `site:` in `ordo.yaml` (`ordo.example.yaml` shows both keys), applied from the next pass with no
+  re-registering. Drift above the threshold is checked again 30 minutes later.
+- **Threshold**: stale plus missing documents above `NOTES_DRIFT_THRESHOLD` (default 20), on two
+  checks in a row. One reading proves nothing: a file an agent wrote a minute ago is uploaded by the
+  bridge's watcher on its own. A reading at or below the threshold clears the count, and ends an
+  open alert with a "back in step" post. An open alert is posted again after 24 hours.
+  Oversized files (over 100 MB, skipped by the bridge by design) are listed but never counted.
+- **What the post says**: stale documents (devices show them, the host has no file), missing files
+  (the host has them, devices do not), the counts per top-level folder, and the one command that
+  repairs it. It never names a document below the top-level folder, and never shows content.
+- **What to do**: run the same command without `--apply` to list the paths, check that they are what
+  you expect (a folder deleted on purpose, a move), then run the posted command. A folder marked "not
+  on the host" is repaired only after adding `--prefix-removed`. The soft-deletes are reversible with
+  `notes_undelete.py`; the pre-image is under `<data>/_backups/notes-reconcile`.
+- **"drift check cannot run"**: two checks in a row failed (Docker down, CouchDB unreachable, a
+  broken setting). `ordo notes-drift --force` prints why; the log is `out/notes-drift/notes-drift.log`.
+- **State**: `out/notes-drift/state.json` in the rendered stack directory, beside the deploy's.
+
+A tripped delete guard does not wait for the next check: the bridge exits when it trips, and the
+`NotesBridgeRestarted` alert (Prometheus, `docs/runbooks/alerting.md`) posts to the same channel
+within about two minutes of the restart. Read `docker logs ordo-livesync-bridge-1 | grep "delete
+guard"` for `TRIPPED`, then run the drift report above.
 
 ## Configuration policy: the database is the source of truth
 

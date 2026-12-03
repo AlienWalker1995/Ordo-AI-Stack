@@ -53,6 +53,9 @@ site:
   MEMORY_VAULT_PATH: /srv/ordo/data/memory-vault
   # MEMORY_VAULT_READONLY_DIRS: notes/Canonical   # vault folders (relative, comma-separated) the agent and the
   #                                   # memory-vault MCP get read-only: a write there fails. Each must exist.
+  # NOTES_DRIFT_CHECK_INTERVAL_HOURS: 6   # notes sync: hours between drift checks (`ordo notes-drift`)
+  # NOTES_DRIFT_THRESHOLD: 20             # notes sync: stale plus missing documents above this, on two checks
+  #                                   # in a row, post to the operator's channel (docs/runbooks/notes-sync.md)
   # DATA_PATH: /srv/ordo/data           # where mutable data (agent brain, qdrant, …) is bind-mounted
   # BASE_PATH: /srv/ordo                 # the repo checkout: tracked config, scripts, rendered out/
   # CODE_ROOT: /home/me/dev              # the agent's /c/dev mirror

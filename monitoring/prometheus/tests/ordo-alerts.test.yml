@@ -102,6 +102,35 @@ tests:
                 searxng keeps restarting (5 restarts in the last 5 minutes). Read `docker logs
                 ordo-searxng-1`.
 
+  # One restart of the notes bridge (a tripped delete guard exits once) fires within a scrape or
+  # two; a restart of another service, or a bridge that has not restarted, does not.
+  - interval: 1m
+    input_series:
+      - series: 'ordo_container_restarts_total{service="livesync-bridge"}'
+        values: '0x9 1x20'
+      - series: 'ordo_container_restarts_total{service="couchdb"}'
+        values: '0x9 1x20'
+      - series: 'ordo_container_restarts_total{service="searxng"}'
+        values: '3x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NotesBridgeRestarted
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: NotesBridgeRestarted
+        exp_alerts:
+          - exp_labels: {severity: critical, service: livesync-bridge}
+            exp_annotations:
+              summary: The notes bridge restarted
+              description: >-
+                livesync-bridge restarted in the last 10 minutes. If `docker logs ordo-livesync-bridge-1
+                | grep "delete guard"` shows `TRIPPED`, the host's notes folder could not prove itself and no
+                deletion reached the database. Once the bridge is back, run `python -m ordo notes-drift
+                --force` to measure the drift; the repair is in docs/runbooks/notes-sync.md.
+      - eval_time: 25m
+        alertname: NotesBridgeRestarted
+        exp_alerts: []
+
   - interval: 1m
     input_series:
       - series: 'ordo_container_unhealthy{service="gpu-exporter"}'
