@@ -67,6 +67,25 @@ groups:
           description: >-
             {{ $labels.service }} keeps restarting ({{ $value | printf "%.0f" }} restarts in the
             last 5 minutes). Read `docker logs ordo-{{ $labels.service }}-1`.
+      # The notes bridge's delete guard (services/obsidian-livesync/delete-guard.ts) logs
+      # `delete guard: TRIPPED` and exits 1 when the host's notes folder cannot prove itself, so
+      # Docker's restart policy restarts the bridge: a trip is always one restart. Any restart of
+      # the bridge is worth a look, because files changed while it was down never reach the database
+      # on their own (the offline scan is off). Docker's count moves at the restart and
+      # ops-controller reads it on every scrape, so this fires within about two minutes, where the
+      # scheduled drift check (`ordo notes-drift`) takes up to 6 hours. ContainerRestartLoop above
+      # needs two restarts held for 10 minutes and would not see a single trip.
+      - alert: NotesBridgeRestarted
+        expr: increase(ordo_container_restarts_total{service="livesync-bridge"}[10m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "The notes bridge restarted"
+          description: >-
+            livesync-bridge restarted in the last 10 minutes. If `docker logs ordo-livesync-bridge-1
+            | grep "delete guard"` shows `TRIPPED`, the host's notes folder could not prove itself and no
+            deletion reached the database. Once the bridge is back, run `python -m ordo notes-drift
+            --force` to measure the drift; the repair is in docs/runbooks/notes-sync.md.
       - alert: ContainerUnhealthy
         expr: ordo_container_unhealthy == 1
         for: 10m

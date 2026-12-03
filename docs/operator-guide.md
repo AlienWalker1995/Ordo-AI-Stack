@@ -195,6 +195,11 @@ children) as the operator while they are signed in (when Docker Desktop runs), a
 that did something to `out/deploy/deploy.log`. Elsewhere
 `--install-schedule` prints the crontab line to add.
 
+`ordo notes-drift --install-schedule` registers a second task the same way (every 10 minutes; a check
+runs every 6 hours by default): it compares the notes database with the host's notes folder and posts
+to the same Discord channel when they have drifted, without repairing anything
+(`docs/runbooks/notes-sync.md`, "The drift check").
+
 ### Changes made through the control plane
 
 A model switch (the dashboard's Models page, `set_active_model`, `POST /model-config`) and a plugin

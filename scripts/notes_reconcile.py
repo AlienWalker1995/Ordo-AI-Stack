@@ -33,10 +33,19 @@ CouchDB publishes no host port, so requests run through `docker exec` inside the
 container, with the credentials that container already holds. No secret reaches this process.
 Document content is never read or printed: only paths, sizes and counts.
 
+--all does the same for every top-level folder in one call: the folders on disk plus the ones only
+the database still knows, and the files directly in the vault root as the folder "(vault root)". A
+folder name that cannot name a folder inside the vault is skipped and counted. A folder that is not on
+disk is reported as drift, but --apply leaves it alone unless --prefix-removed says the folders
+missing from disk were deleted on purpose. --all --json prints counts per folder and no path, for
+the scheduled check (ordo/host/notes_drift.py); it never combines with --apply.
+
 Usage:
   python scripts/notes_reconcile.py --notes-dir data/memory-vault/notes --prefix "Projects/x/" \\
       --backup-dir data/_backups/notes-reconcile
-  ... add --apply to write. Without it the tool only reports. Exit code 1 means drift remains.
+  python scripts/notes_reconcile.py --notes-dir data/memory-vault/notes --all
+  ... add --apply (with --backup-dir) to write. Without it the tool only reports. Exit code 1 means
+  drift remains.
 """
 from __future__ import annotations
 
@@ -44,6 +53,7 @@ import argparse
 import fnmatch
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -57,6 +67,15 @@ BULK_BATCH_SIZE = 500
 HIGH_KEY = "￰"
 # What the bridge refuses to materialize (WATCH: SKIP oversized). Touching a larger file is useless.
 DEFAULT_MAX_BYTES = 100 * 1024 * 1024
+# LiveSync stores file content as chunk documents whose ids start with a short family tag ("h:...").
+# They hold no path and outnumber the file documents by far, so the folder scan jumps over a family.
+CHUNK_FAMILY = re.compile(r"^[a-z]{1,2}:")
+# One request per top-level folder, per chunk family and per root-level document. A scan that needs
+# more is not converging, so it fails instead of running on.
+MAX_FOLDER_SCAN_REQUESTS = 5000
+# The prefix of the files that sit directly in the vault root, and how --all names them.
+ROOT_PREFIX = ""
+ROOT_LABEL = "(vault root)"
 
 
 @dataclass
@@ -91,8 +110,13 @@ def is_excluded(path: str, exclude_globs: list[str]) -> bool:
 
 def mirror_files(notes_dir: Path, prefix: str) -> dict[str, int]:
     """Every file under notes_dir/prefix as vault-relative path -> size in bytes."""
-    root = notes_dir.joinpath(*prefix.rstrip("/").split("/"))
     sizes: dict[str, int] = {}
+    if prefix == ROOT_PREFIX:
+        for entry in notes_dir.iterdir():
+            if entry.is_file():
+                sizes[entry.name] = entry.stat().st_size
+        return sizes
+    root = notes_dir.joinpath(*prefix.rstrip("/").split("/"))
     if not root.is_dir():
         return sizes
     for folder, _dirs, names in os.walk(root):
@@ -174,8 +198,12 @@ class CouchViaDocker:
 
         A file document's id is its path in lower case, so the id range of the lower-cased prefix
         holds them all and the primary index answers without scanning the content chunks. The
-        `path` field is then matched exactly, because the id has lost the case.
+        `path` field is then matched exactly, because the id has lost the case. The root prefix ("")
+        is the files directly in the vault root, found by the folder scan (a range over every id
+        would read the content chunks).
         """
+        if prefix == ROOT_PREFIX:
+            return self.scan_top_level()[1]
         low = prefix.lower()
         docs: list[dict] = []
         start_key = low
@@ -190,6 +218,38 @@ class CouchViaDocker:
                 return docs
             start_key = rows[-1]["id"]
             skip = 1
+
+    def scan_top_level(self) -> tuple[list[str], list[dict]]:
+        """(the first path segment of every file document, the file documents in the vault root),
+        without reading the content chunks.
+
+        Documents are listed in id order, and a file document's id is its lower-cased path. So the
+        scan reads one document, notes its folder, and jumps past every id under that folder
+        ("name/" ends before "name0"); a chunk family is jumped the same way. The name is taken from
+        the document's own `path`, because the id has lost the case.
+        """
+        folders: list[str] = []
+        root_documents: list[dict] = []
+        start_key = ""
+        for _ in range(MAX_FOLDER_SCAN_REQUESTS):
+            rows = self._post("_all_docs?include_docs=true", {"startkey": start_key, "limit": 1})["rows"]
+            if not rows:
+                return folders, root_documents
+            doc_id = rows[0]["id"]
+            family = CHUNK_FAMILY.match(doc_id)
+            if family:
+                start_key = doc_id[:family.end() - 1] + chr(ord(":") + 1)
+            elif "/" in doc_id:
+                lowered = doc_id.split("/", 1)[0]
+                named = (rows[0].get("doc") or {}).get("path", "").split("/", 1)[0]
+                folders.append(named if named.lower() == lowered else lowered)
+                start_key = lowered + chr(ord("/") + 1)
+            else:
+                doc = rows[0].get("doc") or {}
+                if doc.get("path") and "/" not in doc["path"]:
+                    root_documents.append(doc)
+                start_key = doc_id + "\u0000"
+        raise RuntimeError(f"folder scan did not finish in {MAX_FOLDER_SCAN_REQUESTS} requests")
 
     def bulk_update(self, docs: list[dict]) -> list[dict]:
         """Write the documents; one result row per document (a stale _rev is a per-row conflict)."""
@@ -208,8 +268,16 @@ def write_pre_image(backup_dir: Path, docs: list[dict]) -> Path:
     return target
 
 
+def folder_label(prefix: str) -> str:
+    return prefix.rstrip("/") if prefix != ROOT_PREFIX else ROOT_LABEL
+
+
+def folder_dir(notes_dir: Path, prefix: str) -> Path:
+    return notes_dir if prefix == ROOT_PREFIX else notes_dir.joinpath(*prefix.rstrip("/").split("/"))
+
+
 def report(drift: Drift, prefix: str) -> None:
-    print(f"prefix:    {prefix}")
+    print(f"prefix:    {prefix if prefix != ROOT_PREFIX else ROOT_LABEL}")
     print(f"in sync:   {drift.in_sync}")
     for label, paths in (
         ("stale (document, no file)", [doc["path"] for doc in drift.stale]),
@@ -269,17 +337,26 @@ def upload_missing(couch: CouchViaDocker, notes_dir: Path, prefix: str, missing:
     return not_uploaded
 
 
-def main(argv: list[str] | None = None) -> int:
+def folder_counts(drift: Drift) -> dict:
+    """What a scheduled check needs from one folder: counts only, never a path."""
+    return {"stale": len(drift.stale), "missing": len(drift.missing), "oversized": len(drift.oversized),
+            "in_sync": drift.in_sync}
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--notes-dir", type=Path, required=True, help="the host's notes/ mirror")
-    parser.add_argument("--prefix", required=True, help='vault-relative folder to reconcile, e.g. "Projects/x/"')
-    parser.add_argument("--backup-dir", type=Path, required=True, help="where the pre-image JSON is written")
+    scope = parser.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--prefix", help='vault-relative folder to reconcile, e.g. "Projects/x/"')
+    scope.add_argument("--all", action="store_true", help="every top-level folder, in one call")
+    parser.add_argument("--backup-dir", type=Path, help="where the pre-image JSON is written (needed by --apply)")
     parser.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                         help="vault-relative glob left alone on both sides (repeatable)")
     parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES,
                         help="files larger than this are reported and not uploaded (the bridge skips them)")
     parser.add_argument("--prefix-removed", action="store_true",
-                        help="the folder named by --prefix was deleted on purpose: its absence is not an error")
+                        help="the folder named by --prefix (with --all: every folder missing from disk) was "
+                             "deleted on purpose: its absence is not an error")
     parser.add_argument("--no-delete", action="store_true", help="do not soft-delete stale documents")
     parser.add_argument("--no-upload", action="store_true", help="do not touch missing files")
     parser.add_argument("--upload-batch", type=int, default=200, help="files touched per batch")
@@ -288,36 +365,79 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--container", default="ordo-couchdb-1")
     parser.add_argument("--database", default="obsidian-notes")
     parser.add_argument("--apply", action="store_true", help="write the change (default: report only)")
-    args = parser.parse_args(argv)
+    parser.add_argument("--json", action="store_true",
+                        help="with --all: print counts per folder as JSON and nothing else (no paths, no writes)")
+    return parser
 
-    try:
-        prefix = normalise_prefix(args.prefix)
-    except ValueError as error:
-        print(str(error), file=sys.stderr)
-        return 2
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.apply and args.backup_dir is None:
+        parser.error("--apply needs --backup-dir")
+    if args.json and (not args.all or args.apply):
+        parser.error("--json needs --all and cannot be combined with --apply")
+
     if not args.notes_dir.is_dir() or not any(args.notes_dir.iterdir()):
         print(f"notes dir missing or empty, refusing to treat it as the truth: {args.notes_dir}", file=sys.stderr)
         return 2
-    prefix_dir = args.notes_dir.joinpath(*prefix.rstrip("/").split("/"))
-    if not prefix_dir.is_dir() and not args.prefix_removed:
-        print(f"{prefix_dir} does not exist. If the folder was deleted on purpose, say so with "
-              "--prefix-removed; otherwise the mirror is not whole and nothing is done.", file=sys.stderr)
-        return 2
-
     couch = CouchViaDocker(args.container, args.database)
-    files = mirror_files(args.notes_dir, prefix)
-    drift = find_drift(couch.file_documents_under(prefix), files, prefix, args.exclude, args.max_bytes)
-    report(drift, prefix)
+    skipped_names = 0   # folder names under --all that cannot name a folder inside the vault
 
-    pending_stale = [] if args.no_delete else drift.stale
-    pending_missing = [] if args.no_upload else drift.missing
+    if args.all:
+        scanned_folders, _ = couch.scan_top_level()
+        names = {entry.name for entry in args.notes_dir.iterdir() if entry.is_dir()} | set(scanned_folders)
+        prefixes = [ROOT_PREFIX]
+        for name in sorted(names):
+            try:
+                prefixes.append(normalise_prefix(name))
+            except ValueError:
+                skipped_names += 1
+    else:
+        try:
+            prefixes = [normalise_prefix(args.prefix)]
+        except ValueError as error:
+            print(str(error), file=sys.stderr)
+            return 2
+        prefix_dir = args.notes_dir.joinpath(*prefixes[0].rstrip("/").split("/"))
+        if not prefix_dir.is_dir() and not args.prefix_removed:
+            print(f"{prefix_dir} does not exist. If the folder was deleted on purpose, say so with "
+                  "--prefix-removed; otherwise the mirror is not whole and nothing is done.", file=sys.stderr)
+            return 2
+
+    drifts: dict[str, Drift] = {}
+    for prefix in prefixes:
+        files = mirror_files(args.notes_dir, prefix)
+        drifts[prefix] = find_drift(couch.file_documents_under(prefix), files, prefix, args.exclude, args.max_bytes)
+
+    if args.json:
+        print(json.dumps({"folders": {
+            folder_label(prefix): {**folder_counts(drift), "on_disk": folder_dir(args.notes_dir, prefix).is_dir()}
+            for prefix, drift in drifts.items()}, "skipped_names": skipped_names}))
+        return 1 if any(drift.stale or drift.missing for drift in drifts.values()) else 0
+
+    # Under --all, a folder that is not on disk is only touched when the operator said it was removed.
+    applicable = {prefix: drift for prefix, drift in drifts.items()
+                  if not args.all or args.prefix_removed
+                  or folder_dir(args.notes_dir, prefix).is_dir()}
+    if skipped_names:
+        print(f"skipped {skipped_names} folder name(s) that do not name a folder inside the vault")
+    for prefix, drift in drifts.items():
+        report(drift, prefix)
+        if prefix not in applicable:
+            print("not on disk: left alone (--prefix-removed says it was deleted on purpose)")
+
+    pending_stale = [] if args.no_delete else [doc for drift in applicable.values() for doc in drift.stale]
+    pending_missing = {} if args.no_upload else {prefix: drift.missing for prefix, drift in applicable.items()}
     if not args.apply:
         print("dry run: nothing written (add --apply)")
-        return 1 if (pending_stale or pending_missing) else 0
+        return 1 if (pending_stale or any(pending_missing.values())) else 0
 
     failures = delete_stale(couch, pending_stale, args.backup_dir, int(time.time() * 1000))
-    not_uploaded = upload_missing(couch, args.notes_dir, prefix, pending_missing, args.upload_batch,
-                                  args.upload_timeout, args.upload_poll)
+    not_uploaded: list[str] = []
+    for prefix, missing in pending_missing.items():
+        not_uploaded += upload_missing(couch, args.notes_dir, prefix, missing, args.upload_batch,
+                                       args.upload_timeout, args.upload_poll)
     for path in not_uploaded[:10]:
         print(f"    not uploaded: {path}")
     if not_uploaded:
