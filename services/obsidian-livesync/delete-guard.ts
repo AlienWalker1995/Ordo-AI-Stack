@@ -58,6 +58,12 @@ export interface DeleteGuardOptions {
     /** How long a bulk must stay quiet (no new unlink reported) before it is examined. */
     bulkHoldMs: number;
     /**
+     * How many confirmed deletions are forwarded at the same time. Forwarding one costs seconds
+     * (a database round trip per note), so one after the other a folder of a few hundred notes
+     * takes half an hour and holds up everything reported after it.
+     */
+    propagateConcurrency: number;
+    /**
      * True when at least one file under the storage root that is not in `reported` still answers.
      * May throw: that trips the guard.
      */
@@ -191,15 +197,15 @@ export class DeleteGuard {
             return;
         }
 
+        const confirmedAbsent: string[] = [];
         for (const path of duePaths) {
-            if (this.tripped) {
-                return;
-            }
             this.waiting.delete(path);
             let presence: FilePresence;
             try {
                 presence = await this.options.filePresence(path);
             } catch (error) {
+                // What was confirmed before the unreadable file is real: forward it, then stop.
+                await this.propagateAll(confirmedAbsent);
                 this.trip(`${path} cannot be checked (${describe(error)})`);
                 return;
             }
@@ -207,8 +213,22 @@ export class DeleteGuard {
                 this.options.log(`delete guard: ${path} is present again, deletion not propagated`);
                 continue;
             }
-            await this.options.propagate(path);
+            confirmedAbsent.push(path);
         }
+        await this.propagateAll(confirmedAbsent);
+    }
+
+    /** Forward confirmed deletions, propagateConcurrency at a time, in the order given. */
+    private async propagateAll(paths: string[]): Promise<void> {
+        let nextIndex = 0;
+        const worker = async () => {
+            while (nextIndex < paths.length && !this.tripped) {
+                const path = paths[nextIndex++];
+                await this.options.propagate(path);
+            }
+        };
+        const workerCount = Math.max(1, Math.min(this.options.propagateConcurrency, paths.length));
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
     }
 
     /**
@@ -281,12 +301,10 @@ export class DeleteGuard {
 
         this.options.log(`delete guard: BULK confirmed, propagating ${absentPaths.length} deletions`);
         for (const path of absentPaths) {
-            if (this.tripped) {
-                return;
-            }
             this.waiting.delete(path);
-            await this.options.propagate(path);
         }
+        await this.propagateAll(absentPaths);
+        this.options.log(`delete guard: BULK done, ${absentPaths.length} deletions propagated`);
         // Unlinks reported while this pass ran are an ordinary batch again unless they exceed the limit.
         this.bulk = this.waiting.size > this.options.burstLimit;
         if (this.bulk) {
@@ -373,6 +391,7 @@ export function positiveIntegerFromEnv(name: string, defaultValue: number, minim
 export const DEFAULT_HOLD_MS = 30_000;
 export const DEFAULT_BURST_LIMIT = 500;
 export const DEFAULT_BULK_HOLD_MS = 300_000;
+export const DEFAULT_PROPAGATE_CONCURRENCY = 8;
 /** A bulk that never goes quiet is examined after this many bulk holds from its start. */
 export const BULK_MAX_HOLDS = 3;
 
@@ -416,6 +435,7 @@ export function createStorageDeleteGuard(wiring: {
         holdMs: positiveIntegerFromEnv("LSB_DELETE_HOLD_MS", DEFAULT_HOLD_MS, 1000),
         burstLimit: positiveIntegerFromEnv("LSB_DELETE_BURST_LIMIT", DEFAULT_BURST_LIMIT, 1),
         bulkHoldMs: positiveIntegerFromEnv("LSB_DELETE_BULK_HOLD_MS", DEFAULT_BULK_HOLD_MS, 1000),
+        propagateConcurrency: positiveIntegerFromEnv("LSB_DELETE_CONCURRENCY", DEFAULT_PROPAGATE_CONCURRENCY, 1),
         hasSurvivor: (reported) => anySurvivorUnder(wiring.storageRoot, reported),
         rootIsPopulated: async () => {
             for await (const _entry of Deno.readDir(wiring.storageRoot)) {

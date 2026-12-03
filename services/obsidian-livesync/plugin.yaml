@@ -88,6 +88,8 @@ services:
       LSB_DELETE_HOLD_MS: "30000"
       LSB_DELETE_BURST_LIMIT: "500"
       LSB_DELETE_BULK_HOLD_MS: "300000"
+      # Confirmed deletions forwarded to CouchDB at the same time (each is a round trip of seconds).
+      LSB_DELETE_CONCURRENCY: "8"
     volumes:
       # The vault's notes/ subfolder <-> the bridge's storage root. Same MEMORY_VAULT_PATH the
       # memory-vault MCP (RW) and rag-ingestion (RO) mount, so notes land in the ONE shared vault

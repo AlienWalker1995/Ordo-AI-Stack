@@ -38,7 +38,7 @@ function assertThrows(action: () => unknown, pattern: RegExp): void {
 }
 
 /** A guard over a fake filesystem and a clock the test moves by hand. */
-function harness(overrides: { burstLimit?: number } = {}) {
+function harness(overrides: { burstLimit?: number; propagateConcurrency?: number; propagateMs?: number } = {}) {
     const state = {
         nowMs: 1_000_000,
         rootPopulated: true as boolean | Error,
@@ -47,6 +47,8 @@ function harness(overrides: { burstLimit?: number } = {}) {
         absentFiles: new Set<string>(),
         uncheckableFiles: new Set<string>(),
         propagated: [] as string[],
+        inFlight: 0,
+        maxInFlight: 0,
         tripReasons: [] as string[],
         logLines: [] as string[],
         scheduledDelays: [] as number[],
@@ -55,6 +57,7 @@ function harness(overrides: { burstLimit?: number } = {}) {
         holdMs: HOLD_MS,
         burstLimit: overrides.burstLimit ?? 500,
         bulkHoldMs: BULK_HOLD_MS,
+        propagateConcurrency: overrides.propagateConcurrency ?? 4,
         hasSurvivor: () => {
             if (state.survivor instanceof Error) {
                 return Promise.reject(state.survivor);
@@ -73,9 +76,14 @@ function harness(overrides: { burstLimit?: number } = {}) {
             }
             return Promise.resolve(state.absentFiles.has(path) ? "absent" : "present");
         },
-        propagate: (path) => {
+        propagate: async (path) => {
             state.propagated.push(path);
-            return Promise.resolve();
+            state.inFlight++;
+            state.maxInFlight = Math.max(state.maxInFlight, state.inFlight);
+            if (overrides.propagateMs) {
+                await new Promise((resolve) => setTimeout(resolve, overrides.propagateMs));
+            }
+            state.inFlight--;
         },
         onTrip: (reason) => {
             state.tripReasons.push(reason);
@@ -381,6 +389,30 @@ Deno.test("cancelling the last held deletion of a bulk ends the bulk", () => {
     h.guard.incomingVersionMustBeWritten("/notes/b.md", later, false);
     assertEqual(h.guard.isBulk, false);
     assertEqual(h.guard.waitingCount, 0);
+});
+
+Deno.test("confirmed deletions are forwarded several at a time, never more than the limit", async () => {
+    const h = harness({ burstLimit: 100, propagateConcurrency: 3, propagateMs: 5 });
+    const paths = reportMany(h, 12);
+
+    h.state.nowMs += HOLD_MS;
+    await h.guard.confirmDue();
+
+    assertEqual(h.state.propagated, paths, "every deletion is forwarded, in the order reported");
+    assertEqual(h.state.maxInFlight, 3);
+    assertEqual(h.state.inFlight, 0, "confirmDue returns only when every forward has finished");
+});
+
+Deno.test("a bulk is forwarded several at a time as well", async () => {
+    const h = harness({ burstLimit: 3, propagateConcurrency: 4, propagateMs: 5 });
+    const paths = reportMany(h, 10);
+
+    h.state.nowMs += BULK_HOLD_MS;
+    await h.guard.confirmDue();
+
+    assertEqual(h.state.propagated, paths);
+    assertEqual(h.state.maxInFlight, 4);
+    assertTrue(h.state.logLines.some((line) => line.includes("BULK done, 10 deletions propagated")));
 });
 
 Deno.test("anySurvivorUnder finds a file that was not reported, and none when all were", async () => {
