@@ -300,6 +300,68 @@ Deno.test("the timer of a bulk is armed for the bulk hold", async () => {
     assertEqual(h.state.propagated, []);
 });
 
+Deno.test("a bulk that never goes quiet is examined after three bulk holds from its start", async () => {
+    const h = harness({ burstLimit: 3 });
+    reportMany(h, 10);
+    // Elsewhere in the vault a file is deleted every minute: the quiet period never completes.
+    const stepMs = 60_000;
+    let elapsed = 0;
+    let extra = 0;
+    while (elapsed + stepMs < BULK_HOLD_MS * 3) {
+        h.state.nowMs += stepMs;
+        elapsed += stepMs;
+        h.reallyDelete(`/notes/elsewhere-${extra++}.md`);
+        await h.guard.confirmDue();
+        assertEqual(h.state.propagated, [], "not due before the cap");
+    }
+    h.state.nowMs += BULK_HOLD_MS * 3 - elapsed;
+    await h.guard.confirmDue();
+    assertEqual(h.state.propagated.length, 10 + extra, "the cap examines the bulk although it never went quiet");
+});
+
+Deno.test("a version that is not newer than a held deletion is not written", () => {
+    const h = harness();
+    h.reallyDelete("/notes/a.md");
+    const deletedAt = h.state.nowMs;
+
+    assertEqual(h.guard.versionIsNewerThanDeletion("/notes/a.md", deletedAt - 60_000), false, "the version we deleted");
+    assertEqual(h.guard.versionIsNewerThanDeletion("/notes/a.md", deletedAt), false, "the same instant is not newer");
+    assertEqual(h.guard.waitingCount, 1, "the deletion stays held");
+    assertEqual(h.guard.reportedAt("/notes/a.md"), deletedAt);
+});
+
+Deno.test("a version newer than a held deletion is written and cancels the deletion", async () => {
+    const h = harness();
+    h.reallyDelete("/notes/a.md");
+    const deletedAt = h.state.nowMs;
+
+    assertEqual(h.guard.versionIsNewerThanDeletion("/notes/a.md", deletedAt + 1), true);
+    assertEqual(h.guard.waitingCount, 0);
+    assertEqual(h.guard.reportedAt("/notes/a.md"), undefined);
+    assertTrue(h.state.logLines.some((line) => line.includes("restored, deletion cancelled")));
+
+    h.state.nowMs += HOLD_MS;
+    await h.guard.confirmDue();
+    assertEqual(h.state.propagated, [], "a cancelled deletion is never propagated");
+});
+
+Deno.test("a version of a file with no held deletion is always written", () => {
+    const h = harness();
+    assertEqual(h.guard.versionIsNewerThanDeletion("/notes/never-deleted.md", 1), true);
+});
+
+Deno.test("cancelling the last held deletion of a bulk ends the bulk", () => {
+    const h = harness({ burstLimit: 1 });
+    h.reallyDelete("/notes/a.md");
+    h.reallyDelete("/notes/b.md");
+    assertEqual(h.guard.isBulk, true);
+    const later = h.state.nowMs + 1;
+    h.guard.versionIsNewerThanDeletion("/notes/a.md", later);
+    h.guard.versionIsNewerThanDeletion("/notes/b.md", later);
+    assertEqual(h.guard.isBulk, false);
+    assertEqual(h.guard.waitingCount, 0);
+});
+
 Deno.test("anySurvivorUnder finds a file that was not reported, and none when all were", async () => {
     const root = await Deno.makeTempDir();
     try {

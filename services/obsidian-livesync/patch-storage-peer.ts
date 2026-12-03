@@ -1,5 +1,5 @@
 // Build-time patches for the bridge's storage peer (PeerStorage.ts of the pinned livesync-bridge
-// source, BRIDGE_REF in the Dockerfile). Two changes, each self-verifying: when the upstream text
+// source, BRIDGE_REF in the Dockerfile). Three changes, each self-verifying: when the upstream text
 // a patch expects is gone (a BRIDGE_REF bump changed the code), the build FAILS here instead of
 // shipping a bridge without the protection.
 //
@@ -15,6 +15,9 @@
 //    the content was already written, skipped recording the file's stat (so the watcher saw its
 //    own write as a host edit and uploaded the file back with a new mtime) and never closed the
 //    handle. The content write is what matters: the mtime failure is logged and the save succeeds.
+// 3. put() does not write a version that is not newer than a deletion the guard is holding for
+//    the same file. Until a held deletion is propagated the document is still live in CouchDB,
+//    and any change event for it would write the file back and undo the deletion.
 const target = "/app/PeerStorage.ts";
 let source = Deno.readTextFileSync(target);
 
@@ -55,6 +58,22 @@ replaceExactlyOnce(
 );
 
 replaceExactlyOnce(
+    "held deletion not undone by an incoming version in put",
+    `        if (await this.isRepeating(lp, data)) {\n` +
+        `            this.receiveLog(\`\${lp} save repeating\`);\n` +
+        `            return false;\n` +
+        `        }\n`,
+    `        if (await this.isRepeating(lp, data)) {\n` +
+        `            this.receiveLog(\`\${lp} save repeating\`);\n` +
+        `            return false;\n` +
+        `        }\n` +
+        `        if (this.deleteGuard && !this.deleteGuard.versionIsNewerThanDeletion(path, data.mtime)) {\n` +
+        `            this.receiveLog(\`\${lp} not restored: it was deleted here after this version was written\`);\n` +
+        `            return false;\n` +
+        `        }\n`,
+);
+
+replaceExactlyOnce(
     "mtime failure tolerated in put",
     `            await fp.utime(new Date(data.mtime), new Date(data.mtime));\n` +
         `            fp.close();\n`,
@@ -68,4 +87,4 @@ replaceExactlyOnce(
 );
 
 Deno.writeTextFileSync(target, source);
-console.log("[storage-peer-patch] delete guard wired into dispatchDeleted(); put() tolerates an unsettable mtime.");
+console.log("[storage-peer-patch] delete guard wired into dispatchDeleted() and put(); put() tolerates an unsettable mtime.");

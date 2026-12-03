@@ -90,7 +90,12 @@ def test_an_excluded_path_is_left_alone_on_both_sides():
     assert sorted(drift.excluded) == ["Projects/game/renders/new.png", "Projects/game/renders/old.png"]
 
 
-def test_a_file_larger_than_the_bridge_limit_is_reported_and_not_uploaded():
+def test_no_file_is_too_large_by_default():
+    drift = _drift([], {"Projects/game/huge.png": 500 * 1024 * 1024})
+    assert (drift.missing, drift.oversized) == (["Projects/game/huge.png"], [])
+
+
+def test_a_file_larger_than_a_given_limit_is_reported_and_not_uploaded():
     drift = _drift([], {"Projects/game/huge.png": 11}, max_bytes=10)
     assert (drift.missing, drift.oversized) == ([], ["Projects/game/huge.png"])
 

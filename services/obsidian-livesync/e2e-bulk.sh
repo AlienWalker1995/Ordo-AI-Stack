@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # End-to-end check of the bridge's delete guard against a real CouchDB and a real bind mount.
-# Not part of CI (it needs Docker and about three minutes). Run it after changing delete-guard.ts,
+# Not part of CI (it needs Docker and about twenty-five minutes). Run it after changing delete-guard.ts,
 # patch-storage-peer.ts or the bridge's pinned source:
 #
 #   services/obsidian-livesync/e2e-bulk.sh <image> [work-dir]
 #
 # <image> is a built ordo/livesync-bridge image. It starts a throwaway CouchDB and bridge on their
 # own network, with short guard timings, and proves three things:
-#   1. a folder of files moved on the host (more files than the burst limit) is deleted at its old
-#      path and uploaded at its new path, with no restart of the bridge;
+#   1. a folder of files moved on the host right after it was uploaded (more files than the burst
+#      limit) is deleted at its old path and uploaded at its new path, with no restart of the
+#      bridge. The bridge's own uploads come back through the database's changes feed minutes
+#      later, while the deletion is still held: those versions must not be written back, or the
+#      old folder reappears and the move is undone;
 #   2. a folder that vanishes and comes back inside the bulk hold deletes nothing;
 #   3. a single deleted file is still propagated by the ordinary hold.
 # Everything it creates is removed on exit. The credentials below exist only inside this test.
@@ -23,10 +26,10 @@ BRIDGE=lsb-e2e-bridge
 DB=e2enotes
 USER_NAME=e2e
 USER_PW=e2e-only-password
-FILES=120
+FILES=520
 BURST=50
 HOLD_MS=5000
-BULK_HOLD_MS=20000
+BULK_HOLD_MS=240000
 
 cleanup() {
   docker rm -f "$BRIDGE" "$COUCH" >/dev/null 2>&1
@@ -83,14 +86,24 @@ MSYS_NO_PATHCONV=1 docker run -d --name "$BRIDGE" --network "$NET" \
 wait_for 120 "bridge is watching" 1 sh -c "docker logs $BRIDGE 2>&1 | grep -c 'Scan offline changes' | head -1"
 sleep 8
 find "$WORK/notes" -type f -exec touch {} +
-wait_for 240 "all files uploaded" $((FILES + 5)) count_docs "" false
+wait_for 900 "all files uploaded" $((FILES + 5)) count_docs "" false
 
 echo "--- 1. move a folder of $FILES files (burst limit $BURST)"
 mv "$WORK/notes/moved-from" "$WORK/notes/moved-to"
 wait_for 60 "guard entered bulk mode" 1 sh -c "docker logs $BRIDGE 2>&1 | grep -c 'delete guard: BULK, more than' "
 [ "$(count_docs "moved-from/" true)" = "0" ] || fail "a bulk was propagated before its hold"
-wait_for 180 "old paths deleted" "$FILES" count_docs "moved-from/" true
-wait_for 180 "new paths uploaded" "$FILES" count_docs "moved-to/" false
+# The uploads of the old paths now come back through the changes feed. The deletion is held, the
+# documents are still live: without protection the storage peer writes the files again.
+old_files_on_disk() { find "$WORK/notes/moved-from" -type f 2>/dev/null | wc -l | tr -d ' '; }
+waited=0
+while [ "$waited" -lt $(( BULK_HOLD_MS / 1000 * 3 + 120 )) ] && [ "$(count_docs "moved-from/" true)" != "$FILES" ]; do
+  [ "$(old_files_on_disk)" = "0" ] || fail "a held deletion was undone: $(old_files_on_disk) old files were written back"
+  sleep 10; waited=$((waited + 10))
+done
+echo "info: $(docker logs "$BRIDGE" 2>&1 | grep -c 'not restored: it was deleted here') returning versions were refused while the deletion was held"
+wait_for 60 "old paths deleted" "$FILES" count_docs "moved-from/" true
+wait_for 600 "new paths uploaded" "$FILES" count_docs "moved-to/" false
+[ "$(old_files_on_disk)" = "0" ] || fail "old files exist again after the move was propagated"
 [ "$(count_docs "keep/" false)" = "5" ] || fail "a file outside the move was touched"
 [ "$(docker inspect -f '{{.RestartCount}}' "$BRIDGE")" = "0" ] || fail "the bridge restarted"
 docker logs "$BRIDGE" 2>&1 | grep -q "TRIPPED" && fail "the guard tripped on a deliberate move"
