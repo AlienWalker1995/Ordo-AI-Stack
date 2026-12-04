@@ -21,6 +21,9 @@ The CLI daemon never settles a conflict (an edit against a move of the same file
 supervisor looks for conflicts every few minutes and settles them with the CLI's own `resolve` command,
 keeping every edit (ordo/host/notes_resolve.py).
 
+CouchDB is reached the way the Obsidian devices reach it: through the edge's /couchdb route, with
+CouchDB's own login. CouchDB publishes no host port, so the host's native process needs the edge on.
+
 The CLI cannot create the database or set CouchDB up, so every pass that starts the CLI first makes
 CouchDB's settings and databases what LiveSync needs (idempotent). State, the CLI's own database and
 its log live in <out>/notes-sync/.
@@ -49,6 +52,8 @@ TASK_NAME = "Ordo notes sync"
 COMMAND = "notes-sync"
 TICK_MINUTES = 5
 MARKER = ".ordo-notes-root"
+# Loaded into the CLI's node process (`node --require`), see notes_sync_stop.cjs.
+STOP_REQUEST = Path(__file__).with_name("notes_sync_stop.cjs")
 PIN_FILE = Path(__file__).resolve().parents[2] / "services" / "obsidian-livesync" / "cli.json"
 # A CLI that exits sooner than this after its start has not been running, it has been failing.
 FAST_EXIT_SECONDS = 60.0
@@ -98,22 +103,32 @@ class Settings:
     database: str
 
 
+def edge_couchdb_url(edge_hostname: str) -> str:
+    """CouchDB as the Obsidian devices reach it: the edge's /couchdb route (Caddy strips the prefix and
+    proxies to CouchDB, which enforces its own login). CouchDB publishes no host port."""
+    return f"https://{edge_hostname}/couchdb"
+
+
 def settings_from_env(env: Mapping[str, str], secret_env: Mapping[str, str]) -> Settings | None:
     """The sync's settings from the rendered .env and secrets.env, or None when notes sync is off.
-    Raises ValueError naming the key when one is missing: a declared secret never reads as empty."""
+    Raises ValueError naming the key when one is missing (a declared secret never reads as empty), or
+    when the edge is off (CouchDB is reachable from the host only through it)."""
     if env.get("NOTES_ENABLED") != "1":
         return None
     data_path = env.get("DATA_PATH", "")
     if not data_path:
         raise ValueError("DATA_PATH is not set in the rendered .env: render first (ordo render)")
+    if env.get("EDGE_ENABLED") != "1":
+        raise ValueError("notes sync reaches CouchDB through the edge, like the Obsidian devices, and the edge is off: "
+                         "enable it (`ordo remote enable`), then render")
     values = {}
-    for key, source in (("COUCHDB_USER", env), ("LIVESYNC_DATABASE", env), ("COUCHDB_HOST_PORT", env),
+    for key, source in (("COUCHDB_USER", env), ("LIVESYNC_DATABASE", env), ("CADDY_TAILNET_HOSTNAME", env),
                         ("COUCHDB_PASSWORD", secret_env), ("LIVESYNC_E2EE_PASSPHRASE", secret_env)):
         if not source.get(key):
             raise ValueError(f"{key} is not set: render the stack (ordo render)")
         values[key] = source[key]
     vault = Path(env.get("MEMORY_VAULT_PATH") or f"{data_path}/memory-vault")
-    return Settings(notes_dir=vault / "notes", couchdb_url=f"http://127.0.0.1:{values['COUCHDB_HOST_PORT']}",
+    return Settings(notes_dir=vault / "notes", couchdb_url=edge_couchdb_url(values["CADDY_TAILNET_HOSTNAME"]),
                     user=values["COUCHDB_USER"], password=values["COUCHDB_PASSWORD"],
                     passphrase=values["LIVESYNC_E2EE_PASSPHRASE"], database=values["LIVESYNC_DATABASE"])
 
@@ -269,6 +284,12 @@ def cli_argv(node: str, bundle: Path, state_dir: Path, notes_dir: Path, *command
             str(state_dir / "settings.json"), "--vault", str(notes_dir), *command]
 
 
+def daemon_argv(node: str, bundle: Path, state_dir: Path, notes_dir: Path) -> list[str]:
+    """The long-running CLI, with the stop request loaded into its node process."""
+    argv = cli_argv(node, bundle, state_dir, notes_dir, "daemon")
+    return [argv[0], "--require", str(STOP_REQUEST), *argv[1:]]
+
+
 def write_settings(state_dir: Path, bundle: Path, node: str, pin: Pin, settings: Settings, *,
                    run: Runner = subprocess.run) -> None:
     """Write <state>/settings.json (owner-only where the OS has modes). The CLI refuses a database
@@ -308,7 +329,10 @@ Spawn = Callable[[Sequence[str], Path], "subprocess.Popen[bytes]"]
 def _spawn(argv: Sequence[str], log: Path) -> subprocess.Popen[bytes]:
     log.parent.mkdir(parents=True, exist_ok=True)
     stream = log.open("ab")
-    return subprocess.Popen(list(argv), stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    # Windows can ask only a process of its own group to stop gracefully (CTRL_BREAK_EVENT, see _stop)
+    group = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+    return subprocess.Popen(list(argv), stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                            creationflags=group)
 
 
 def supervise(argv: Sequence[str], log: Path, root_check: Callable[[], str | None], *,
@@ -352,18 +376,32 @@ STOP_GRACE_SECONDS = 30
 
 
 def _stop(proc: subprocess.Popen[bytes]) -> None:
-    # On Windows terminate() is TerminateProcess - a hard kill with no cleanup, so the 30 s grace
-    # below would never let the CLI close its own database mid-write. A console break goes through
-    # the runtime's signal path (the same stop the proof uses for its daemons); POSIX keeps SIGTERM.
-    if os.name == "nt":
-        proc.send_signal(signal.CTRL_BREAK_EVENT)
-    else:
-        proc.terminate()
+    """Stop the CLI so it closes its own database: it handles SIGTERM and SIGINT by finishing its
+    writes and unloading. Where that cannot be asked (see _ask_to_stop) or the CLI does not exit within
+    the grace period, kill it: its database recovers from a kill, the next start replays from it."""
+    if _ask_to_stop(proc):
+        try:
+            proc.wait(timeout=STOP_GRACE_SECONDS)
+            return
+        except subprocess.TimeoutExpired:
+            print(f"ordo notes-sync: the CLI did not stop within {STOP_GRACE_SECONDS}s; killing it", file=sys.stderr)
+    proc.kill()
+    proc.wait()
+
+
+def _ask_to_stop(proc: subprocess.Popen[bytes]) -> bool:
+    """Ask the CLI to shut down cleanly; False when the request could not be sent. On Windows
+    Popen.terminate() is TerminateProcess, a kill, and node there turns only Ctrl+C and Ctrl+Break into
+    signals: CTRL_BREAK_EVENT reaches the CLI as SIGBREAK, which STOP_REQUEST maps to the SIGINT the CLI
+    handles. Elsewhere SIGTERM is the CLI's own shutdown signal."""
     try:
-        proc.wait(timeout=STOP_GRACE_SECONDS)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+        if os.name == "nt":
+            proc.send_signal(signal.CTRL_BREAK_EVENT)
+        else:
+            proc.terminate()
+    except OSError:
+        return False
+    return True
 
 
 def _wait_for_exit(proc: subprocess.Popen[bytes], resolver: notes_resolve.Resolver | None, check_interval: float,
@@ -427,14 +465,11 @@ def run_once(out: Path, *, pin: Pin | None = None, run: Runner = subprocess.run,
         bundle = ensure_bundle(state_dir, pin.image, run=run)
         write_settings(state_dir, bundle, node, pin, settings, run=run)
         if state.root_id is None:
-            if is_adopted(state_dir):
-                raise RuntimeError(f"{state_dir / 'state.json'} is missing but the CLI's database exists: restore the state "
-                                   "file, or remove the database to adopt the folder again (docs/runbooks/notes-sync.md)")
             adopt(state_dir, bundle, node, settings, state, run=run)
     except (RuntimeError, OSError, urllib.error.URLError) as e:
         print(f"ordo notes-sync: {e}", file=sys.stderr)
         return 1
-    argv = cli_argv(node, bundle, state_dir, settings.notes_dir, "daemon")
+    argv = daemon_argv(node, bundle, state_dir, settings.notes_dir)
     expected = State.load(state_dir / "state.json").root_id
     resolver = notes_resolve.Resolver(
         notes_resolve.couchdb_get(settings.couchdb_url, settings.user, settings.password), settings.database,
@@ -448,13 +483,26 @@ def adopt(state_dir: Path, bundle: Path, node: str, settings: Settings, state: S
           run: Runner = subprocess.run) -> None:
     """First start for this folder: build the CLI's database from the remote (`fetch`), which writes
     what the database has into the folder and keeps what the folder has that differs, then write the
-    marker. Never `rebuild`: that replaces the database from the folder."""
+    marker. Never `rebuild`: that replaces the database from the folder.
+
+    Safe to run again after an interruption. The marker is written only after `fetch` succeeded, so a
+    database without a recorded root id means one of two things: a finished adoption whose state write
+    was lost (the marker is in the folder: the id is taken from it, nothing is fetched), or a `fetch`
+    that did not finish (a reboot in a multi-hour first fetch). `fetch --force` replaces the CLI's
+    local database with the remote's, so running it again is the resume, and it deletes nothing."""
+    marker = settings.notes_dir / MARKER
+    if is_adopted(state_dir):
+        if marker.is_file():
+            state.root_id = marker.read_text(encoding="utf-8").strip()
+            state.save(state_dir / "state.json")
+            return
+        print("ordo notes-sync: the first fetch did not finish; fetching again", file=sys.stderr, flush=True)
     proc = run(cli_argv(node, bundle, state_dir, settings.notes_dir, "fetch", "--force"),
                capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     if proc.returncode != 0:
         raise RuntimeError(f"the first fetch failed: {(proc.stderr or proc.stdout).strip()[-400:]}")
     root_id = secrets.token_hex(16)
-    (settings.notes_dir / MARKER).write_text(root_id + "\n", encoding="utf-8")
+    marker.write_text(root_id + "\n", encoding="utf-8")
     state.root_id = root_id
     state.save(state_dir / "state.json")
 

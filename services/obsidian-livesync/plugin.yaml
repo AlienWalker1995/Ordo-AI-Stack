@@ -19,10 +19,8 @@ compose_profile: notes
 env:
   NOTES_ENABLED: "1"
   # Non-secret sync coordinates (rendered .env keys), read by `ordo notes-sync` and documented for
-  # LiveSync client setup. COUCHDB_HOST_PORT is the loopback port below. The password + E2EE
-  # passphrase are secrets (below).
+  # LiveSync client setup. The password + E2EE passphrase are secrets (below).
   COUCHDB_USER: ordoadmin
-  COUCHDB_HOST_PORT: "5984"
   LIVESYNC_DATABASE: obsidian-notes
 secrets:
   # Minted by the wizard (SECRET_GENERATORS). COUCHDB_PASSWORD is the CouchDB admin password
@@ -34,16 +32,14 @@ secrets:
 services:
   - name: couchdb
     # The sync server the Obsidian LiveSync clients replicate against, reached through the edge at
-    # :443/couchdb. Reads COUCHDB_USER (.env) + COUCHDB_PASSWORD (secrets.env)
+    # :443/couchdb (no host port: the host's own folder device, `ordo notes-sync`, uses the same edge
+    # route and the same CouchDB credentials as the Obsidian devices). Reads COUCHDB_USER (.env) + COUCHDB_PASSWORD (secrets.env)
     # to create its admin; `ordo notes-sync` then sets require_valid_user + Obsidian CORS via the _config
     # API (a bind-mounted ini crashes this image's chown-under-set-e entrypoint on Docker Desktop).
     # The CouchDB server itself (`couchdb:<version>`), never a variant tag: `couchdb:<version>-nouveau` is
     # the separate Nouveau full-text search server (port 5987, no CouchDB), and pinning it (#418) left the
     # vault with no database and the edge answering 502 (2026-10-30).
     image: couchdb:3.5.3@sha256:bed314d10cdf58c0fff63352db4c3f168df58a185a773c0e2295105375c5ef10
-    # The host's own LiveSync device (`ordo notes-sync`) reaches CouchDB here, on loopback only and with
-    # the edge on or off, so the folder sync does not depend on the edge, the tailnet or SSO.
-    host_port: {host: 5984, container: 5984}
     # The entrypoint recreates the admin from COUCHDB_USER (.env) + COUCHDB_PASSWORD on every start.
     secrets: [COUCHDB_PASSWORD]
     derived_env: [COUCHDB_USER]

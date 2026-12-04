@@ -164,10 +164,6 @@ class PluginService:
     edge_listener: EdgeListener | None = None
     # Loopback host port for a UI while the edge is off (see LocalPort). None -> no local access.
     local_port: LocalPort | None = None
-    # Loopback host port that is open whether or not the edge is on (`host_port: {host, container}`),
-    # for a host process that talks to this service directly (the notes folder sync reaches CouchDB
-    # here). Same loopback-only binding as `local_port`; it never publishes past this machine.
-    host_port: LocalPort | None = None
     # /dev/shm size (compose `shm_size`, e.g. "1gb"). Docker defaults to 64MB, which starves
     # Electron/Chromium + Selkies-style streaming GUIs (frame buffers live in shared memory) and
     # drops the session mid-stream. Empty → omit the key (docker default). Data-driven like gpu.
@@ -258,7 +254,6 @@ class PluginService:
             derived_env=parse_derived_env(where, d),
             edge_listener=EdgeListener.from_manifest(d.get("edge_listener"), where),
             local_port=LocalPort.from_manifest(d.get("local_port"), where),
-            host_port=LocalPort.from_manifest(d.get("host_port"), where),
             shm_size=str(d.get("shm_size", "")),
             network_mode=str(d.get("network_mode", "")),
             networks=parse_networks(where, d.get("networks"), network_mode=str(d.get("network_mode", ""))),

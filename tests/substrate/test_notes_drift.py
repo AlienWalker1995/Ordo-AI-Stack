@@ -4,8 +4,7 @@ post to the operator says.
 The decision is pure (a state and a report in, a state and a decision out), so the rules are tested
 without docker, a clock or a webhook: one reading above the threshold never posts, two in a row do,
 a reading at or below it ends the alert. The wiring tests hold the pieces that must name each other:
-the report tool's flags, the repair command in the post, the site keys, the scheduled task and the
-bridge-restart alert.
+the report tool's flags, the repair command in the post, the site keys, the scheduled task.
 """
 from __future__ import annotations
 
@@ -91,7 +90,7 @@ def test_the_threshold_itself_is_not_drift():
 
 
 def test_oversized_files_do_not_count_toward_the_threshold():
-    """The bridge skips them by design: no repair clears them, so they must never keep an alert open."""
+    """A device with a size limit skips them by design: no repair clears them, so they must never keep an alert open."""
     assert _report(oversized=500).drift == 0
     assert _decide(State(readings_above=1), _report(oversized=500), 0)[1] is Decision.NOTHING
 

@@ -9,13 +9,19 @@
 # settings). Nothing here touches the live stack: every container and volume is named lsr-*,
 # lives on its own network and is removed on exit.
 #
+# The host folder device (`ordo notes-sync`) reaches CouchDB the way the live stack does: through a
+# throwaway Caddy edge whose /couchdb routes are cut out of auth/caddy/Caddyfile, over HTTPS, with
+# CouchDB's own login. CouchDB itself has no host port in the live stack; the throwaway publishes
+# one only for the proof's own devices and curl checks.
+#
 # Placement of the device under test (LSR_PLACEMENT):
 #   host       the CLI runs as a native process on the host and reads the folder directly (default)
 #   volume     the CLI runs in a container on a Docker named volume
 #   bind       the CLI runs in a container on a host bind mount (the old 9p seam)
 #
 # Environment: LSR_WORK (scratch folder, default a new temp folder), LSR_PORT (CouchDB port on
-# 127.0.0.1, default 15984), LSR_BIG_MB (large file size, default 1024), LSR_FILES (bulk size,
+# 127.0.0.1, default 15984), LSR_EDGE_PORT (the throwaway edge's HTTPS port on 127.0.0.1, default
+# 18443), LSR_BIG_MB (large file size, default 1024), LSR_FILES (bulk size,
 # default 5000), LSR_KEEP=1 keeps the throwaway stack for inspection.
 #
 # Every test prints "RESULT <name> PASS|FAIL <detail>"; the exit code is the number of failures.
@@ -23,6 +29,7 @@ set -u
 
 PLACEMENT=${LSR_PLACEMENT:-host}
 PORT=${LSR_PORT:-15984}
+EDGE_PORT=${LSR_EDGE_PORT:-18443}
 BIG_MB=${LSR_BIG_MB:-1024}
 FILES=${LSR_FILES:-5000}
 native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi; }
@@ -37,6 +44,7 @@ CLI_IMAGE=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.a
 P=${LSR_PREFIX:-lsr}   # prefix of every container, network and volume the proof creates
 NET=${P}-net
 COUCH=${P}-couch
+EDGE=${P}-edge
 DB=obsidian-notes
 CUSER=lsradmin
 CPASS=lsr-test-pw
@@ -67,7 +75,7 @@ host_pids() {
 stack_up() {
   stack_down
   docker network create "$NET" >/dev/null
-  docker run -d --rm --name "$COUCH" --network "$NET" -p "127.0.0.1:$PORT:5984" \
+  docker run -d --rm --name "$COUCH" --network "$NET" --network-alias couchdb -p "127.0.0.1:$PORT:5984" \
     -e COUCHDB_USER="$CUSER" -e COUCHDB_PASSWORD="$CPASS" "$COUCH_IMAGE" >/dev/null
   local i=0
   until curl -fsS "http://127.0.0.1:$PORT/_up" >/dev/null 2>&1; do
@@ -77,7 +85,33 @@ stack_up() {
   couch_cfg chttpd max_http_request_size 4294967296
   couch_cfg couchdb max_document_size 50000000
   for d in _users _replicator _global_changes; do couch PUT "/$d" >/dev/null; done
+  edge_up
   if [ "$PLACEMENT" = host ]; then ensure_host_cli; fi
+}
+
+# The edge: Caddy (the pinned image of the edge plugin) with the live Caddyfile's /couchdb routes under a
+# site of its own, a certificate from Caddy's internal CA. The host process trusts that CA only
+# (NODE_EXTRA_CA_CERTS for the CLI, SSL_CERT_FILE for Python), the way it trusts a public CA live.
+EDGE_HOSTNAME="localhost:$EDGE_PORT"
+edge_up() {
+  local caddy_image; caddy_image=$(sed -n 's/^ *image: \(caddy:[^ ]*\)$/\1/p' "$HERE/../edge/plugin.yaml" | head -1)
+  local routes="$WORK/edge-routes"
+  # the live routes, verbatim: from the admin block to the end of the proxy block
+  awk '/@couchdb_admin path/{on=1} on{print} on&&/reverse_proxy couchdb:5984/{getline; print; exit}' "$HERE/../../auth/caddy/Caddyfile" > "$routes"
+  [ "$(wc -l < "$routes")" -ge 6 ] || { log "could not cut the /couchdb routes out of the Caddyfile"; exit 99; }
+  { printf '{\n    auto_https disable_redirects\n}\n%s {\n    tls internal\n' "$EDGE_HOSTNAME"; sed 's/^/    /' "$routes"; printf '}\n'; } > "$WORK/edge-Caddyfile"
+  docker run -d --rm --name "$EDGE" --network "$NET" -p "127.0.0.1:$EDGE_PORT:$EDGE_PORT" \
+    -v "$(native "$WORK/edge-Caddyfile"):/etc/caddy/Caddyfile:ro" "$caddy_image" >/dev/null
+  local i=0
+  until docker cp "$EDGE:/data/caddy/pki/authorities/local/root.crt" "$WORK/edge-ca.crt" >/dev/null 2>&1; do
+    i=$((i + 1)); [ "$i" -gt 30 ] && { log "the edge did not start"; exit 99; }; sleep 1
+  done
+  export NODE_EXTRA_CA_CERTS; NODE_EXTRA_CA_CERTS=$(native "$WORK/edge-ca.crt")
+  export SSL_CERT_FILE; SSL_CERT_FILE=$NODE_EXTRA_CA_CERTS
+  i=0
+  until curl -fsS --ssl-no-revoke --cacert "$WORK/edge-ca.crt" "https://$EDGE_HOSTNAME/couchdb/_up" >/dev/null 2>&1; do
+    i=$((i + 1)); [ "$i" -gt 30 ] && { log "the edge does not reach CouchDB"; exit 99; }; sleep 1
+  done
 }
 
 couch() { # couch <method> <path> [curl args]
@@ -526,6 +560,134 @@ t_marker_not_synced() {
   else result marker-not-synced FAIL "hidden entries on a: $on_a, db live=$l"; fi
 }
 
+# The edge route the host folder device and the Obsidian devices share: CouchDB's own login gates it, Fauxton
+# is blocked, and the admin API the sync configures CouchDB through answers to the same login.
+t_edge_route() {
+  local base="https://$EDGE_HOSTNAME/couchdb" ca="$WORK/edge-ca.crt"
+  local code_of=(curl -sS --ssl-no-revoke --cacert "$ca" -o /dev/null -w '%{http_code}')
+  local up anon fauxton authed cfg
+  up=$("${code_of[@]}" "$base/_up")
+  anon=$("${code_of[@]}" "$base/_all_dbs")
+  fauxton=$("${code_of[@]}" -u "$CURL_AUTH" "$base/_utils/")
+  authed=$("${code_of[@]}" -u "$CURL_AUTH" "$base/_all_dbs")
+  cfg=$("${code_of[@]}" -u "$CURL_AUTH" -X PUT "$base/_node/_local/_config/couchdb/max_document_size" -d '"50000000"')
+  # without the edge CA the host must refuse the connection: the certificate is really checked
+  local untrusted; untrusted=$(curl -sS --ssl-no-revoke -o /dev/null -w '%{http_code}' "$base/_up" 2>/dev/null || true)
+  if [ "$up" = 200 ] && [ "$anon" = 401 ] && [ "$fauxton" = 403 ] && [ "$authed" = 200 ] && [ "$cfg" = 200 ] && [ "$untrusted" = 000 ]; then
+    result edge-route PASS "_up $up, anonymous _all_dbs $anon, Fauxton $fauxton, login _all_dbs $authed, _config PUT $cfg, no CA $untrusted"
+  else
+    result edge-route FAIL "_up $up, anonymous $anon, Fauxton $fauxton, login $authed, _config PUT $cfg, no CA $untrusted"
+  fi
+}
+
+# The supervisor's stop: the CLI is asked to shut down (CTRL_BREAK_EVENT through notes_sync_stop.cjs on Windows)
+# and closes its own database, it is not killed. Run from a console of its own, as the scheduled task is
+# (`conhost --headless`). The daemon is stopped and started again twice: no fast exit, nothing lost.
+t_graceful_stop() {
+  [ "$PLACEMENT" = host ] || { result graceful-stop PASS "skipped: host placement only"; return; }
+  fresh "echo seed > seed.md"
+  wait_converged 60 >/dev/null
+  dev_kill b
+  local d; d=$(dev_dir b); cp "$d/settings/settings.json" "$d/settings.json"
+  cat > "$WORK/graceful.py" <<'PY'
+import json, sys, time
+from pathlib import Path
+
+node, bundle, state, vault, repo = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), sys.argv[5]
+sys.path.insert(0, repo)
+from ordo.host import notes_sync as n
+log = state / "graceful.log"
+result = {"stops": []}
+
+
+def wait_active(proc, since):
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return False
+        if "LiveSync active" in log.read_bytes()[since:].decode("utf-8", "replace"):
+            return True
+        time.sleep(1)
+    return False
+
+
+for round_number in (1, 2):
+    since = log.stat().st_size if log.exists() else 0
+    proc = n._spawn(n.daemon_argv(node, bundle, state, vault), log)
+    started = time.monotonic()
+    result["active"] = result.get("active", True) and wait_active(proc, since)
+    (vault / f"written-before-stop-{round_number}.md").write_text(f"round {round_number}\n", encoding="utf-8")
+    time.sleep(5)
+    began = time.monotonic()
+    n._stop(proc)
+    text = log.read_bytes()[since:].decode("utf-8", "replace")
+    result["stops"].append({"code": proc.returncode, "seconds": round(time.monotonic() - began, 1),
+                            "shutdown_complete": "[Shutdown] Complete" in text,
+                            "ran_seconds": round(began - started, 1)})
+(state / "graceful.result").write_text(json.dumps(result), encoding="utf-8")
+PY
+  local py; py=$(command -v python | xargs -I{} cygpath -w {})
+  (cd "$REPO" && powershell.exe -NoProfile -Command "Start-Process -FilePath conhost.exe -Wait -WindowStyle Hidden -WorkingDirectory '$(native "$REPO")' -ArgumentList '--headless','\"$py\"','$(native "$WORK/graceful.py")','\"$(command -v node | xargs -I{} cygpath -w {})\"','$(native "$WORK/cli")','$(native "$d")','$(native "$d/vault")','$(native "$REPO")'") >/dev/null
+  local res; res=$(cat "$d/graceful.result" 2>/dev/null)
+  local ok; ok=$(node -e 'const r = JSON.parse(process.argv[1] || "{\"stops\":[]}"); console.log(r.active && r.stops.length === 2 && r.stops.every(s => s.code === 0 && s.shutdown_complete && s.seconds < 25) ? "yes" : "no")' "$res")
+  # the file written just before each stop is in the CLI's database, and the daemon started again after the second stop is not failing
+  local ls_out; ls_out=$(cli b ls 2>/dev/null)
+  local both=0; echo "$ls_out" | grep -q "written-before-stop-1.md" && echo "$ls_out" | grep -q "written-before-stop-2.md" && both=1
+  if [ "$ok" = yes ] && [ "$both" = 1 ]; then result graceful-stop PASS "two stops exited 0 with [Shutdown] Complete and no kill, both files in the database, the daemon started again each time: $res"
+  else result graceful-stop FAIL "ok=$ok both=$both result=$res"; fi
+}
+
+# An interrupted first fetch (a reboot in the multi-hour first pass) leaves the CLI's database but no recorded
+# root id. The next pass must fetch again and finish, not stop for good.
+t_adopt_interrupted() {
+  [ "$PLACEMENT" = host ] || { result adopt-interrupted PASS "skipped: host placement only"; return; }
+  fresh "echo seed > seed.md"
+  gen_files a bulk "${LSR_ADOPT_FILES:-1500}"
+  wait_converged 600 >/dev/null || { result adopt-interrupted FAIL "a and b differ before the test"; return; }
+  dev_kill b
+  local out="$WORK/out" vault="$WORK/memory-vault"
+  rm -rf "$out" "$vault"; mkdir -p "$out" "$vault/notes"
+  printf 'NOTES_ENABLED=1\nEDGE_ENABLED=1\nDATA_PATH=%s\nMEMORY_VAULT_PATH=%s\nCOUCHDB_USER=%s\nLIVESYNC_DATABASE=%s\nCADDY_TAILNET_HOSTNAME=%s\n' \
+    "$(native "$WORK")" "$(native "$vault")" "$CUSER" "$DB" "$EDGE_HOSTNAME" > "$out/.env"
+  printf 'COUCHDB_PASSWORD=%s\nLIVESYNC_E2EE_PASSPHRASE=%s\n' "$CPASS" "$PASSPHRASE" > "$out/secrets.env"
+  local saved_vault saved_pids; saved_vault=$(declare -f dev_vault); saved_pids=$(declare -f host_pids_of)
+  dev_vault() { if [ "$1" = b ]; then echo "$vault/notes"; else echo "$(dev_dir "$1")/vault"; fi; }
+  host_pids_of() { powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { \$_.CommandLine -match 'notes-sync.db' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r'; }
+  kill_pass() {
+    for pid in $(powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -match 'ordo notes-sync' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r') $(host_pids_of b); do
+      taskkill //PID "$pid" //F >/dev/null 2>&1
+    done
+  }
+  (cd "$REPO" && nohup python -m ordo notes-sync --out "$(native "$out")" > "$WORK/adopt-1.log" 2>&1 < /dev/null &)
+  local start; start=$(now)
+  until [ -d "$out/notes-sync/db/.livesync" ]; do
+    [ $(($(now) - start)) -gt 120 ] && break
+    sleep 0.3
+  done
+  kill_pass
+  sleep 2
+  local problems=""
+  [ -f "$out/notes-sync/state.json" ] && problems="$problems finished-before-kill(state)"
+  [ -f "$vault/notes/.ordo-notes-root" ] && problems="$problems finished-before-kill(marker)"
+  [ -d "$out/notes-sync/db/.livesync" ] || problems="$problems no-partial-db"
+  if [ -z "$problems" ]; then
+    (cd "$REPO" && nohup python -m ordo notes-sync --out "$(native "$out")" > "$WORK/adopt-2.log" 2>&1 < /dev/null &)
+    start=$(now)
+    until grep -q "LiveSync active" "$out/notes-sync/daemon.log" 2>/dev/null; do
+      [ $(($(now) - start)) -gt 900 ] && { problems="$problems no-active-after-resume"; break; }
+      sleep 3
+    done
+    grep -q "fetch did not finish" "$WORK/adopt-2.log" || problems="$problems resume-not-announced"
+    [ -f "$out/notes-sync/state.json" ] && [ -f "$vault/notes/.ordo-notes-root" ] || problems="$problems adoption-not-recorded"
+    wait_converged 300 >/dev/null || problems="$problems folder-differs-from-a"
+  fi
+  kill_pass
+  dev_kill b
+  eval "$saved_vault"; eval "$saved_pids"
+  if [ -z "$problems" ]; then result adopt-interrupted PASS "a fetch killed mid-way left the database without a root id; the next pass fetched again, recorded the marker and state, started the daemon and the folder equals device a"
+  else result adopt-interrupted FAIL "$problems: $(tail -2 "$WORK/adopt-2.log" 2>/dev/null)"; fi
+}
+
 # The product path: device b is run by `ordo notes-sync` itself (host placement only). It adopts a
 # folder, syncs with device a, comes back after its CLI is killed, and refuses a folder without its marker.
 t_notes_sync_command() {
@@ -536,8 +698,8 @@ t_notes_sync_command() {
   local repo; repo=$(cd "$HERE/../.." && pwd)
   local out="$WORK/out" vault="$WORK/memory-vault"
   rm -rf "$out" "$vault"; mkdir -p "$out" "$vault/notes"
-  printf 'NOTES_ENABLED=1\nDATA_PATH=%s\nMEMORY_VAULT_PATH=%s\nCOUCHDB_USER=%s\nLIVESYNC_DATABASE=%s\nCOUCHDB_HOST_PORT=%s\n' \
-    "$(native "$WORK")" "$(native "$vault")" "$CUSER" "$DB" "$PORT" > "$out/.env"
+  printf 'NOTES_ENABLED=1\nEDGE_ENABLED=1\nDATA_PATH=%s\nMEMORY_VAULT_PATH=%s\nCOUCHDB_USER=%s\nLIVESYNC_DATABASE=%s\nCADDY_TAILNET_HOSTNAME=%s\n' \
+    "$(native "$WORK")" "$(native "$vault")" "$CUSER" "$DB" "$EDGE_HOSTNAME" > "$out/.env"
   printf 'COUCHDB_PASSWORD=%s\nLIVESYNC_E2EE_PASSPHRASE=%s\n' "$CPASS" "$PASSPHRASE" > "$out/secrets.env"
   # the CLI that `ordo notes-sync` runs has its database in <out>/notes-sync/db, not in the device folder
   host_pids_of() { powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { \$_.CommandLine -match 'notes-sync.db' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r'; }
@@ -592,7 +754,7 @@ resolve_on() {
   dev_kill "$name"
   (cd "$REPO" && COUCHDB_PASSWORD="$CPASS" python -m ordo.host.notes_resolve --cli "$(native "$WORK/cli/dist/index.cjs")" \
     --db "$(native "$d/db")" --settings "$(native "$d/settings/settings.json")" --vault "$(native "$d/vault")" \
-    --couchdb-url "http://127.0.0.1:$PORT" --couchdb-user "$CUSER" --database "$DB") >"$WORK/resolve.out" 2>&1
+    --couchdb-url "https://$EDGE_HOSTNAME/couchdb" --couchdb-user "$CUSER" --database "$DB") >"$WORK/resolve.out" 2>&1
   dev_start "$name"
 }
 
@@ -729,8 +891,8 @@ sched_run() { # sched_run <editor> <mover>, each "a" or "b" (b is the host folde
   dev_kill b
   local out="$WORK/out" vault="$WORK/memory-vault"
   rm -rf "$out" "$vault"; mkdir -p "$out" "$vault/notes"
-  printf 'NOTES_ENABLED=1\nDATA_PATH=%s\nMEMORY_VAULT_PATH=%s\nCOUCHDB_USER=%s\nLIVESYNC_DATABASE=%s\nCOUCHDB_HOST_PORT=%s\n' \
-    "$(native "$WORK")" "$(native "$vault")" "$CUSER" "$DB" "$PORT" > "$out/.env"
+  printf 'NOTES_ENABLED=1\nEDGE_ENABLED=1\nDATA_PATH=%s\nMEMORY_VAULT_PATH=%s\nCOUCHDB_USER=%s\nLIVESYNC_DATABASE=%s\nCADDY_TAILNET_HOSTNAME=%s\n' \
+    "$(native "$WORK")" "$(native "$vault")" "$CUSER" "$DB" "$EDGE_HOSTNAME" > "$out/.env"
   printf 'COUCHDB_PASSWORD=%s\nLIVESYNC_E2EE_PASSPHRASE=%s\n' "$CPASS" "$PASSPHRASE" > "$out/secrets.env"
   HOST_NOTES="$vault/notes"
   dev_vault() { if [ "$1" = b ]; then echo "$HOST_NOTES"; else echo "$(dev_dir "$1")/vault"; fi; }
@@ -783,7 +945,8 @@ t_scheduled_resolve() {
   else result scheduled-resolve FAIL "$((total - ok)) of $total failed:$detail"; fi
 }
 
-ALL="bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move resolve_noop scheduled_resolve notes_sync_command"
+# notes_sync_command stays last: it replaces the helpers that find a device's process and never puts them back.
+ALL="edge_route bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move resolve_noop scheduled_resolve graceful_stop adopt_interrupted notes_sync_command"
 
 main() {
   trap '[ "${LSR_KEEP:-0}" = 1 ] || stack_down' EXIT

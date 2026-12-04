@@ -2,8 +2,8 @@
 host folder sync (ordo/host/notes_sync.py).
 
 Guards the pieces that make the CouchDB LiveSync feature work end-to-end: CouchDB is digest-pinned
-and published on host loopback only (for the host's own LiveSync device; devices reach it through the
-edge), the folder sync runs the official LiveSync CLI pinned by digest on the host, and the two
+published on no host port (every LiveSync device, the host's folder sync included, reaches it through the
+edge's /couchdb route), the folder sync runs the official LiveSync CLI pinned by digest on the host, and the two
 secrets are wizard-generated (not left blank)."""
 import re
 import subprocess
@@ -40,8 +40,7 @@ def test_notes_services_render_with_expected_wiring():
     couch = svcs["couchdb"]
     assert "@sha256:" in couch["image"], "couchdb must be digest-pinned"
     assert couch["profiles"] == ["notes"]
-    # the host's LiveSync device reaches it here: loopback only, whether or not the edge is on
-    assert couch["ports"] == ["127.0.0.1:5984:5984"]
+    assert "ports" not in couch, "Caddy is the only service that publishes a host port; the host sync goes through the edge"
     # the couchdb image has no file variant (docker-entrypoint.sh reads COUCHDB_PASSWORD only)
     assert couch["environment"]["COUCHDB_PASSWORD"] == "${COUCHDB_PASSWORD}"
 
@@ -52,7 +51,7 @@ def test_notes_secrets_are_required_and_wizard_generated():
         assert key in rc.required_secrets, f"{key} must be a required secret"
 
     # the wizard mints both (never left blank) — and the E2EE passphrase must be JSON-safe for the
-    # bridge's generated config (base64url has no quotes/backslashes).
+    # CLI's settings file (base64url has no quotes/backslashes).
     values, generated, _given, blank = wizard.resolve_secrets(rc.required_secrets, {})
     assert "COUCHDB_PASSWORD" in generated and "LIVESYNC_E2EE_PASSPHRASE" in generated
     assert "COUCHDB_PASSWORD" not in blank and "LIVESYNC_E2EE_PASSPHRASE" not in blank
@@ -98,16 +97,24 @@ def test_the_cli_pin_is_a_digest_and_the_proof_uses_the_same_pin():
     assert "cli.json" in proof, "the proof must read the pin file, not carry its own copy of the image"
 
 
-def test_the_loopback_port_in_the_manifest_is_the_one_the_sync_reads():
+def test_the_manifest_opens_no_host_port_for_couchdb():
     manifest = yaml.safe_load((ROOT / "services" / "obsidian-livesync" / "plugin.yaml").read_text(encoding="utf-8"))
     couch = next(x for x in manifest["services"] if x["name"] == "couchdb")
-    assert str(couch["host_port"]["host"]) == manifest["env"]["COUCHDB_HOST_PORT"]
+    assert not {"ports", "host_port", "local_port"} & set(couch)
+    assert "COUCHDB_HOST_PORT" not in manifest["env"]
+
+
+def test_the_edge_route_the_host_sync_uses_is_the_one_the_obsidian_devices_use():
+    caddyfile = (ROOT / "auth" / "caddy" / "Caddyfile").read_text(encoding="utf-8")
+    assert "handle_path /couchdb/*" in caddyfile and "reverse_proxy couchdb:5984" in caddyfile
+    assert notes_sync.edge_couchdb_url("host.example.test") == "https://host.example.test/couchdb"
 
 
 # ---------------------------------------------------------------- ordo/host/notes_sync.py
 
-ENV = {"NOTES_ENABLED": "1", "DATA_PATH": "D:/data", "COUCHDB_USER": "u", "LIVESYNC_DATABASE": "db",
-       "COUCHDB_HOST_PORT": "5984"}
+ENV = {"NOTES_ENABLED": "1", "EDGE_ENABLED": "1", "DATA_PATH": "D:/data", "COUCHDB_USER": "u", "LIVESYNC_DATABASE": "db",
+       "CADDY_TAILNET_HOSTNAME": "host.example.test"}
+COUCHDB_URL = "https://host.example.test/couchdb"
 SECRETS = {"COUCHDB_PASSWORD": "pw", "LIVESYNC_E2EE_PASSPHRASE": "phrase"}
 
 
@@ -115,10 +122,17 @@ def test_settings_need_every_value_and_name_the_missing_one():
     assert notes_sync.settings_from_env({"NOTES_ENABLED": "0"}, SECRETS) is None
     settings = notes_sync.settings_from_env(ENV, SECRETS)
     assert settings.notes_dir == Path("D:/data/memory-vault/notes")
-    assert settings.couchdb_url == "http://127.0.0.1:5984"
+    assert settings.couchdb_url == COUCHDB_URL
     assert "pw" not in repr(settings) and "phrase" not in repr(settings), "secrets must stay out of logs"
     with pytest.raises(ValueError, match="LIVESYNC_E2EE_PASSPHRASE"):
         notes_sync.settings_from_env(ENV, {"COUCHDB_PASSWORD": "pw"})
+    with pytest.raises(ValueError, match="CADDY_TAILNET_HOSTNAME"):
+        notes_sync.settings_from_env({**ENV, "CADDY_TAILNET_HOSTNAME": ""}, SECRETS)
+
+
+def test_without_the_edge_the_sync_says_so_and_never_falls_back_to_a_host_port():
+    with pytest.raises(ValueError, match="edge is off"):
+        notes_sync.settings_from_env({k: v for k, v in ENV.items() if k != "EDGE_ENABLED"}, SECRETS)
 
 
 def test_the_folder_is_the_vault_only_with_its_marker(tmp_path):
@@ -168,7 +182,7 @@ def test_cli_settings_carry_the_databases_tweaks_and_this_stacks_secrets():
     rendered = notes_sync.render_cli_settings({"couchDB_URI": "", "unrelated": 1}, pin, settings)
     assert rendered["unrelated"] == 1, "the CLI's own defaults are kept"
     assert rendered["pathNormalizationVersion"] == 0 and rendered["syncMaxSizeInMB"] == 0
-    assert rendered["couchDB_URI"] == "http://127.0.0.1:5984" and rendered["passphrase"] == "phrase"
+    assert rendered["couchDB_URI"] == COUCHDB_URL and rendered["passphrase"] == "phrase"
 
 
 def test_the_proof_runs_the_edit_against_move_scenario_on_both_sides_and_for_files_and_folders():
@@ -189,7 +203,7 @@ def test_a_second_pass_keeps_the_database_the_cli_chose_for_itself():
     after_fetch = {**first, "additionalSuffixOfDatabaseName": "headless-app"}
     second = notes_sync.render_cli_settings({"additionalSuffixOfDatabaseName": ""}, pin, settings, after_fetch)
     assert second["additionalSuffixOfDatabaseName"] == "headless-app"
-    assert second["couchDB_URI"] == "http://127.0.0.1:5984", "everything else is still rendered fresh"
+    assert second["couchDB_URI"] == COUCHDB_URL, "everything else is still rendered fresh"
 
 
 @pytest.mark.parametrize("version, wanted, ok", [("v24.14.1", ">=22.22", True), ("v22.22.0", ">=22.22", True),
@@ -286,3 +300,107 @@ def test_a_first_pass_adopts_the_folder_with_fetch_never_rebuild(tmp_path):
     marker = (notes / notes_sync.MARKER).read_text(encoding="utf-8").strip()
     assert marker and marker == notes_sync.State.load(state_dir / "state.json").root_id
     assert notes_sync.check_root(notes, marker) is None
+
+
+def _adoption(tmp_path, *, database, marker):
+    """A folder to adopt, with or without the CLI's database and the marker an earlier pass left."""
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    state_dir = tmp_path / "out" / "notes-sync"
+    if database:
+        (state_dir / "db" / ".livesync").mkdir(parents=True)
+    if marker:
+        (notes / notes_sync.MARKER).write_text("earlier-id\n", encoding="utf-8")
+    commands = []
+
+    def run(argv, **kw):
+        commands.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    settings = notes_sync.settings_from_env({**ENV, "MEMORY_VAULT_PATH": str(tmp_path)}, SECRETS)
+    return notes, state_dir, commands, run, settings
+
+
+def test_a_first_fetch_that_was_interrupted_is_fetched_again_not_left_stuck(tmp_path, capsys):
+    """A reboot in the multi-hour first fetch leaves the CLI's database and no root id. The next pass
+    fetches again (which replaces that database from the remote) and finishes the adoption."""
+    notes, state_dir, commands, run, settings = _adoption(tmp_path, database=True, marker=False)
+    state = notes_sync.State()
+    notes_sync.adopt(state_dir, tmp_path / "cli", "node", settings, state, run=run)
+    assert [c[-2:] for c in commands] == [["fetch", "--force"]]
+    assert "did not finish" in capsys.readouterr().err
+    marker = (notes / notes_sync.MARKER).read_text(encoding="utf-8").strip()
+    assert state.root_id == marker == notes_sync.State.load(state_dir / "state.json").root_id
+
+
+def test_an_adoption_that_finished_but_lost_its_state_takes_the_id_from_the_marker(tmp_path):
+    notes, state_dir, commands, run, settings = _adoption(tmp_path, database=True, marker=True)
+    state = notes_sync.State()
+    notes_sync.adopt(state_dir, tmp_path / "cli", "node", settings, state, run=run)
+    assert commands == [], "the marker is written only after fetch succeeded: nothing to fetch again"
+    assert state.root_id == "earlier-id" == notes_sync.State.load(state_dir / "state.json").root_id
+
+
+def test_a_failed_fetch_records_nothing_so_the_next_pass_tries_again(tmp_path):
+    notes, state_dir, commands, _run, settings = _adoption(tmp_path, database=False, marker=False)
+
+    def failing(argv, **kw):
+        return subprocess.CompletedProcess(argv, 1, "", "no route to host")
+
+    with pytest.raises(RuntimeError, match="first fetch failed"):
+        notes_sync.adopt(state_dir, tmp_path / "cli", "node", settings, notes_sync.State(), run=failing)
+    assert not (notes / notes_sync.MARKER).exists() and not (state_dir / "state.json").exists()
+
+
+def test_the_daemon_runs_with_the_stop_request_loaded_and_other_commands_do_not(tmp_path):
+    daemon = notes_sync.daemon_argv("node", tmp_path / "cli", tmp_path / "state", tmp_path / "notes")
+    assert daemon[:3] == ["node", "--require", str(notes_sync.STOP_REQUEST)] and daemon[-1] == "daemon"
+    assert notes_sync.STOP_REQUEST.is_file()
+    assert "SIGBREAK" in notes_sync.STOP_REQUEST.read_text(encoding="utf-8")
+    one_shot = notes_sync.cli_argv("node", tmp_path / "cli", tmp_path / "state", tmp_path / "notes", "sync")
+    assert "--require" not in one_shot
+
+
+class _Proc:
+    """A CLI process that exits when asked (`exits_when_asked`) or only when killed."""
+
+    def __init__(self, exits_when_asked):
+        self.exits_when_asked, self.asked, self.killed, self.alive = exits_when_asked, False, False, True
+
+    def send_signal(self, sig):
+        self.asked = True
+        if self.exits_when_asked:
+            self.alive = False
+
+    terminate = send_signal
+
+    def wait(self, timeout=None):
+        if self.alive and timeout is not None:
+            raise subprocess.TimeoutExpired("cli", timeout)
+        self.alive = False
+        return 0
+
+    def kill(self):
+        self.killed = True
+
+
+def test_stopping_the_cli_asks_it_to_shut_down_and_kills_it_only_after_the_grace_period(capsys):
+    polite = _Proc(exits_when_asked=True)
+    notes_sync._stop(polite)
+    assert polite.asked and not polite.killed, "a CLI that closes its database when asked is never killed"
+
+    stuck = _Proc(exits_when_asked=False)
+    notes_sync._stop(stuck)
+    assert stuck.asked and stuck.killed, "a CLI that ignores the request is killed after the grace period"
+    assert "killing it" in capsys.readouterr().err
+
+
+def test_a_stop_request_that_cannot_be_sent_falls_back_to_the_kill():
+    proc = _Proc(exits_when_asked=True)
+
+    def refuse(sig=None):
+        raise OSError("no console shared with the CLI")
+
+    proc.send_signal = proc.terminate = refuse
+    notes_sync._stop(proc)
+    assert proc.killed

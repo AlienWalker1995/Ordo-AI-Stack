@@ -745,8 +745,6 @@ def _plugin_service(ps: PluginService, plugin: Plugin, *, net: str,
         s["ports"] = ps.edge_listener.publish(list(edge_ports or []))
     if publish_local_ports and ps.local_port is not None:  # loopback-only, and only without the edge
         s["ports"] = s.get("ports", []) + [ps.local_port.publish()]
-    if ps.host_port is not None:  # loopback-only, edge on or off: a host process's way in
-        s["ports"] = s.get("ports", []) + [ps.host_port.publish()]
     if ps.shm_size:  # bump /dev/shm past docker's 64MB default (Electron/Selkies streaming needs it)
         s["shm_size"] = ps.shm_size
     if ps.entrypoint:  # REPLACES the image's baked ENTRYPOINT (exec form - no shell splitting)

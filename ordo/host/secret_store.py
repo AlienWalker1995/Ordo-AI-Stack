@@ -119,8 +119,8 @@ SECRET_GENERATORS: dict[str, Any] = {
     "DASHBOARD_LOCAL_LOGIN_TOKEN": lambda: _secrets.token_urlsafe(32),
     "OAUTH2_PROXY_COOKIE_SECRET": _cookie_secret,
     "SEARXNG_SECRET": lambda: _secrets.token_hex(32),
-    # Obsidian notes sync (CouchDB LiveSync). token_urlsafe is base64url - JSON-safe for the host
-    # sync's rendered settings.json, and shell-safe. The E2EE passphrase encrypts note content at rest
+    # Obsidian notes sync (CouchDB LiveSync). token_urlsafe is base64url - JSON-safe for the
+    # CLI's settings file, and shell-safe. The E2EE passphrase encrypts note content at rest
     # in CouchDB; the operator enters the SAME value in every Obsidian LiveSync client.
     "COUCHDB_PASSWORD": lambda: _secrets.token_urlsafe(24),
     "LIVESYNC_E2EE_PASSPHRASE": lambda: _secrets.token_urlsafe(32),

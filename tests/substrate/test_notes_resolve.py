@@ -161,6 +161,9 @@ class Proc:
     def terminate(self):
         self.stopped = True
 
+    def send_signal(self, sig):  # the graceful request: Windows CTRL_BREAK_EVENT
+        self.stopped = True
+
     def kill(self):
         self.stopped = True
 

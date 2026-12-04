@@ -3,7 +3,7 @@ how the tool removes it.
 
 The comparison is a pure function over the documents and the mirror. The CouchDB transport (curl
 inside the container) is replaced with a fake that serves documents and records what was written;
-the fake also plays the sync daemon's watcher, turning a touched file into a live document.
+the fake also plays the host sync, turning a touched file into a live document.
 """
 from __future__ import annotations
 
@@ -144,7 +144,7 @@ def test_mirror_files_of_a_missing_folder_is_empty(tmp_path):
 # ---- the run ----
 
 class FakeCouch:
-    """Stands in for CouchViaDocker and for the sync daemon's watcher.
+    """Stands in for CouchViaDocker and for the host sync.
 
     Serves the given documents and records the bulk write. With `notes_dir` set it also behaves as
     the sync does: each time the documents are listed, every file under the notes dir that was

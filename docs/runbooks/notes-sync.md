@@ -14,8 +14,10 @@ iOS / Mac / PC  --Self-hosted LiveSync plugin-->  CouchDB  <--livesync-cli (host
 
 - **CouchDB** is the sync server the Obsidian LiveSync plugin talks to. Reached through the edge at
   `https://<CADDY_TAILNET_HOSTNAME>/couchdb` (CouchDB's own auth - a non-browser sync client can't
-  pass Google SSO, so this route bypasses SSO like `/llm` and `/mcp`). It is also published on
-  `127.0.0.1:5984` (loopback only, edge on or off) for the host's own device.
+  pass Google SSO, so this route bypasses SSO like `/llm` and `/mcp`). CouchDB publishes no host port:
+  Caddy is the only service that does. The host's own device uses the same route and the same login
+  as the Obsidian devices, so the edge must be on (`ordo remote enable`) and the host must resolve its own
+  `CADDY_TAILNET_HOSTNAME` (Tailscale running on it).
 - **The host folder is one more LiveSync device.** `ordo notes-sync` runs the official Self-hosted
   LiveSync CLI (`livesync-cli`, the same core as the plugin) as a native process on the host. It reads
   `data/memory-vault/notes/` on NTFS directly: no container, no bind mount, no polling, so the folder
@@ -36,9 +38,19 @@ iOS / Mac / PC  --Self-hosted LiveSync plugin-->  CouchDB  <--livesync-cli (host
 mkdir -p data/memory-vault/notes         # or under your MEMORY_VAULT_PATH
 ordo render
 ordo up couchdb                          # the database; the folder sync is a host process
-ordo notes-sync --install-schedule       # a scheduled task fires it now and every 5 minutes while you are signed in
+ordo notes-sync --install-schedule       # a scheduled task runs a pass now and every 5 minutes
 ordo notes-sync                          # or run it in the foreground now (Ctrl+C stops it)
 ```
+
+The scheduled task has no logon trigger: it fires when it is registered and repeats every 5 minutes. A pass
+holds a lock while it runs, so a pass that finds the sync already running ends at once; the pass that holds
+the lock supervises the CLI and starts it again when it exits. After a reboot or a stopped pass, the next
+tick starts it. The task is registered for the signed-in operator (`LogonType Interactive`), so it runs
+while that user is signed in and not after they sign out. "Run whether the user is signed in or not" (S4U)
+cannot be registered without elevation: Windows answers "Access is denied" to a non-elevated
+`Register-ScheduledTask`, and the other way to get it is storing the account's password. CouchDB runs in
+Docker Desktop, which also runs in the operator's session, so the sync has nothing to sync against after
+sign-out in any case. Lock the screen or disconnect the session instead of signing out on an always-on host.
 
 Needs Node.js 22.22 or later on the host (`node --version`) and Docker (used once per CLI version, to
 copy the CLI out of its image). The first pass makes CouchDB's settings what LiveSync needs, runs
@@ -133,13 +145,21 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
   The log lines are `settled the conflict on <path>` and `left the conflict on <path> for the next pass`
   (in the `ordo notes-sync` log). The same pass by hand, with the CLI stopped: `COUCHDB_PASSWORD=... python -m
   ordo.host.notes_resolve --cli <bundle>/dist/index.cjs --db <out>/notes-sync/db --settings
-  <out>/notes-sync/settings.json --vault <notes> --couchdb-url http://127.0.0.1:5984 --couchdb-user <user>
+  <out>/notes-sync/settings.json --vault <notes> --couchdb-url https://<CADDY_TAILNET_HOSTNAME>/couchdb --couchdb-user <user>
   --database obsidian-notes`. Do not turn on the CLI's `resolveConflictsByNewerFile` setting: a deletion
   is usually newer than an edit and would win.
 - **Restart and crash**: the CLI keeps its position and its own database in `out/notes-sync/db/`. After
   a crash or a kill it replays from there; a bulk change interrupted mid-way finishes on the next start.
-- **Stopping**: stop the scheduled task (or Ctrl+C in the foreground). Do not run a second CLI on
-  `out/notes-sync/db/`: one process per database folder.
+- **Stopping**: the supervisor asks the CLI to shut down and waits up to 30 seconds for it to finish its
+  writes and close its database (on Windows `CTRL_BREAK_EVENT`, which `ordo/host/notes_sync_stop.cjs` hands
+  to the CLI's own shutdown handler; elsewhere `SIGTERM`). Only a CLI that does not exit in that time is
+  killed. Stop the scheduled task or press Ctrl+C in the foreground; ending the process from Task Manager
+  is a kill. Do not run a second CLI on `out/notes-sync/db/`: one process per database folder.
+- **The first fetch is resumable**: the folder is adopted by one `fetch`, which can run for hours on a large
+  database. The marker and `state.json` are written only after it succeeds. If the pass is interrupted
+  (a reboot), the next pass finds the CLI's database without a recorded id, prints
+  `the first fetch did not finish; fetching again` and fetches again, which replaces the CLI's partial
+  database from the remote. Nothing is deleted, and the files already written to the folder are kept.
 
 ## 5. Large files
 
@@ -193,9 +213,9 @@ a report with `notes_reconcile.py` sits between every step.
    into a deletion. Tell every device to pause sync (or close Obsidian) until step 7.
 3. **Measure**: `python scripts/notes_reconcile.py --notes-dir <vault>/notes --all`. Note the stale
    and missing counts. Repair real drift (the repair command above) before going on, or accept what the report shows.
-4. **Deploy the change** (merge to the default branch; the deploy runner renders it). CouchDB is
-   recreated once, to publish its loopback port; the bridge service is gone from the render and the
-   container is removed (`docker rm ordo-livesync-bridge-1` if the deploy leaves it).
+4. **Deploy the change** (merge to the default branch; the deploy runner renders it). The bridge
+   service is gone from the render and the container is removed (`docker rm ordo-livesync-bridge-1` if the
+   deploy leaves it). CouchDB is not changed: it still publishes no host port.
 5. **First pass**: `ordo notes-sync` in the foreground. Watch for `fetch` finishing, the marker written
    and `LiveSync active` in `out/notes-sync/daemon.log`. Files the folder has that differ from the
    database are kept as conflicts; nothing is deleted.
@@ -216,16 +236,20 @@ only if it was damaged, never as a routine rollback.
 - **`ordo notes-sync` says "not starting the CLI"** - the folder failed the marker check (see section 4).
   Find out why the folder is not the vault. If the folder is right and the marker was lost (a restore, a
   hand clean-up), write the id from `out/notes-sync/state.json` back into `notes/.ordo-notes-root`.
-- **The error "state.json is missing but the CLI's database exists"** - the first `fetch` (hours on a big
-  vault) was interrupted before it finished - a reboot mid-fetch is the usual cause: `out/notes-sync/db/`
-  exists but `out/notes-sync/state.json` was never written, so every pass stops at that message. Two exits:
-  restore `state.json` if you have a copy of it (from a backup), or remove the `out/notes-sync/db/` folder
-  and run `ordo notes-sync` again: the pass treats the folder as unadopted and reruns the first `fetch`
-  (it deletes nothing; files the folder has that differ come back as conflicts, section 4).
 - **`daemon.log` shows `Vault directory ... does not exist`** - the notes folder is missing; create it
   or restore it, the next scheduled pass starts the sync again.
-- **A device cannot connect (CouchDB unreachable)** - `docker logs ordo-couchdb-1`; on the host,
-  `curl -u <user>:<pw> http://127.0.0.1:5984/_up`.
+- **A device cannot connect (CouchDB unreachable)** - `docker logs ordo-couchdb-1`; through the edge, as
+  the devices and the host sync reach it, `curl -u <user>:<pw> https://<CADDY_TAILNET_HOSTNAME>/couchdb/_up`.
+- **`ordo notes-sync` says the edge is off** - the host sync reaches CouchDB through the edge's `/couchdb`
+  route, like the Obsidian devices, and CouchDB publishes no host port. Enable the edge (`ordo remote
+  enable`) and render.
+- **The first fetch was interrupted (a reboot) and the sync is not running** - nothing to repair. The next
+  pass sees the CLI's database (`out/notes-sync/db/.livesync`) without a recorded id in `state.json`, prints
+  `the first fetch did not finish; fetching again` and fetches again; `daemon.log` ends with `LiveSync
+  active` when it is done. Run `ordo notes-sync` in the foreground to watch it. If `state.json` is missing
+  but `notes/.ordo-notes-root` exists, the adoption had finished: the id is taken from the marker and
+  nothing is fetched. Do not delete `out/notes-sync/db/` by hand to "start over": the next fetch does that
+  itself.
 - **The host sync stopped after a Node.js upgrade or removal** - `ordo notes-sync` prints the version
   it found; the CLI needs 22.22 or later.
 - **Devices show folders or files the host no longer has, or lack files the host has** - the database
@@ -303,11 +327,12 @@ ordo notes-drift --status             # the state: readings in a row, alert open
   damaged file is logged and replaced by a fresh state, so the check goes on. `--force` never
   touches it.
 
-When an alert opens, its post already carries the counts and the one repair command. Before
-repairing, read the host sync's logs - `out/notes-sync/daemon.log` for the CLI's fetch/sync steps and
-errors, `out/notes-sync/notes-sync.log` for the supervisor's own decisions (a folder refused at the
-marker check, a pass giving up after repeated fast exits). Then run the drift report above and its
-`--apply` repair.
+A sync that stops or refuses to start does not wait for the next check to be visible: the supervisor
+prints the reason and `out/notes-sync/daemon.log` is the CLI's own log. The cases that leave the folder
+and the database apart are a pass that refused to start (the marker check, "not starting the CLI"), a
+CLI that kept exiting (`the CLI exited N times ... giving up`) and a host that was down; the drift check
+above finds all of them within hours. Read the end of `out/notes-sync/daemon.log` and the task's own log
+(`out/notes-sync/notes-sync.log`), then run the drift report above.
 
 ## Configuration policy: the database is the source of truth
 

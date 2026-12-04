@@ -28,7 +28,7 @@ EXPECTED_SERVICE_PLUGINS = {
     "rag", "open-webui",                                   # ported CPU-ok services
     "searxng-web", "hermes-dashboard", "edge",
     "ltx-trainer",                                        # LoRA trainer (sole trainer since 2026-07-24)
-    "obsidian-livesync",                                 # cross-device Obsidian notes sync (CouchDB LiveSync + bridge)
+    "obsidian-livesync",                                 # cross-device Obsidian notes sync (CouchDB LiveSync + host folder device)
     "inference-engine-cpu",                                      # CPU LLM fallback (needs 24GB RAM, no GPU); dormant behind the cpu-fallback profile
 }
 # memory-vault is a post-parity add (file-based markdown-memory MCP). comfyui / orchestration are
@@ -89,12 +89,10 @@ def test_named_volumes_from_ported_plugins_declared():
 
 def test_edge_publishes_the_only_host_port():
     c = _dual().compose_dict()
-    # exactly the edge's caddy publishes a host port past this machine; nothing else does (isolation
-    # preserved). The one other publish is couchdb's loopback port for the host's own notes device.
-    published = {n: s["ports"] for n, s in c["services"].items() if "ports" in s}
-    assert set(published) == {"caddy", "couchdb"}
-    assert published["couchdb"] == ["127.0.0.1:5984:5984"]
-    assert any("443:443" in p for p in published["caddy"])
+    # exactly the edge's caddy publishes a host port; nothing else does (isolation preserved)
+    with_ports = [n for n, s in c["services"].items() if "ports" in s]
+    assert with_ports == ["caddy"]
+    assert any("443:443" in p for p in c["services"]["caddy"]["ports"])
 
 
 def test_core_gateway_and_mcp_services_are_project_or_pinned_images():
