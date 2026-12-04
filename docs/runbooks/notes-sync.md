@@ -160,11 +160,20 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
   to the CLI's own shutdown handler; elsewhere `SIGTERM`). Only a CLI that does not exit in that time is
   killed. Stop the scheduled task or press Ctrl+C in the foreground; ending the process from Task Manager
   is a kill. A stop signal to the supervisor (`SIGTERM`, Ctrl+Break) stops the CLI first, and on Windows the CLI is tied to the supervisor's job object, so a hard stop of the supervisor (`taskkill /F`, a crash) ends it too: no CLI is left running on the database for the next pass to collide with. Do not run a second CLI on `out/notes-sync/db/`: one process per database folder.
+- **The first fetch runs like the daemon**: its output is in `out/notes-sync/daemon.log` (progress is visible
+  there), it stops when the pass is stopped, and on Windows it ends with the pass even when the pass is
+  killed, so the next tick never starts a second fetch beside it.
 - **The first fetch is resumable**: the folder is adopted by one `fetch`, which can run for hours on a large
   database. The marker and `state.json` are written only after it succeeds. If the pass is interrupted
   (a reboot), the next pass finds the CLI's database without a recorded id, prints
   `the first fetch did not finish; fetching again` and fetches again, which replaces the CLI's partial
   database from the remote. Nothing is deleted, and the files already written to the folder are kept.
+
+**The CLI's settings file holds secrets in clear text.** `out/notes-sync/settings.json` carries the CouchDB
+password and the E2EE passphrase, because the CLI reads them from it and the daemon needs it to run. It is
+a second copy of what `out/secrets.env` already holds, in the same tree. `ordo notes-sync` writes it with an
+NTFS ACL that removes the inherited entries and grants the operator only (`icacls`; mode 0600 elsewhere),
+before the secrets go in. Rotating either secret rewrites it on the next pass. Do not copy it off the host.
 
 ## 5. Large files
 
@@ -218,7 +227,9 @@ a report with `notes_reconcile.py` sits between every step.
    into a deletion. Tell every device to pause sync (or close Obsidian) until step 7.
 3. **Measure**: `python scripts/notes_reconcile.py --notes-dir <vault>/notes --all`. Note the stale
    and missing counts. Repair real drift (the repair command above) before going on, or accept what the report shows.
-4. **Deploy the change** (merge to the default branch; the deploy runner renders it). The bridge
+4. **Deploy the change** (merge to the default branch; the deploy runner renders it). The edge must be on:
+   the host sync reaches CouchDB through `/couchdb`, and a local-only stack (edge off) gets no notes sync
+   until `ordo remote enable`. The bridge
    service is gone from the render and the container is removed (`docker rm ordo-livesync-bridge-1` if the
    deploy leaves it). CouchDB is not changed: it still publishes no host port.
 5. **First pass**: `ordo notes-sync` in the foreground. Watch for `fetch` finishing, the marker written

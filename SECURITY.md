@@ -38,6 +38,7 @@ With the edge on, only Caddy publishes host ports - **seven** in the port-per-se
 ### Secrets
 
 - Notes sync uses two stack secrets, `COUCHDB_PASSWORD` (the CouchDB admin login every LiveSync device and `ordo notes-sync` use) and `LIVESYNC_E2EE_PASSPHRASE` (encrypts note content in CouchDB; the same value on every device). Both are minted into the secret store; CouchDB refuses anonymous requests from its first start.
+- **Accepted exception:** `out/notes-sync/settings.json` holds `COUCHDB_PASSWORD` and `LIVESYNC_E2EE_PASSPHRASE` in clear text, outside `out/secrets.env`, because the LiveSync CLI reads them from its settings file and the daemon cannot run without it. It is a second copy of values already in `out/secrets.env`, in the same gitignored tree. `ordo notes-sync` restricts it to the operator (an NTFS ACL via `icacls` on Windows, mode 0600 elsewhere) before writing the secrets into it. See `docs/runbooks/notes-sync.md`.
 - **Never commit** `out/.env` or `out/secrets.env`. They are gitignored, along with the operator-real `ordo.yaml`.
 - Start from `ordo init` (or `ordo.example.yaml`); `ordo render` produces `out/.env` and `out/docker-compose.yml`. Secret values go through `ordo secrets set KEY --from-stdin`, never a hand edit of `out/secrets.env`.
 - API keys (OpenAI, Anthropic, etc.) and tokens live only in the secret store (materialized into `out/secrets.env`), never in this repository.

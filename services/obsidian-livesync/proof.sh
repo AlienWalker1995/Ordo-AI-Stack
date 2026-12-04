@@ -824,6 +824,57 @@ t_supervisor_killed() {
   else result supervisor-killed FAIL "CLI processes before $before, left $left"; fi
 }
 
+# A hard stop of the pass (taskkill /F, a crash) during the first fetch must not leave the fetch running on the
+# database: the next scheduled pass would start a second one beside it. The fetch is tied to the pass, so it ends
+# with it; the next pass fetches again alone and finishes. Also: the settings file, which holds the CouchDB
+# password and the E2EE passphrase in clear text, is readable by the operator only.
+t_fetch_orphan() {
+  [ "$PLACEMENT" = host ] || { result fetch-orphan PASS "skipped: host placement only"; return; }
+  fresh "echo seed > seed.md"
+  gen_files a bulk "${LSR_ADOPT_FILES:-1500}"
+  wait_converged 600 >/dev/null || { result fetch-orphan FAIL "a and b differ before the test"; return; }
+  dev_kill b
+  local out="$WORK/out" vault="$WORK/memory-vault"
+  rm -rf "$out" "$vault"; mkdir -p "$out" "$vault/notes"
+  printf 'NOTES_ENABLED=1\nEDGE_ENABLED=1\nDATA_PATH=%s\nMEMORY_VAULT_PATH=%s\nCOUCHDB_USER=%s\nLIVESYNC_DATABASE=%s\nCADDY_TAILNET_HOSTNAME=%s\n' \
+    "$(native "$WORK")" "$(native "$vault")" "$CUSER" "$DB" "$EDGE_HOSTNAME" > "$out/.env"
+  printf 'COUCHDB_PASSWORD=%s\nLIVESYNC_E2EE_PASSPHRASE=%s\n' "$CPASS" "$PASSPHRASE" > "$out/secrets.env"
+  local saved_vault saved_pids; saved_vault=$(declare -f dev_vault); saved_pids=$(declare -f host_pids_of)
+  dev_vault() { if [ "$1" = b ]; then echo "$vault/notes"; else echo "$(dev_dir "$1")/vault"; fi; }
+  host_pids_of() { powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { \$_.CommandLine -match 'notes-sync.db' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r'; }
+  local problems=""
+  (cd "$REPO" && nohup python -m ordo notes-sync --out "$(native "$out")" > "$WORK/orphan-1.log" 2>&1 < /dev/null &)
+  local start; start=$(now)
+  until [ -n "$(host_pids_of b)" ] && [ -d "$out/notes-sync/db/.livesync" ]; do
+    [ $(($(now) - start)) -gt 120 ] && { problems="$problems fetch-never-started"; break; }
+    sleep 0.3
+  done
+  local fetches_before; fetches_before=$(host_pids_of b | wc -l)
+  [ -f "$vault/notes/.ordo-notes-root" ] && problems="$problems fetch-finished-before-the-kill"
+  # only the pass dies: the fetch is a child of it and is not touched here
+  for pid in $(powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -match 'ordo notes-sync' -and \$_.Name -match 'python' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r'); do taskkill //PID "$pid" //F >/dev/null 2>&1; done
+  local i=0
+  while [ -n "$(host_pids_of b)" ] && [ "$i" -lt 20 ]; do i=$((i + 1)); sleep 1; done
+  [ -z "$(host_pids_of b)" ] || problems="$problems orphaned-fetch-still-running"
+  local acl; acl=$(powershell.exe -NoProfile -Command "(Get-Acl -LiteralPath '$(native "$out/notes-sync/settings.json")').Access | ForEach-Object { \$_.IdentityReference.Value }" | tr -d '\r' | sort -u)
+  [ "$(echo "$acl" | grep -c .)" = 1 ] || problems="$problems settings-acl-has-$(echo "$acl" | grep -c .)-principals"
+  (cd "$REPO" && nohup python -m ordo notes-sync --out "$(native "$out")" > "$WORK/orphan-2.log" 2>&1 < /dev/null &)
+  start=$(now); local most=0 n
+  until grep -q "LiveSync active" "$out/notes-sync/daemon.log" 2>/dev/null; do
+    n=$(host_pids_of b | wc -l); [ "$n" -gt "$most" ] && most=$n
+    [ $(($(now) - start)) -gt 900 ] && { problems="$problems no-active-after-restart"; break; }
+    sleep 1
+  done
+  [ "$most" -le 1 ] || problems="$problems $most-processes-on-the-database-at-once"
+  grep -q "fetch" "$out/notes-sync/daemon.log" || problems="$problems fetch-not-in-daemon-log"
+  wait_converged 300 >/dev/null || problems="$problems folder-differs-from-a"
+  for pid in $(powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -match 'ordo notes-sync' -and \$_.Name -match 'python' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r') $(host_pids_of b); do taskkill //PID "$pid" //F >/dev/null 2>&1; done
+  dev_kill b
+  eval "$saved_vault"; eval "$saved_pids"
+  if [ -z "$problems" ]; then result fetch-orphan PASS "the pass was killed during the first fetch ($fetches_before CLI process on the database), the fetch ended with it within ${i}s, the next pass fetched alone (at most $most process at a time) and finished; settings.json is restricted to one principal"
+  else result fetch-orphan FAIL "$problems: $(tail -2 "$WORK/orphan-2.log")"; fi
+}
+
 # The product path: device b is run by `ordo notes-sync` itself (host placement only). It adopts a
 # folder, syncs with device a, comes back after its CLI is killed, and refuses a folder without its marker.
 t_notes_sync_command() {
@@ -1082,7 +1133,7 @@ t_scheduled_resolve() {
 }
 
 # notes_sync_command stays last: it replaces the helpers that find a device's process and never puts them back.
-ALL="couch_hardened_at_start edge_route bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move resolve_noop scheduled_resolve graceful_stop adopt_interrupted empty_swap_midrun supervisor_killed notes_sync_command"
+ALL="couch_hardened_at_start edge_route bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move resolve_noop scheduled_resolve graceful_stop adopt_interrupted empty_swap_midrun supervisor_killed fetch_orphan notes_sync_command"
 
 main() {
   trap '[ "${LSR_KEEP:-0}" = 1 ] || stack_down' EXIT

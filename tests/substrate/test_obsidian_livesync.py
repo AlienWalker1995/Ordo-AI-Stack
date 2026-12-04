@@ -342,20 +342,53 @@ def test_stop_gives_windows_a_console_break_not_a_hard_kill(monkeypatch):
     assert proc.events == [("terminate",)], "POSIX keeps SIGTERM"
 
 
+class _Fetch:
+    """A `fetch` child process: finishes at once with `code`, having written `output` to the log."""
+
+    def __init__(self, code, interrupt=False):
+        self.code, self.interrupt, self.stopped = code, interrupt, False
+
+    def wait(self, timeout=None):
+        if self.interrupt and not self.stopped:
+            raise KeyboardInterrupt
+        return self.code
+
+    def send_signal(self, sig):
+        self.stopped = True
+
+    def terminate(self):
+        self.stopped = True
+
+    def kill(self):
+        self.stopped = True
+
+
+def _fetching(commands, code=0, output="", interrupt=False):
+    """A spawn function for adopt(): records the command, writes `output` to the log like the CLI would."""
+    made = []
+
+    def spawn(argv, log):
+        commands.append(argv)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("ab") as stream:
+            stream.write(output.encode())
+        made.append(_Fetch(code, interrupt))
+        return made[-1]
+
+    spawn.made = made
+    return spawn
+
+
 def test_a_first_pass_adopts_the_folder_with_fetch_never_rebuild(tmp_path):
     notes = tmp_path / "notes"
     notes.mkdir()
     state_dir = tmp_path / "out" / "notes-sync"
     commands = []
-
-    def run(argv, **kw):
-        commands.append(argv)
-        return subprocess.CompletedProcess(argv, 0, "", "")
-
     settings = notes_sync.settings_from_env({**ENV, "MEMORY_VAULT_PATH": str(tmp_path)}, SECRETS)
     state = notes_sync.State()
-    notes_sync.adopt(state_dir, tmp_path / "cli", "node", settings, state, run=run)
+    notes_sync.adopt(state_dir, tmp_path / "cli", "node", settings, state, spawn=_fetching(commands))
     assert commands[0][-2:] == ["fetch", "--force"]
+    assert commands[0][1:3] == ["--require", str(notes_sync.STOP_REQUEST)], "stopped gracefully like the daemon"
     assert not any("rebuild" in c for c in commands), "rebuild replaces the database from the folder"
     marker = (notes / notes_sync.MARKER).read_text(encoding="utf-8").strip()
     assert marker and marker == notes_sync.State.load(state_dir / "state.json").root_id
@@ -372,21 +405,16 @@ def _adoption(tmp_path, *, database, marker):
     if marker:
         (notes / notes_sync.MARKER).write_text("earlier-id\n", encoding="utf-8")
     commands = []
-
-    def run(argv, **kw):
-        commands.append(argv)
-        return subprocess.CompletedProcess(argv, 0, "", "")
-
     settings = notes_sync.settings_from_env({**ENV, "MEMORY_VAULT_PATH": str(tmp_path)}, SECRETS)
-    return notes, state_dir, commands, run, settings
+    return notes, state_dir, commands, _fetching(commands), settings
 
 
 def test_a_first_fetch_that_was_interrupted_is_fetched_again_not_left_stuck(tmp_path, capsys):
     """A reboot in the multi-hour first fetch leaves the CLI's database and no root id. The next pass
     fetches again (which replaces that database from the remote) and finishes the adoption."""
-    notes, state_dir, commands, run, settings = _adoption(tmp_path, database=True, marker=False)
+    notes, state_dir, commands, spawn, settings = _adoption(tmp_path, database=True, marker=False)
     state = notes_sync.State()
-    notes_sync.adopt(state_dir, tmp_path / "cli", "node", settings, state, run=run)
+    notes_sync.adopt(state_dir, tmp_path / "cli", "node", settings, state, spawn=spawn)
     assert [c[-2:] for c in commands] == [["fetch", "--force"]]
     assert "did not finish" in capsys.readouterr().err
     marker = (notes / notes_sync.MARKER).read_text(encoding="utf-8").strip()
@@ -394,22 +422,46 @@ def test_a_first_fetch_that_was_interrupted_is_fetched_again_not_left_stuck(tmp_
 
 
 def test_an_adoption_that_finished_but_lost_its_state_takes_the_id_from_the_marker(tmp_path):
-    notes, state_dir, commands, run, settings = _adoption(tmp_path, database=True, marker=True)
+    notes, state_dir, commands, spawn, settings = _adoption(tmp_path, database=True, marker=True)
     state = notes_sync.State()
-    notes_sync.adopt(state_dir, tmp_path / "cli", "node", settings, state, run=run)
+    notes_sync.adopt(state_dir, tmp_path / "cli", "node", settings, state, spawn=spawn)
     assert commands == [], "the marker is written only after fetch succeeded: nothing to fetch again"
     assert state.root_id == "earlier-id" == notes_sync.State.load(state_dir / "state.json").root_id
 
 
 def test_a_failed_fetch_records_nothing_so_the_next_pass_tries_again(tmp_path):
-    notes, state_dir, commands, _run, settings = _adoption(tmp_path, database=False, marker=False)
-
-    def failing(argv, **kw):
-        return subprocess.CompletedProcess(argv, 1, "", "no route to host")
-
-    with pytest.raises(RuntimeError, match="first fetch failed"):
-        notes_sync.adopt(state_dir, tmp_path / "cli", "node", settings, notes_sync.State(), run=failing)
+    notes, state_dir, commands, _spawn, settings = _adoption(tmp_path, database=False, marker=False)
+    failing = _fetching(commands, code=1, output="no route to host")
+    with pytest.raises(RuntimeError, match="first fetch failed.*no route to host"):
+        notes_sync.adopt(state_dir, tmp_path / "cli", "node", settings, notes_sync.State(), spawn=failing)
     assert not (notes / notes_sync.MARKER).exists() and not (state_dir / "state.json").exists()
+    assert "no route to host" in (state_dir / "daemon.log").read_text(encoding="utf-8"), "its output is in the log"
+
+
+def test_a_pass_stopped_during_the_first_fetch_stops_the_fetch_and_records_nothing(tmp_path):
+    notes, state_dir, commands, _spawn, settings = _adoption(tmp_path, database=False, marker=False)
+    spawn = _fetching(commands, interrupt=True)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        notes_sync.adopt(state_dir, tmp_path / "cli", "node", settings, notes_sync.State(), spawn=spawn)
+    assert spawn.made[0].stopped, "the fetch is asked to stop, not left running on the database"
+    assert not (notes / notes_sync.MARKER).exists() and not (state_dir / "state.json").exists()
+
+
+def test_the_settings_file_is_restricted_before_the_secrets_are_written(tmp_path):
+    seen = []
+
+    def run(argv, **kw):
+        seen.append((argv, (tmp_path / "s.tmp").read_text(encoding="utf-8")))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    target = tmp_path / "s.tmp"
+    target.write_text("", encoding="utf-8")
+    notes_sync.restrict_to_operator(target, run=run)
+    if notes_sync.os.name == "nt":
+        argv, content = seen[0]
+        assert argv[0] == "icacls" and "/inheritance:r" in argv and content == "", "no secret yet when the ACL is set"
+    else:
+        assert seen == [] and (target.stat().st_mode & 0o777) == 0o600
 
 
 def test_the_daemon_runs_with_the_stop_request_loaded_and_other_commands_do_not(tmp_path):

@@ -288,7 +288,11 @@ def cli_argv(node: str, bundle: Path, state_dir: Path, notes_dir: Path, *command
 
 def daemon_argv(node: str, bundle: Path, state_dir: Path, notes_dir: Path) -> list[str]:
     """The long-running CLI, with the stop request loaded into its node process."""
-    argv = cli_argv(node, bundle, state_dir, notes_dir, "daemon")
+    return with_stop_request(cli_argv(node, bundle, state_dir, notes_dir, "daemon"))
+
+
+def with_stop_request(argv: Sequence[str]) -> list[str]:
+    """`argv` (node, bundle, ...) with the stop request loaded into the CLI's node process."""
     return [argv[0], "--require", str(STOP_REQUEST), *argv[1:]]
 
 
@@ -308,12 +312,30 @@ def write_settings(state_dir: Path, bundle: Path, node: str, pin: Pin, settings:
     rendered = render_cli_settings(json.loads(defaults.read_text(encoding="utf-8")), pin, settings, previous)
     defaults.unlink()
     tmp = target.with_suffix(".tmp")
+    tmp.write_text("", encoding="utf-8")
+    restrict_to_operator(tmp, run=run)   # before the secrets are written into it
     tmp.write_text(json.dumps(rendered, indent=1), encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def restrict_to_operator(path: Path, *, run: Runner = subprocess.run) -> None:
+    """Make `path` readable by the operator only: mode 0600, and on Windows an NTFS ACL that drops the
+    inherited entries (chmod there changes nothing but the read-only flag). The settings file holds the
+    CouchDB password and the E2EE passphrase in clear text, because the CLI reads them from it. A failure
+    is printed, not raised: the file is a second copy of what out/secrets.env already holds."""
     try:
-        tmp.chmod(0o600)
+        path.chmod(0o600)
     except OSError:
         pass
-    os.replace(tmp, target)
+    if os.name != "nt":
+        return
+    domain, user = os.environ.get("USERDOMAIN", ""), os.environ.get("USERNAME", "")
+    account = domain + chr(92) + user if domain else user
+    proc = run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{account}:(F)"],
+               capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    if proc.returncode != 0:
+        print(f"ordo notes-sync: could not restrict {path} to {account}: {(proc.stdout or proc.stderr).strip()[:200]}",
+              file=sys.stderr)
 
 
 def is_adopted(state_dir: Path) -> bool:
@@ -529,7 +551,7 @@ def _tie_to_this_process(proc: subprocess.Popen[bytes]) -> None:
 
 
 def run_once(out: Path, *, pin: Pin | None = None, run: Runner = subprocess.run,
-             call_factory: Callable[[Settings], Request] = _http, supervise_fn=supervise,
+             call_factory: Callable[[Settings], Request] = _http, supervise_fn=supervise, spawn: Spawn = _spawn,
              node: str | None = None, check_interval: float = notes_resolve.CHECK_INTERVAL_SECONDS) -> int:
     """One pass: adopt the folder if this is the first, then run the CLI until it stops for good.
     0 = nothing to do or stopped on purpose; 1 = something stops the sync (the reason is printed)."""
@@ -570,7 +592,7 @@ def run_once(out: Path, *, pin: Pin | None = None, run: Runner = subprocess.run,
         bundle = ensure_bundle(state_dir, pin.image, run=run)
         write_settings(state_dir, bundle, node, pin, settings, run=run)
         if state.root_id is None:
-            adopt(state_dir, bundle, node, settings, state, run=run)
+            adopt(state_dir, bundle, node, settings, state, spawn=spawn)
     except (RuntimeError, OSError, urllib.error.URLError) as e:
         print(f"ordo notes-sync: {e}", file=sys.stderr)
         return 1
@@ -585,7 +607,7 @@ def run_once(out: Path, *, pin: Pin | None = None, run: Runner = subprocess.run,
 
 
 def adopt(state_dir: Path, bundle: Path, node: str, settings: Settings, state: State, *,
-          run: Runner = subprocess.run) -> None:
+          spawn: Spawn = _spawn) -> None:
     """First start for this folder: build the CLI's database from the remote (`fetch`), which writes
     what the database has into the folder and keeps what the folder has that differs, then write the
     marker. Never `rebuild`: that replaces the database from the folder.
@@ -594,7 +616,11 @@ def adopt(state_dir: Path, bundle: Path, node: str, settings: Settings, state: S
     database without a recorded root id means one of two things: a finished adoption whose state write
     was lost (the marker is in the folder: the id is taken from it, nothing is fetched), or a `fetch`
     that did not finish (a reboot in a multi-hour first fetch). `fetch --force` replaces the CLI's
-    local database with the remote's, so running it again is the resume, and it deletes nothing."""
+    local database with the remote's, so running it again is the resume, and it deletes nothing.
+
+    The fetch runs like the daemon does: spawned by `spawn` (its output goes to daemon.log, where its
+    progress can be read), stopped when this pass is stopped, and tied to this process, so a hard stop of
+    the pass cannot leave a fetch running on the database for the next pass to collide with."""
     marker = settings.notes_dir / MARKER
     if is_adopted(state_dir):
         if marker.is_file():
@@ -602,14 +628,29 @@ def adopt(state_dir: Path, bundle: Path, node: str, settings: Settings, state: S
             state.save(state_dir / "state.json")
             return
         print("ordo notes-sync: the first fetch did not finish; fetching again", file=sys.stderr, flush=True)
-    proc = run(cli_argv(node, bundle, state_dir, settings.notes_dir, "fetch", "--force"),
-               capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(f"the first fetch failed: {(proc.stderr or proc.stdout).strip()[-400:]}")
+    log = state_dir / "daemon.log"
+    seen = log.stat().st_size if log.exists() else 0
+    proc = spawn(with_stop_request(cli_argv(node, bundle, state_dir, settings.notes_dir, "fetch", "--force")), log)
+    try:
+        with _stop_on_signals():
+            code = proc.wait()
+    except KeyboardInterrupt:
+        _stop(proc)
+        raise RuntimeError("the first fetch was interrupted; the next pass fetches again") from None
+    if code != 0:
+        raise RuntimeError(f"the first fetch failed (exit {code}): {_log_tail(log, seen)}")
     root_id = secrets.token_hex(16)
     marker.write_text(root_id + "\n", encoding="utf-8")
     state.root_id = root_id
     state.save(state_dir / "state.json")
+
+
+def _log_tail(log: Path, since: int, limit: int = 400) -> str:
+    """The end of what a command wrote to `log` after byte `since`."""
+    try:
+        return log.read_bytes()[since:].decode("utf-8", "replace").strip()[-limit:]
+    except OSError:
+        return "(no log)"
 
 
 def install_schedule(*, out: Path, project: str) -> int:
