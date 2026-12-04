@@ -1,9 +1,14 @@
 """The conflict pass of the host notes sync (ordo/host/notes_resolve.py): it must never drop an edit."""
+import signal
 import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
+from ordo.host import notes_children as nc
 from ordo.host import notes_resolve as nr
 from ordo.host import notes_sync
 
@@ -271,23 +276,145 @@ def test_a_folder_that_stops_being_the_vault_during_the_settle_pass_ends_the_pas
     assert "no longer the vault" in capsys.readouterr().err
 
 
-def test_the_resolver_runner_refuses_to_start_a_command_and_kills_a_running_one_when_the_folder_fails(monkeypatch):
-    import sys
-    import time
+class _SpawnRecorder:
+    """Wraps the one spawn path to keep every child process the code under test starts."""
 
-    sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
-    monkeypatch.setattr(nr, "ROOT_POLL_SECONDS", 0.05)
-    with pytest.raises(nr.RootLost, match="gone"):
-        nr.cli_runner(root_check=lambda: "gone")(sleeper)
+    def __init__(self, monkeypatch):
+        self.procs = []
+        real = nc.children.spawn
 
-    started = time.monotonic()
-    answers = iter([None, None, None])   # fine before the command and for two polls, then the folder is gone
-    with pytest.raises(nr.RootLost, match="swapped"):
-        nr.cli_runner(root_check=lambda: next(answers, "swapped"))(sleeper)
-    assert time.monotonic() - started < 20, "the command was killed, not waited for"
+        def spawn(*args, **kwargs):
+            self.procs.append(real(*args, **kwargs))
+            return self.procs[-1]
 
-    done = nr.cli_runner(root_check=lambda: None)([sys.executable, "-c", "print('ok')"])
+        monkeypatch.setattr(nc.children, "spawn", spawn)
+
+    def alive(self):
+        return [proc for proc in self.procs if proc.poll() is None]
+
+
+SLEEPER = [sys.executable, "-c", "import time; time.sleep(60)"]
+
+
+def test_a_command_runs_through_the_one_spawn_path_and_a_failed_one_leaves_nothing_running(monkeypatch):
+    seen = _SpawnRecorder(monkeypatch)
+    done = nr.cli_runner()([sys.executable, "-c", "print('ok')"])
     assert done.returncode == 0 and done.stdout.strip() == b"ok"
+    with pytest.raises(subprocess.TimeoutExpired):
+        nr.cli_runner(timeout=0.4)(SLEEPER)
+    assert len(seen.procs) == 2 and seen.alive() == [], "a timed-out command is killed"
+
+
+def test_the_guard_firing_kills_the_running_command_and_reads_as_a_lost_folder_not_a_failed_command(monkeypatch):
+    seen = _SpawnRecorder(monkeypatch)
+    trip = threading.Timer(0.5, lambda: nc.children.kill_all("swapped for an empty folder"))
+    trip.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(nc.RootLost, match="swapped"):
+            nr.cli_runner(guard=nc.children.raise_if_lost)(SLEEPER)
+    finally:
+        trip.cancel()
+        nc.children.kill_all()
+        nc.children._lost = None
+    assert time.monotonic() - started < 20 and seen.alive() == []
+
+
+def test_nothing_can_be_started_once_the_folder_has_failed(monkeypatch):
+    nc.children.kill_all("gone")
+    try:
+        with pytest.raises(nc.RootLost, match="gone"):
+            nc.children.spawn(SLEEPER, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with pytest.raises(nc.RootLost):
+            nr.cli_runner(guard=nc.children.raise_if_lost)(SLEEPER)
+    finally:
+        nc.children._lost = None
+
+
+def test_every_cli_child_is_started_by_the_one_spawn_path():
+    """The structural claim: no code in the sync starts a process of the CLI by any other way. Process
+    starts in notes_sync.py and notes_resolve.py outside notes_children.py would be a path the folder guard
+    and the job object do not know. (The setup commands that never touch the database folder, `docker`,
+    `node --version` and `init-settings`, are one-shot subprocess.run calls with a timeout.)"""
+    root = Path(__file__).resolve().parents[2] / "ordo" / "host"
+    for name in ("notes_sync.py", "notes_resolve.py"):
+        text = (root / name).read_text(encoding="utf-8")
+        assert "subprocess.Popen(" not in text, f"{name} must start CLI children through notes_children.children.spawn"
+    assert "subprocess.Popen(" in (root / "notes_children.py").read_text(encoding="utf-8")
+
+
+def test_the_watchdog_kills_the_daemon_while_this_thread_is_blocked_in_the_conflict_scan():
+    """The scan is paged CouchDB reads that can block for a minute. The folder going away during one must
+    stop the CLI within the poll interval, not when the read returns."""
+    notes_sync_poll = notes_sync.ROOT_CHECK_SECONDS
+    state = {"folder_ok": True, "killed_at": None}
+    release = threading.Event()
+
+    class Daemon:
+        def wait(self, timeout=None):
+            if state["killed_at"] is not None:
+                return -9
+            time.sleep(min(timeout or 0.05, 0.05))
+            raise subprocess.TimeoutExpired("cli", timeout)
+
+        def kill(self):
+            state["killed_at"] = time.monotonic()
+
+        send_signal = terminate = kill
+
+    class BlockedScan:
+        def due(self):
+            state["scan_started"] = time.monotonic()
+            state["folder_ok"] = False   # the folder is swapped while the scan is blocked
+            release.wait(30)             # a CouchDB read that does not return
+            nc.children.raise_if_lost()  # the next page of the scan goes through the guard
+            return []
+
+    def release_later():
+        time.sleep(1.0)
+        release.set()
+
+    notes_sync.ROOT_CHECK_SECONDS = 0.05
+    try:
+        threading.Thread(target=release_later, daemon=True).start()
+        code = notes_sync.supervise(["cli"], Path("log"), lambda: None if state["folder_ok"] else "swapped",
+                                    resolver=BlockedScan(), check_interval=0, spawn=lambda argv, log: Daemon(),
+                                    sleep=lambda s: None)
+    finally:
+        notes_sync.ROOT_CHECK_SECONDS = notes_sync_poll
+    assert code == 1
+    assert state["killed_at"] is not None and state["killed_at"] - state["scan_started"] < 0.5,         "the daemon was killed by the watchdog while the scan was still blocked"
+
+
+def test_a_stop_signal_during_a_settle_pass_kills_the_command_in_flight(monkeypatch):
+    seen = _SpawnRecorder(monkeypatch)
+
+    class Daemon:
+        def __init__(self):
+            self.stopped = False
+
+        def wait(self, timeout=None):
+            if self.stopped:
+                return 0
+            time.sleep(0.02)
+            raise subprocess.TimeoutExpired("cli", timeout)
+
+        def send_signal(self, sig):
+            self.stopped = True
+
+        terminate = kill = lambda self: setattr(self, "stopped", True)
+
+    class SettlingResolver:
+        def due(self):
+            return [conflict(rev("2-aa", True), rev("2-bb"))]
+
+        def settle(self, conflicts):
+            threading.Timer(0.5, lambda: signal.raise_signal(signal.SIGTERM)).start()
+            nr.cli_runner(guard=nc.children.raise_if_lost)(SLEEPER)   # a CLI command that does not return
+
+    code = notes_sync.supervise(["cli"], Path("log"), lambda: None, resolver=SettlingResolver(), check_interval=0,
+                                spawn=lambda argv, log: Daemon(), sleep=lambda s: None)
+    assert code == 0 and seen.procs and seen.alive() == [], "the command in flight died with the stop"
 
 
 def test_the_resolver_logs_and_reraises_a_lost_folder_and_never_sends_the_closing_sync():

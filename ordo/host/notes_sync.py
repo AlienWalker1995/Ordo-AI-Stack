@@ -49,6 +49,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from . import deploy, notes_resolve, parity
+from .notes_children import RootLost, children
 
 TASK_NAME = "Ordo notes sync"
 COMMAND = "notes-sync"
@@ -335,60 +336,64 @@ Spawn = Callable[[Sequence[str], Path], "subprocess.Popen[bytes]"]
 
 
 def _spawn(argv: Sequence[str], log: Path) -> subprocess.Popen[bytes]:
+    """Start a CLI child that writes to `log`, through the one spawn path (ordo/host/notes_children.py)."""
     log.parent.mkdir(parents=True, exist_ok=True)
-    stream = log.open("ab")
-    # Windows can ask only a process of its own group to stop gracefully (CTRL_BREAK_EVENT, see _stop)
-    group = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
-    proc = subprocess.Popen(list(argv), stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                            creationflags=group)
-    _tie_to_this_process(proc)
-    return proc
+    with log.open("ab") as stream:
+        return children.spawn(argv, stdout=stream, stderr=subprocess.STDOUT)
 
 
 def supervise(argv: Sequence[str], log: Path, root_check: Callable[[], str | None], *,
               resolver: notes_resolve.Resolver | None = None, check_interval: float = notes_resolve.CHECK_INTERVAL_SECONDS,
               spawn: Spawn = _spawn, sleep: Callable[[float], None] = time.sleep,
               clock: Callable[[], float] = time.monotonic) -> int:
-    """Run the CLI and start it again when it exits, until it keeps failing fast. The folder is
-    checked before every start. Every `check_interval` the resolver looks for conflicts the daemon cannot
-    settle; when there are some, the daemon is stopped for the length of the settle pass and started again.
-    While the CLI runs the folder is checked every ROOT_CHECK_SECONDS: a folder that stops being the vault
-    stops the CLI and ends the pass. A stop signal to this process (SIGTERM, Ctrl+Break) stops the CLI too.
+    """Run the CLI and start it again when it exits, until it keeps failing fast. Every `check_interval` the
+    resolver looks for conflicts the daemon cannot settle; when there are some, the daemon is stopped for the
+    length of the settle pass and started again.
+
+    The folder is guarded by one watchdog for the whole call (Children.watch): every ROOT_CHECK_SECONDS it
+    checks the folder against its marker, whatever this thread is doing (waiting, scanning CouchDB, settling),
+    and the moment it fails every CLI child is killed and none is started. This thread learns of it at its next
+    step and ends the pass. A stop signal to this process (SIGTERM, Ctrl+Break) stops the CLI first, and when
+    this returns by any path no CLI child is left running.
     0 = stopped on purpose, 1 = gave up or the folder is not the vault."""
     fast_exits = 0
     backoff = 5.0
-    while True:
-        problem = root_check()
-        if problem:
-            print(f"ordo notes-sync: not starting the CLI: {problem}", file=sys.stderr)
-            return 1
-        started = clock()
-        proc = spawn(argv, log)
+    with children.watch(root_check, ROOT_CHECK_SECONDS):
         try:
-            with _stop_on_signals():
-                code = _wait_for_exit(proc, resolver, check_interval, root_check, clock=clock)
-        except KeyboardInterrupt:
-            _stop(proc)
-            return 0
+            while True:
+                problem = root_check()
+                if problem:
+                    print(f"ordo notes-sync: not starting the CLI: {problem}", file=sys.stderr)
+                    return 1
+                started = clock()
+                proc = spawn(argv, log)
+                children.register(proc)
+                try:
+                    with _stop_on_signals():
+                        code = _wait_for_exit(proc, resolver, check_interval, clock=clock)
+                except KeyboardInterrupt:
+                    _stop(proc)
+                    return 0
+                finally:
+                    children.forget(proc)
+                if code is None:   # stopped by the supervisor to settle conflicts: start again at once
+                    continue
+                if clock() - started < FAST_EXIT_SECONDS:
+                    fast_exits += 1
+                    if fast_exits >= FAST_EXITS_BEFORE_GIVING_UP:
+                        print(f"ordo notes-sync: the CLI exited {fast_exits} times within {FAST_EXIT_SECONDS:.0f}s (last "
+                              f"code {code}); giving up until the next scheduled pass. Log: {log}", file=sys.stderr)
+                        return 1
+                else:
+                    fast_exits, backoff = 0, 5.0
+                print(f"ordo notes-sync: the CLI exited with code {code}; starting it again in {backoff:.0f}s", file=sys.stderr)
+                sleep(backoff)
+                children.raise_if_lost()
+                backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
         except RootLost as lost:
-            # not a graceful stop: the CLI would finish pushing the deletions it has queued
-            proc.kill()
-            proc.wait()
+            children.kill_all()
             print(f"ordo notes-sync: stopped the CLI, the folder is no longer the vault: {lost}", file=sys.stderr)
             return 1
-        if code is None:   # stopped by the supervisor to settle conflicts: start again at once
-            continue
-        if clock() - started < FAST_EXIT_SECONDS:
-            fast_exits += 1
-            if fast_exits >= FAST_EXITS_BEFORE_GIVING_UP:
-                print(f"ordo notes-sync: the CLI exited {fast_exits} times within {FAST_EXIT_SECONDS:.0f}s (last "
-                      f"code {code}); giving up until the next scheduled pass. Log: {log}", file=sys.stderr)
-                return 1
-        else:
-            fast_exits, backoff = 0, 5.0
-        print(f"ordo notes-sync: the CLI exited with code {code}; starting it again in {backoff:.0f}s", file=sys.stderr)
-        sleep(backoff)
-        backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
 
 
 STOP_GRACE_SECONDS = 30
@@ -426,21 +431,20 @@ def _ask_to_stop(proc: subprocess.Popen[bytes]) -> bool:
     return True
 
 
-RootLost = notes_resolve.RootLost
-
-
 def _wait_for_exit(proc: subprocess.Popen[bytes], resolver: notes_resolve.Resolver | None, check_interval: float,
-                   root_check: Callable[[], str | None], *, clock: Callable[[], float] = time.monotonic) -> int | None:
+                   *, clock: Callable[[], float] = time.monotonic) -> int | None:
     """The CLI's exit code, or None when this stopped it to settle conflicts (the pass ran or was skipped).
-    Raises RootLost when the folder fails its check; the caller stops the CLI."""
+    Raises RootLost when the folder guard has fired (it has already killed the CLI: an exit seen here after
+    that is not a crash). Every step that can block, the conflict scan and each CLI command of the settle
+    pass included, is made through the same guard (children.raise_if_lost)."""
     next_conflict_check = clock() + check_interval
     while True:
         try:
-            return proc.wait(timeout=ROOT_CHECK_SECONDS)
+            code = proc.wait(timeout=ROOT_CHECK_SECONDS)
+            children.raise_if_lost()
+            return code
         except subprocess.TimeoutExpired:
-            problem = root_check()
-            if problem:
-                raise RootLost(problem) from None
+            children.raise_if_lost()
             if resolver is None or clock() < next_conflict_check:
                 continue
             next_conflict_check = clock() + check_interval
@@ -448,10 +452,9 @@ def _wait_for_exit(proc: subprocess.Popen[bytes], resolver: notes_resolve.Resolv
             if not pending:
                 continue
             _stop(proc)
-            # the pass writes into the folder: never into a stand-in for the vault. The resolver's runner
-            # checks the folder before every CLI command and while it runs (RootLost ends the pass).
-            if root_check() is None:
-                resolver.settle(pending)
+            # the pass writes into the folder: never into a stand-in for the vault
+            children.raise_if_lost()
+            resolver.settle(pending)
             return None
 
 
@@ -478,60 +481,6 @@ def _stop_on_signals():
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
-
-
-_JOB = None   # Windows: the job object that ends the CLI with this process; kept open for the pass
-
-
-def _tie_to_this_process(proc: subprocess.Popen[bytes]) -> None:
-    """A hard stop of this process (taskkill /F, a crash) cannot be caught, and would leave the CLI running
-    on its database with nobody supervising it, and the next pass would start a second one. On Windows the CLI
-    is put in a job object that kills its members when the last handle to it closes, which happens when this
-    process ends. Best effort: a failure is printed and the signal handlers remain."""
-    if os.name != "nt":
-        return
-    global _JOB
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-        kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
-        kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
-        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-
-        class Basic(ctypes.Structure):
-            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
-                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
-                        ("SchedulingClass", wintypes.DWORD)]
-
-        class IoCounters(ctypes.Structure):
-            _fields_ = [(name, ctypes.c_uint64) for name in
-                        ("ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
-                         "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
-
-        class Extended(ctypes.Structure):
-            _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", IoCounters), ("ProcessMemoryLimit", ctypes.c_size_t),
-                        ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
-
-        if _JOB is None:
-            job = kernel32.CreateJobObjectW(None, None)
-            if not job:
-                raise ctypes.WinError(ctypes.get_last_error())
-            info = Extended()
-            info.BasicLimitInformation.LimitFlags = 0x2000   # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):   # ExtendedLimitInformation
-                raise ctypes.WinError(ctypes.get_last_error())
-            _JOB = job
-        if not kernel32.AssignProcessToJobObject(_JOB, int(proc._handle)):   # noqa: SLF001 - Popen's own handle
-            raise ctypes.WinError(ctypes.get_last_error())
-    except (OSError, AttributeError, ValueError) as e:
-        print(f"ordo notes-sync: could not tie the CLI to this process ({e}); a hard stop of this process would leave it running",
-              file=sys.stderr)
 
 
 def run_once(out: Path, *, pin: Pin | None = None, run: Runner = subprocess.run,
@@ -589,11 +538,14 @@ def run_once(out: Path, *, pin: Pin | None = None, run: Runner = subprocess.run,
     expected = State.load(state_dir / "state.json").root_id
     resolver = notes_resolve.Resolver(
         notes_resolve.couchdb_get(settings.couchdb_url, settings.user, settings.password), settings.database,
-        notes_resolve.cli_runner(root_check=lambda: check_root(settings.notes_dir, expected)),
+        notes_resolve.cli_runner(guard=children.raise_if_lost),
         lambda *command: cli_argv(node, bundle, state_dir, settings.notes_dir, *command),
-        log=lambda line: print(line, file=sys.stderr, flush=True))
-    return supervise_fn(argv, state_dir / "daemon.log", lambda: check_root(settings.notes_dir, expected), resolver=resolver,
-                        check_interval=check_interval)
+        log=lambda line: print(line, file=sys.stderr, flush=True), guard=children.raise_if_lost)
+    try:
+        return supervise_fn(argv, state_dir / "daemon.log", lambda: check_root(settings.notes_dir, expected),
+                            resolver=resolver, check_interval=check_interval)
+    finally:
+        children.kill_all()   # whatever the pass ended with, no CLI child outlives it
 
 
 def adopt(state_dir: Path, bundle: Path, node: str, settings: Settings, state: State, *,
@@ -627,6 +579,8 @@ def adopt(state_dir: Path, bundle: Path, node: str, settings: Settings, state: S
     except KeyboardInterrupt:
         _stop(proc)
         raise RuntimeError("the first fetch was interrupted; the next pass fetches again") from None
+    finally:
+        children.forget(proc)
     if code != 0:
         raise RuntimeError(f"the first fetch failed (exit {code}): {_log_tail(log, seen)}")
     root_id = secrets.token_hex(16)

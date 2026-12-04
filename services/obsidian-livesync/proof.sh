@@ -779,7 +779,11 @@ product_pass_up() { # product_pass_up <file count>
   SAVED_VAULT=$(declare -f dev_vault); SAVED_PIDS=$(declare -f host_pids_of)
   dev_vault() { if [ "$1" = b ]; then echo "$HOST_VAULT"; else echo "$(dev_dir "$1")/vault"; fi; }
   host_pids_of() { powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { \$_.CommandLine -match 'notes-sync.db' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r'; }
-  (cd "$REPO" && nohup python -m ordo notes-sync --out "$(native "$OUT")" > "$WORK/pass.log" 2>&1 < /dev/null &)
+  if [ -n "${PASS_CHECK_INTERVAL:-}" ]; then   # a pass that looks for conflicts every few seconds, not every five minutes
+    (cd "$REPO" && nohup python -c "import sys; from pathlib import Path; from ordo.host import notes_sync; sys.exit(notes_sync.run_once(Path(sys.argv[1]), check_interval=$PASS_CHECK_INTERVAL))"       "$(native "$OUT")" > "$WORK/pass.log" 2>&1 < /dev/null &)
+  else
+    (cd "$REPO" && nohup python -m ordo notes-sync --out "$(native "$OUT")" > "$WORK/pass.log" 2>&1 < /dev/null &)
+  fi
   local start; start=$(now)
   until grep -q "LiveSync active" "$OUT/notes-sync/daemon.log" 2>/dev/null; do
     [ $(($(now) - start)) -gt 600 ] && { echo "the host sync did not start"; return 1; }
@@ -789,7 +793,7 @@ product_pass_up() { # product_pass_up <file count>
 }
 
 pass_pids() {
-  powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -match 'ordo notes-sync' -and \$_.Name -match 'python' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r'
+  powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -match 'ordo notes-sync|run_once' -and \$_.Name -match 'python' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r'
 }
 
 restore_helpers() {
@@ -1191,6 +1195,66 @@ sched_run() { # sched_run <editor> <mover>, each "a" or "b" (b is the host folde
   [ -z "$problems" ] && echo ok || echo "FAILED:$problems"
 }
 
+# CouchDB is paused, so the pass is blocked in its conflict scan (paged reads that wait for CouchDB), and the folder
+# is emptied then. The folder guard is one watchdog for the whole pass: the CLI daemon must be killed within seconds
+# although the main thread is stuck in the scan, and when CouchDB answers again no deletion may have been sent.
+t_scan_swap() {
+  [ "$PLACEMENT" = host ] || { result scan-swap PASS "skipped: host placement only"; return; }
+  PASS_CHECK_INTERVAL=15 product_pass_up 300 > "$WORK/up.msg" || { result scan-swap FAIL "$(cat "$WORK/up.msg")"; restore_helpers; return; }
+  read -r l0 d0 c0 <<<"$(db_counts)"
+  docker pause "$COUCH" >/dev/null
+  sleep 17   # the next scan (every 15s) has started and is waiting for CouchDB
+  local running; running=$(host_pids_of b | wc -l)
+  find "$HOST_VAULT" -mindepth 1 -delete
+  local start; start=$(now)
+  while [ -n "$(host_pids_of b)" ] && [ $(($(now) - start)) -lt 30 ]; do sleep 0.2; done
+  local killed_in=$(($(now) - start)) left; left=$(host_pids_of b | wc -l)
+  sleep 3
+  docker unpause "$COUCH" >/dev/null
+  start=$(now)
+  until grep -q "no longer the vault" "$WORK/pass.log"; do
+    [ $(($(now) - start)) -gt 90 ] && break
+    sleep 1
+  done
+  sleep 15   # anything the daemon had queued would have reached the database by now
+  read -r l1 d1 c1 <<<"$(db_counts)"
+  local problems=""
+  [ "$running" -ge 1 ] || problems="$problems no-daemon-running-before-the-swap"
+  [ "$left" = 0 ] || problems="$problems daemon-still-running-after-30s"
+  [ "$killed_in" -le 3 ] || problems="$problems daemon-killed-after-${killed_in}s"
+  [ "$d1" = "$d0" ] || problems="$problems deleted-$d0-to-$d1"
+  [ "$l1" = "$l0" ] || problems="$problems live-$l0-to-$l1"
+  grep -q "no longer the vault" "$WORK/pass.log" || problems="$problems pass-did-not-report-it"
+  [ -z "$(pass_pids)" ] || problems="$problems pass-still-running"
+  restore_helpers
+  if [ -z "$problems" ]; then result scan-swap PASS "folder emptied while the pass was blocked in the conflict scan: the daemon ($running running) was killed within ${killed_in}s, the pass ended, no deletion reached the database (live $l0->$l1, deleted $d0->$d1)"
+  else result scan-swap FAIL "$problems (killed after ${killed_in}s)"; fi
+}
+
+# The supervisor is hard-stopped (taskkill /F) while a command of a settle pass is running (CouchDB is paused so the
+# pass's first `sync` is in flight): the command must die with the supervisor, so nothing is left on the database.
+t_settle_hardstop() {
+  [ "$PLACEMENT" = host ] || { result settle-hardstop PASS "skipped: host placement only"; return; }
+  PASS_CHECK_INTERVAL=5 product_pass_up 50 > "$WORK/up.msg" || { result settle-hardstop FAIL "$(cat "$WORK/up.msg")"; restore_helpers; return; }
+  (vexec a "echo EDIT >> bulk/d00/note-0.md") & (vexec b "mv bulk bulk-moved") & wait
+  local start; start=$(now)
+  until grep -q "settling [0-9]* conflict" "$WORK/pass.log"; do
+    [ $(($(now) - start)) -gt 240 ] && { result settle-hardstop FAIL "no settle pass started"; restore_helpers; return; }
+    sleep 0.1
+  done
+  docker pause "$COUCH" >/dev/null
+  sleep 1
+  local before; before=$(host_pids_of b | wc -l)
+  for pid in $(pass_pids); do taskkill //PID "$pid" //F >/dev/null 2>&1; done
+  local i=0
+  while [ -n "$(host_pids_of b)" ] && [ "$i" -lt 20 ]; do i=$((i + 1)); sleep 1; done
+  local left; left=$(host_pids_of b | wc -l)
+  docker unpause "$COUCH" >/dev/null
+  restore_helpers
+  if [ "$before" -ge 1 ] && [ "$left" = 0 ]; then result settle-hardstop PASS "the supervisor was hard-stopped during a settle pass ($before CLI process on the database, the daemon stopped for it and a command in flight), none left after ${i}s"
+  else result settle-hardstop FAIL "CLI processes before the hard stop: $before, left: $left"; fi
+}
+
 # The folder is emptied while the settle pass (the daemon stopped, `sync`, the per-conflict commands, the closing
 # `sync`) is running: the pass must end, and the closing sync must not read the empty folder as every file deleted.
 t_settle_swap() {
@@ -1228,7 +1292,7 @@ t_scheduled_resolve() {
 }
 
 # notes_sync_command stays last: it replaces the helpers that find a device's process and never puts them back.
-ALL="couch_hardened_at_start edge_route bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move resolve_noop scheduled_resolve settle_swap graceful_stop adopt_interrupted empty_swap_midrun supervisor_killed fetch_orphan obsidian_not_synced notes_sync_command"
+ALL="couch_hardened_at_start edge_route bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move resolve_noop scheduled_resolve settle_swap scan_swap settle_hardstop graceful_stop adopt_interrupted empty_swap_midrun supervisor_killed fetch_orphan obsidian_not_synced notes_sync_command"
 
 main() {
   trap '[ "${LSR_KEEP:-0}" = 1 ] || stack_down' EXIT

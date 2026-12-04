@@ -141,10 +141,14 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
   start `ordo notes-sync` checks `notes/.ordo-notes-root` against the id recorded in
   `out/notes-sync/state.json`. No marker or another id: nothing is started and nothing is sent.
   Hidden files are never synced, so the marker stays on the host.
-  The same check runs five times a second while the CLI runs: a folder that is emptied in place (a backup
-  restored over it) or swapped for a new empty one stops the CLI at once (killed, not asked, because a
-  graceful stop would let it finish sending the deletions it has queued), and the pass ends with exit 1.
-  The proof emptied a 1000-file folder both ways and no deletion reached the database. The marker is not a
+  One watchdog thread (`ordo/host/notes_children.py`) runs the same check five times a second for the whole
+  pass, whatever the pass is doing: waiting for the daemon, scanning CouchDB for conflicts (paged reads that
+  can block for a minute), or settling conflicts. A folder that is emptied in place (a backup restored over
+  it) or swapped for a new empty one gets every CLI child killed within that interval (killed, not asked,
+  because a graceful stop would let it finish sending the deletions it has queued), nothing new is started,
+  and the pass ends with exit 1. The proofs: a 1000-file folder emptied both ways with the daemon running,
+  at the start of and during a settle pass, and while the pass was blocked in the conflict scan (CouchDB
+  paused): in each, no deletion reached the database. The marker is not a
   note: `notes_reconcile.py` and the drift check leave it out.
 - **Conflicts** (a file edited on two devices, or a file edited on one device while its folder is moved
   or the file renamed on another) leave two revisions of the file in the database. The Obsidian plugin
@@ -175,7 +179,7 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
   writes and close its database (on Windows `CTRL_BREAK_EVENT`, which `ordo/host/notes_sync_stop.cjs` hands
   to the CLI's own shutdown handler; elsewhere `SIGTERM`). Only a CLI that does not exit in that time is
   killed. Stop the scheduled task or press Ctrl+C in the foreground; ending the process from Task Manager
-  is a kill. A stop signal to the supervisor (`SIGTERM`, Ctrl+Break) stops the CLI first, and on Windows the CLI is tied to the supervisor's job object, so a hard stop of the supervisor (`taskkill /F`, a crash) ends it too: no CLI is left running on the database for the next pass to collide with. Do not run a second CLI on `out/notes-sync/db/`: one process per database folder.
+  is a kill. Every CLI process (the daemon, the first fetch, each command of a settle pass) is started by one function (`Children.spawn` in `ordo/host/notes_children.py`). A stop signal to the supervisor (`SIGTERM`, Ctrl+Break) stops the CLI first, any exception kills what is left, and on Windows every child is tied to the supervisor's job object, so a hard stop of the supervisor (`taskkill /F`, a crash), also during a settle pass, ends them too: no CLI is left running on the database for the next pass to collide with. Do not run a second CLI on `out/notes-sync/db/`: one process per database folder.
 - **The first fetch runs like the daemon**: its output is in `out/notes-sync/daemon.log` (progress is visible
   there), it stops when the pass is stopped, and on Windows it ends with the pass even when the pass is
   killed, so the next tick never starts a second fetch beside it.

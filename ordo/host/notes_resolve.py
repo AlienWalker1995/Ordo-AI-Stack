@@ -37,6 +37,8 @@ import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+from .notes_children import RootLost, children
+
 CHECK_INTERVAL_SECONDS = 300.0
 # A conflict is settled only when it was there on two checks in a row: the plugin on a device settles
 # many conflicts by itself within moments (a merge of edits to different lines, its own dialog), and the
@@ -55,13 +57,9 @@ CHUNK_ID_START, CHUNK_ID_END = "h:", "h;"
 CONFLICT_MARKER = ".conflict-"
 
 CliRunner = Callable[[Sequence[str]], "subprocess.CompletedProcess[bytes]"]
-RootCheck = Callable[[], "str | None"]
-# How often the folder is checked while one CLI command of a settle pass runs.
-ROOT_POLL_SECONDS = 0.2
-
-
-class RootLost(Exception):
-    """The folder stopped being the vault while the CLI ran or between its commands (the message says why)."""
+Guard = Callable[[], None]   # raises RootLost when the folder is no longer the vault (notes_children)
+# How often a running CLI command is polled for its end (so a stop signal to this process is handled).
+POLL_SECONDS = 0.2
 ArgvFor = Callable[..., list[str]]
 Get = Callable[[str], object]
 
@@ -236,8 +234,14 @@ class Resolver:
     daemon stopped. A failed check or pass is reported and tried again; the one thing that raises is RootLost,
     from a runner built with a root check: the folder is not the vault, and the pass must end."""
 
-    def __init__(self, get: Get, database: str, run: CliRunner, argv_for: ArgvFor, *, log: Callable[[str], None]):
-        self._get, self._database, self._run, self._argv_for, self._log = get, database, run, argv_for, log
+    def __init__(self, get: Get, database: str, run: CliRunner, argv_for: ArgvFor, *, log: Callable[[str], None],
+                 guard: Guard | None = None):
+        def guarded_get(path: str) -> object:   # every page of the conflict scan is made through the guard
+            if guard:
+                guard()
+            return get(path)
+
+        self._get, self._database, self._run, self._argv_for, self._log = guarded_get, database, run, argv_for, log
         self._seen: dict[tuple[str, frozenset[str]], int] = {}
         self._failed: dict[tuple[str, frozenset[str]], list[int]] = {}   # signature -> [failures, checks still to skip]
 
@@ -287,30 +291,33 @@ class Resolver:
                           f"(attempt {self._failed[conflict.signature][0]}): {result.left[conflict.path]}")
 
 
-def cli_runner(timeout: float = CLI_TIMEOUT_SECONDS, root_check: RootCheck | None = None) -> CliRunner:
-    """Run one CLI command and return its result. With `root_check`, the folder is checked before the
-    command and every ROOT_POLL_SECONDS while it runs: a `sync` reads an emptied stand-in for the vault as
-    every file deleted and sends that, so when the check fails the command is killed and RootLost is raised."""
+def cli_runner(timeout: float = CLI_TIMEOUT_SECONDS, guard: Guard | None = None) -> CliRunner:
+    """Run one CLI command and return its result. Started through the one spawn path (notes_children), so it
+    is tied to this process, killed by the folder guard, and killed here on any exception (a timeout, a stop
+    signal): no command outlives the call. With a `guard`, it is asked before the command and after it: a
+    command the guard killed is RootLost, not a failed command."""
     def run(argv: Sequence[str]) -> subprocess.CompletedProcess[bytes]:
-        if root_check is None:
-            return subprocess.run(list(argv), capture_output=True, check=False, timeout=timeout, stdin=subprocess.DEVNULL)
-        problem = root_check()
-        if problem:
-            raise RootLost(problem)
-        proc = subprocess.Popen(list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
-        deadline = time.monotonic() + timeout
-        while True:
-            try:
-                out, err = proc.communicate(timeout=ROOT_POLL_SECONDS)
-                return subprocess.CompletedProcess(list(argv), proc.returncode, out, err)
-            except subprocess.TimeoutExpired:
-                problem = root_check()
-                if problem or time.monotonic() > deadline:
-                    proc.kill()
-                    proc.communicate()
-                    if problem:
-                        raise RootLost(problem) from None
-                    raise subprocess.TimeoutExpired(list(argv), timeout) from None
+        if guard:
+            guard()
+        proc = children.spawn(list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    out, err = proc.communicate(timeout=POLL_SECONDS)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() > deadline:
+                        raise
+        except BaseException:
+            proc.kill()
+            proc.communicate()
+            raise
+        finally:
+            children.forget(proc)
+        if guard:
+            guard()
+        return subprocess.CompletedProcess(list(argv), proc.returncode, out, err)
     return run
 
 
