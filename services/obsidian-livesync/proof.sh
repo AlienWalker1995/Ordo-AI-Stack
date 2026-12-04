@@ -560,23 +560,76 @@ t_marker_not_synced() {
   else result marker-not-synced FAIL "hidden entries on a: $on_a, db live=$l"; fi
 }
 
+# A CouchDB started the way the rendered stack starts it (the compose entrypoint and command of the plugin,
+# taken from a real render), with NO `ordo notes-sync` pass: it must already refuse anonymous requests.
+t_couch_hardened_at_start() {
+  local port=$((PORT + 1)) name=${P}-couch-fresh
+  docker rm -f "$name" >/dev/null 2>&1
+  (cd "$REPO" && python - "$NET" "$name" "$port" "$COUCH_IMAGE" "$CUSER" "$CPASS" <<'PY'
+import subprocess, sys
+from ordo.render.catalog import Catalog
+from ordo.render.config import Source
+from ordo.render.engine import render
+from ordo.render.plugins import PluginRegistry
+from pathlib import Path
+
+net, name, port, image, user, password = sys.argv[1:7]
+root = Path(".")
+rendered = render(Source.from_dict({"hardware": {"gpus": [{"name": "RTX 5090", "vram_gb": 32}], "ram_gb": 128},
+                                    "model": "auto", "plugins": "auto"}),
+                  Catalog.load(root / "catalog" / "models.yaml"), PluginRegistry.load(root / "services"))
+couch = rendered.compose_dict()["services"]["couchdb"]
+unescape = lambda text: text.replace("$$", "$")   # compose's own escaping of a literal dollar
+entrypoint = [unescape(part) for part in couch["entrypoint"]]
+command = [unescape(part) for part in couch["command"]]
+argv = ["docker", "run", "-d", "--rm", "--name", name, "--network", net, "-p", f"127.0.0.1:{port}:5984",
+        "-e", f"COUCHDB_USER={user}", "-e", f"COUCHDB_PASSWORD={password}", "--entrypoint", entrypoint[0], image,
+        *entrypoint[1:], *command]
+subprocess.run(argv, check=True, stdout=subprocess.DEVNULL)
+PY
+  ) || { result couch-hardened-at-start FAIL "could not start the rendered CouchDB"; return; }
+  local i=0
+  until curl -fsS "http://127.0.0.1:$port/_up" >/dev/null 2>&1; do
+    i=$((i + 1)); [ "$i" -gt 60 ] && { result couch-hardened-at-start FAIL "did not start: $(docker logs "$name" 2>&1 | tail -3)"; docker rm -f "$name" >/dev/null 2>&1; return; }; sleep 2
+  done
+  local code_of=(curl -sS -o /dev/null -w '%{http_code}')
+  local up anon_list anon_put anon_read authed cors big
+  up=$("${code_of[@]}" "http://127.0.0.1:$port/_up")
+  anon_list=$("${code_of[@]}" "http://127.0.0.1:$port/_all_dbs")
+  anon_put=$("${code_of[@]}" -X PUT "http://127.0.0.1:$port/anonymous-db")
+  anon_read=$("${code_of[@]}" "http://127.0.0.1:$port/_users")
+  authed=$("${code_of[@]}" -u "$CURL_AUTH" "http://127.0.0.1:$port/_all_dbs")
+  cors=$(curl -sS -u "$CURL_AUTH" "http://127.0.0.1:$port/_node/_local/_config/cors/credentials" | tr -d '"\r\n ')
+  big=$(curl -sS -u "$CURL_AUTH" "http://127.0.0.1:$port/_node/_local/_config/couchdb/max_document_size" | tr -d '"\r\n ')
+  docker rm -f "$name" >/dev/null 2>&1
+  if [ "$up" = 200 ] && [ "$anon_list" = 401 ] && [ "$anon_put" = 401 ] && [ "$anon_read" = 401 ] && [ "$authed" = 200 ] && [ "$cors" = true ] && [ "$big" = 50000000 ]; then
+    result couch-hardened-at-start PASS "fresh CouchDB, no notes-sync pass: _up $up, anonymous _all_dbs $anon_list, anonymous PUT $anon_put, anonymous _users $anon_read, login $authed, cors credentials $cors, max_document_size $big"
+  else
+    result couch-hardened-at-start FAIL "_up $up, anon list $anon_list, anon put $anon_put, anon read $anon_read, login $authed, cors '$cors', size '$big'"
+  fi
+}
+
 # The edge route the host folder device and the Obsidian devices share: CouchDB's own login gates it, Fauxton
 # is blocked, and the admin API the sync configures CouchDB through answers to the same login.
 t_edge_route() {
   local base="https://$EDGE_HOSTNAME/couchdb" ca="$WORK/edge-ca.crt"
   local code_of=(curl -sS --ssl-no-revoke --cacert "$ca" -o /dev/null -w '%{http_code}')
-  local up anon fauxton authed cfg
+  local up anon fauxton authed cfg anon_db preflight
   up=$("${code_of[@]}" "$base/_up")
+  # this CouchDB is not hardened (the proof sets it up by hand), so a database path it would answer is
+  # refused by the edge alone: a request with no Authorization header never reaches CouchDB
+  anon_db=$("${code_of[@]}" "$base/$DB")
+  preflight=$("${code_of[@]}" -X OPTIONS -H 'Origin: app://obsidian.md' -H 'Access-Control-Request-Method: PUT' "$base/$DB")
   anon=$("${code_of[@]}" "$base/_all_dbs")
   fauxton=$("${code_of[@]}" -u "$CURL_AUTH" "$base/_utils/")
   authed=$("${code_of[@]}" -u "$CURL_AUTH" "$base/_all_dbs")
   cfg=$("${code_of[@]}" -u "$CURL_AUTH" -X PUT "$base/_node/_local/_config/couchdb/max_document_size" -d '"50000000"')
   # without the edge CA the host must refuse the connection: the certificate is really checked
   local untrusted; untrusted=$(curl -sS --ssl-no-revoke -o /dev/null -w '%{http_code}' "$base/_up" 2>/dev/null || true)
-  if [ "$up" = 200 ] && [ "$anon" = 401 ] && [ "$fauxton" = 403 ] && [ "$authed" = 200 ] && [ "$cfg" = 200 ] && [ "$untrusted" = 000 ]; then
-    result edge-route PASS "_up $up, anonymous _all_dbs $anon, Fauxton $fauxton, login _all_dbs $authed, _config PUT $cfg, no CA $untrusted"
+  if [ "$up" = 200 ] && [ "$anon" = 401 ] && [ "$fauxton" = 403 ] && [ "$authed" = 200 ] && [ "$cfg" = 200 ] && [ "$untrusted" = 000 ] && [ "$anon_db" = 401 ] && [ "$preflight" != 401 ]; then
+    result edge-route PASS "no Authorization header $anon_db, CORS preflight $preflight, _up $up, anonymous _all_dbs $anon, Fauxton $fauxton, login _all_dbs $authed, _config PUT $cfg, no CA $untrusted"
   else
-    result edge-route FAIL "_up $up, anonymous $anon, Fauxton $fauxton, login $authed, _config PUT $cfg, no CA $untrusted"
+    result edge-route FAIL "no Authorization $anon_db, preflight $preflight, _up $up, anonymous $anon, Fauxton $fauxton, login $authed, _config PUT $cfg, no CA $untrusted"
   fi
 }
 
@@ -1029,7 +1082,7 @@ t_scheduled_resolve() {
 }
 
 # notes_sync_command stays last: it replaces the helpers that find a device's process and never puts them back.
-ALL="edge_route bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move resolve_noop scheduled_resolve graceful_stop adopt_interrupted empty_swap_midrun supervisor_killed notes_sync_command"
+ALL="couch_hardened_at_start edge_route bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move resolve_noop scheduled_resolve graceful_stop adopt_interrupted empty_swap_midrun supervisor_killed notes_sync_command"
 
 main() {
   trap '[ "${LSR_KEEP:-0}" = 1 ] || stack_down' EXIT

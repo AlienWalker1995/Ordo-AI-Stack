@@ -34,12 +34,44 @@ services:
     # The sync server the Obsidian LiveSync clients replicate against, reached through the edge at
     # :443/couchdb (no host port: the host's own folder device, `ordo notes-sync`, uses the same edge
     # route and the same CouchDB credentials as the Obsidian devices). Reads COUCHDB_USER (.env) + COUCHDB_PASSWORD (secrets.env)
-    # to create its admin; `ordo notes-sync` then sets require_valid_user + Obsidian CORS via the _config
-    # API (a bind-mounted ini crashes this image's chown-under-set-e entrypoint on Docker Desktop).
+    # to create its admin. The entrypoint writes the LiveSync settings (require_valid_user, size limits,
+    # Obsidian CORS) into an ini inside the container before CouchDB starts, so the database never answers
+    # an anonymous request, with or without a notes-sync pass. They are the same settings as
+    # COUCHDB_SETTINGS in ordo/host/notes_sync.py (a test holds the two equal), which a pass re-asserts.
+    # A written file rather than a bind-mounted one: a bind-mounted ini crashes this image's
+    # chown-under-set-e entrypoint on Docker Desktop.
     # The CouchDB server itself (`couchdb:<version>`), never a variant tag: `couchdb:<version>-nouveau` is
     # the separate Nouveau full-text search server (port 5987, no CouchDB), and pinning it (#418) left the
     # vault with no database and the edge answering 502 (2026-10-30).
     image: couchdb:3.5.3@sha256:bed314d10cdf58c0fff63352db4c3f168df58a185a773c0e2295105375c5ef10
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -eu
+        cat > /opt/couchdb/etc/local.d/10-ordo-livesync.ini <<'INI'
+        [chttpd]
+        max_http_request_size = 4294967296
+        require_valid_user = true
+        require_valid_user_except_for_up = true
+        enable_cors = true
+
+        [couchdb]
+        max_document_size = 50000000
+
+        [httpd]
+        enable_cors = true
+        WWW-Authenticate = Basic realm="couchdb"
+
+        [cors]
+        origins = app://obsidian.md,capacitor://localhost,http://localhost
+        credentials = true
+        methods = GET, PUT, POST, HEAD, DELETE
+        headers = accept, authorization, content-type, origin, referer
+        INI
+        exec tini -- /docker-entrypoint.sh "$$@"
+      - sh
+    command: [/opt/couchdb/bin/couchdb]
     # The entrypoint recreates the admin from COUCHDB_USER (.env) + COUCHDB_PASSWORD on every start.
     secrets: [COUCHDB_PASSWORD]
     derived_env: [COUCHDB_USER]

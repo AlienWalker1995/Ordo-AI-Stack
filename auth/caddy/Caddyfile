@@ -245,7 +245,7 @@
     # ---- CouchDB — Obsidian Self-hosted LiveSync sync endpoint ----
     # Bypasses Google SSO: the Obsidian LiveSync clients (iOS/Mac/PC) are not browsers and can't do
     # the interactive OAuth dance — they authenticate to CouchDB directly with Basic auth, which
-    # CouchDB enforces (require_valid_user, set by `ordo notes-sync`). The host's own folder sync, a native
+    # CouchDB enforces (require_valid_user, written into its config when it starts). The host's own folder sync, a native
     # process, uses this same route and login. On :443 so it rides Tailscale Funnel
     # for off-tailnet sync. Fauxton (/_utils, the admin UI) is blocked outright — it must never be
     # internet-reachable; LiveSync needs only the data/session/changes APIs. LiveSync server URI =
@@ -253,6 +253,19 @@
     @couchdb_admin path /couchdb/_utils /couchdb/_utils/*
     handle @couchdb_admin {
         respond "Forbidden" 403
+    }
+    # Defense in depth: CouchDB refuses anonymous requests itself (require_valid_user, written into its config
+    # at start), and this route refuses a request that carries no Authorization header at all before it reaches
+    # CouchDB. Left open: /_up (the health probe) and OPTIONS (a browser's CORS preflight carries no credentials).
+    @couchdb_anonymous {
+        path /couchdb/*
+        not header Authorization *
+        not method OPTIONS
+        not path /couchdb/_up
+    }
+    handle @couchdb_anonymous {
+        header WWW-Authenticate `Basic realm="couchdb"`
+        respond "Unauthorized" 401
     }
     handle_path /couchdb/* {
         reverse_proxy couchdb:5984

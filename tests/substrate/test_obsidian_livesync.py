@@ -483,7 +483,8 @@ class _Running:
     def send_signal(self, sig):
         self.stopped = True
 
-    terminate = send_signal
+    def terminate(self):   # Popen.terminate() takes no argument: the POSIX request
+        self.stopped = True
 
     def kill(self):
         self.killed = self.stopped = True
@@ -524,3 +525,52 @@ def test_a_stop_signal_to_the_supervisor_stops_the_cli_first():
     code = notes_sync.supervise(["cli"], Path("log"), lambda: None, spawn=lambda argv, log: proc, sleep=lambda s: None)
     assert code == 0 and proc.stopped, "the CLI is stopped before the supervisor exits"
     assert signal.getsignal(signal.SIGTERM) == before, "the handler is put back"
+
+
+def test_couchdb_writes_its_livesync_settings_at_start_and_they_are_the_ones_a_pass_asserts():
+    """require_valid_user must hold from the first start, not from the first notes-sync pass: the rendered
+    entrypoint writes the ini, and it carries exactly COUCHDB_SETTINGS (one list, two places, held equal)."""
+    import configparser
+
+    couch = _render().compose_dict()["services"]["couchdb"]
+    assert couch["entrypoint"][:2] == ["sh", "-c"] and couch["command"] == ["/opt/couchdb/bin/couchdb"]
+    script = couch["entrypoint"][2]
+    assert "exec tini -- /docker-entrypoint.sh" in script, "the image's own entrypoint still runs"
+    ini_text = script.split("<<'INI'" + chr(10), 1)[1].split(chr(10) + "INI" + chr(10), 1)[0]
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.optionxform = str
+    ini.read_string(ini_text)
+    written = {(section, key): value for section in ini.sections() for key, value in ini[section].items()}
+    assert written == {(section, key): value for section, key, value in notes_sync.COUCHDB_SETTINGS}
+    assert written[("chttpd", "require_valid_user")] == "true"
+
+
+def test_the_edge_refuses_a_couchdb_request_with_no_credentials_before_couchdb_sees_it():
+    caddyfile = (ROOT / "auth" / "caddy" / "Caddyfile").read_text(encoding="utf-8")
+    block = caddyfile.split("@couchdb_anonymous {", 1)[1].split("}", 1)[0]
+    assert "not header Authorization *" in block
+    assert "not method OPTIONS" in block and "not path /couchdb/_up" in block, "preflight and the health probe stay open"
+    assert caddyfile.index("handle @couchdb_anonymous") < caddyfile.index("handle_path /couchdb/*"),         "the gate must come before the proxy"
+
+
+def test_on_posix_the_stop_request_is_terminate_with_no_argument_and_on_windows_a_ctrl_break(monkeypatch):
+    """Popen.terminate() takes no argument and Popen.send_signal() takes one; each platform's request
+    must call the right one (the fakes here refuse the wrong call, as the real Popen does)."""
+    import os
+    import types
+
+    calls = []
+
+    class Strict:
+        def terminate(self):
+            calls.append("terminate")
+
+        def send_signal(self, sig):
+            calls.append(("send_signal", sig))
+
+    monkeypatch.setattr(notes_sync, "os", types.SimpleNamespace(**{**vars(os), "name": "posix"}))
+    assert notes_sync._ask_to_stop(Strict()) is True and calls == ["terminate"]
+    calls.clear()
+    monkeypatch.setattr(notes_sync, "os", types.SimpleNamespace(**{**vars(os), "name": "nt"}))
+    monkeypatch.setattr(notes_sync.signal, "CTRL_BREAK_EVENT", 1, raising=False)
+    assert notes_sync._ask_to_stop(Strict()) is True and calls == [("send_signal", 1)]

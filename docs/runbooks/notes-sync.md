@@ -179,7 +179,7 @@ The ceiling is set by memory on the device doing the transfer, not by a setting.
 | host CLI process | memory | about 4.8 GB peak to upload 1 GB, 8.7 GB peak to receive it (measured), so plan 5 to 9 times the largest file |
 | phones | memory | far lower than the host: a large PDF or video can crash the app (upstream issue 680): set a limit there |
 
-`ordo notes-sync` sets the two CouchDB values on every start. A file larger than about a tenth of the
+CouchDB writes the two values (and `require_valid_user`) into its own config at every start, so it never answers an anonymous request; `ordo notes-sync` asserts them again on every pass. A file larger than about a tenth of the
 host's free memory should be expected to fail on the host, not on CouchDB.
 
 ## 6. Database health
@@ -232,7 +232,10 @@ a report with `notes_reconcile.py` sits between every step.
    Keep the backup until the drift check has been quiet for a week.
 
 Rollback at any step before 8: stop `ordo notes-sync` (end the scheduled task and the process), revert
-the deploy, `ordo up livesync-bridge`. Nothing the host sync does destroys database content (`fetch`
+the deploy, `ordo up livesync-bridge`. Before `ordo up livesync-bridge`, confirm the folder still holds
+the vault: `notes/.ordo-notes-root` is present and the file count is what you expect. The bridge reads
+whatever the folder holds when it starts, and an emptied or swapped folder reads to it as every file
+deleted, which it sends to every device. Nothing the host sync does destroys database content (`fetch`
 deletes nothing, the daemon deletes only files you delete), so the database is restored from the backup
 only if it was damaged, never as a routine rollback.
 
@@ -288,8 +291,8 @@ only if it was damaged, never as a routine rollback.
   It reports what it would reinstate (only documents whose file is on disk with the same size);
   add `--apply` to write. Devices then get the notes back on their next sync. Never wipe CouchDB
   or press a device's "Overwrite remote" to fix this.
-- **Mobile can't connect** - CORS. `ordo notes-sync` sets the required origins
-  (`app://obsidian.md`, `capacitor://localhost`) via the `_config` API on every start; confirm with
+- **Mobile can't connect** - CORS. CouchDB's own start-up config sets the required origins
+  (`app://obsidian.md`, `capacitor://localhost`) and `ordo notes-sync` asserts them on every pass; confirm with
   `docker exec ordo-couchdb-1 curl -s -u <user>:<pw> localhost:5984/_node/_local/_config/cors`.
 - **Reset a device** - LiveSync's "rebuild" fetches the whole vault fresh from CouchDB.
 - **Never** expose CouchDB's Fauxton admin UI publicly - the edge blocks `/couchdb/_utils`; the
