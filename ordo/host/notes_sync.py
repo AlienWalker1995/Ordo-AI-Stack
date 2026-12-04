@@ -293,7 +293,7 @@ def write_settings(state_dir: Path, bundle: Path, node: str, pin: Pin, settings:
     if proc.returncode != 0 or not defaults.is_file():
         raise RuntimeError(f"the CLI could not write its default settings: {(proc.stderr or proc.stdout).strip()[:300]}")
     target = state_dir / "settings.json"
-    previous = json.loads(target.read_text(encoding="utf-8")) if target.is_file() else None
+    previous = read_previous_settings(target)
     rendered = render_cli_settings(json.loads(defaults.read_text(encoding="utf-8")), pin, settings, previous)
     defaults.unlink()
     tmp = target.with_suffix(".tmp")
@@ -301,6 +301,23 @@ def write_settings(state_dir: Path, bundle: Path, node: str, pin: Pin, settings:
     restrict_to_operator(tmp, run=run)   # before the secrets are written into it
     tmp.write_text(json.dumps(rendered, indent=1), encoding="utf-8")
     os.replace(tmp, target)
+
+
+def read_previous_settings(target: Path) -> dict[str, object] | None:
+    """The settings file of the last pass, or None when there is none yet. A file that cannot be read is
+    an error, never "no previous file": a fresh one would lose what the CLI recorded in it."""
+    try:
+        previous = json.loads(target.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        reason = type(e).__name__
+    else:
+        if isinstance(previous, dict):
+            return previous
+        reason = "not a JSON object"
+    raise RuntimeError(f"{target} cannot be read ({reason}): repair it. It holds what the CLI recorded about its "
+                       f"local database ({', '.join(CLI_OWNED_SETTINGS)}), which a fresh file would not carry")
 
 
 def restrict_to_operator(path: Path, *, run: Runner = subprocess.run) -> None:

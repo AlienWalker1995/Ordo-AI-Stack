@@ -635,6 +635,41 @@ def test_an_unreadable_node_version_is_a_clean_refusal_not_a_traceback(tmp_path,
     assert "cannot compare node version" in capsys.readouterr().err
 
 
+def test_a_damaged_settings_file_is_a_clean_refusal_and_is_not_replaced(tmp_path, capsys):
+    """The CLI's settings file holds the name of its local database. A damaged one stops the pass with
+    the reason, like a damaged state file, and stays on disk for the operator to repair."""
+    out, data = tmp_path / "out", tmp_path / "data"
+    (data / "memory-vault" / "notes").mkdir(parents=True)
+    out.mkdir()
+    newline = chr(10)
+    env_lines = ["NOTES_ENABLED=1", "EDGE_ENABLED=1", f"DATA_PATH={data.as_posix()}", "COUCHDB_USER=u",
+                 "LIVESYNC_DATABASE=db", "CADDY_TAILNET_HOSTNAME=host.example.test"]
+    (out / ".env").write_text(newline.join(env_lines) + newline, encoding="utf-8")
+    (out / "secrets.env").write_text(newline.join(["COUCHDB_PASSWORD=pw", "LIVESYNC_E2EE_PASSPHRASE=phrase"]) + newline,
+                                     encoding="utf-8")
+    state_dir = out / notes_sync.COMMAND
+    bundle = notes_sync.bundle_dir(state_dir, notes_sync.Pin.load().image)
+    (bundle / "dist").mkdir(parents=True)
+    (bundle / "dist" / "index.cjs").write_text("", encoding="utf-8")
+    damaged = state_dir / "settings.json"
+    damaged.write_text("{not json", encoding="utf-8")
+
+    def run(argv, **kw):
+        if "init-settings" in argv:
+            Path(argv[-1]).write_text("{}", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, "v24.0.0" + newline, "")
+
+    def supervise_must_not_run(*args, **kw):
+        raise AssertionError("the CLI must not start on a settings file that could not be read")
+
+    code = notes_sync.run_once(out, run=run, node="node", call_factory=lambda settings: lambda m, p, b: 201,
+                               supervise_fn=supervise_must_not_run)
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "settings.json cannot be read" in err and "additionalSuffixOfDatabaseName" in err
+    assert damaged.read_text(encoding="utf-8") == "{not json", "the damaged file is left for the operator"
+
+
 def test_the_edge_refuses_a_couchdb_request_with_no_credentials_before_couchdb_sees_it():
     caddyfile = (ROOT / "auth" / "caddy" / "Caddyfile").read_text(encoding="utf-8")
     block = caddyfile.split("@couchdb_anonymous {", 1)[1].split("}", 1)[0]
