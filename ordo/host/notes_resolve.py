@@ -41,6 +41,10 @@ CHECK_INTERVAL_SECONDS = 300.0
 # many conflicts by itself within moments (a merge of edits to different lines, its own dialog), and the
 # pass should not race it.
 CHECKS_BEFORE_RESOLVING = 2
+# A conflict whose settlement failed is not tried again at the next check: it waits 1, 2, 4, ... checks
+# (at most MAX_BACKOFF_CHECKS, about an hour at the default interval) after each failure, so a conflict that
+# cannot be settled costs the daemon a stop now and then, not one in every check.
+MAX_BACKOFF_CHECKS = 12
 CLI_TIMEOUT_SECONDS = 600
 COUCHDB_TIMEOUT_SECONDS = 60
 PAGE_SIZE = 500
@@ -226,6 +230,7 @@ class Resolver:
     def __init__(self, get: Get, database: str, run: CliRunner, argv_for: ArgvFor, *, log: Callable[[str], None]):
         self._get, self._database, self._run, self._argv_for, self._log = get, database, run, argv_for, log
         self._seen: dict[tuple[str, frozenset[str]], int] = {}
+        self._failed: dict[tuple[str, frozenset[str]], list[int]] = {}   # signature -> [failures, checks still to skip]
 
     def due(self) -> list[Conflict]:
         try:
@@ -235,18 +240,38 @@ class Resolver:
             return []
         counts = {c.signature: self._seen.get(c.signature, 0) + 1 for c in conflicts}
         self._seen = counts
-        return [c for c in conflicts if counts[c.signature] >= CHECKS_BEFORE_RESOLVING]
+        self._failed = {signature: failure for signature, failure in self._failed.items() if signature in counts}
+        due = []
+        for conflict in conflicts:
+            if counts[conflict.signature] < CHECKS_BEFORE_RESOLVING:
+                continue
+            failure = self._failed.get(conflict.signature)
+            if failure and failure[1] > 0:
+                failure[1] -= 1
+                continue
+            due.append(conflict)
+        return due
+
+    def _note_failure(self, conflict: Conflict) -> None:
+        failure = self._failed.setdefault(conflict.signature, [0, 0])
+        failure[0] += 1
+        failure[1] = min(2 ** (failure[0] - 1), MAX_BACKOFF_CHECKS)
 
     def settle(self, conflicts: Sequence[Conflict]) -> None:
         try:
             result = resolve_pass(conflicts, self._run, self._argv_for)
         except (OSError, subprocess.SubprocessError) as e:
             self._log(f"ordo notes-sync: the conflict pass failed: {e}")
+            for conflict in conflicts:
+                self._note_failure(conflict)
             return
         for path in result.resolved:
             self._log(f"ordo notes-sync: settled the conflict on {path} (no edit dropped)")
-        for path, why in result.left.items():
-            self._log(f"ordo notes-sync: left the conflict on {path} for the next pass: {why}")
+        for conflict in conflicts:
+            if conflict.path in result.left:
+                self._note_failure(conflict)
+                self._log(f"ordo notes-sync: left the conflict on {conflict.path} for a later pass "
+                          f"(attempt {self._failed[conflict.signature][0]}): {result.left[conflict.path]}")
 
 
 def cli_runner(timeout: float = CLI_TIMEOUT_SECONDS) -> CliRunner:

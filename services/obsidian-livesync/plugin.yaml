@@ -36,8 +36,9 @@ services:
     # route and the same CouchDB credentials as the Obsidian devices). Reads COUCHDB_USER (.env) + COUCHDB_PASSWORD (secrets.env)
     # to create its admin. The entrypoint writes the LiveSync settings (require_valid_user, size limits,
     # Obsidian CORS) into an ini inside the container before CouchDB starts, so the database never answers
-    # an anonymous request, with or without a notes-sync pass. They are the same settings as
-    # COUCHDB_SETTINGS in ordo/host/notes_sync.py (a test holds the two equal), which a pass re-asserts.
+    # an anonymous request, with or without a notes-sync pass. They are what LiveSync's own "Fix" button
+    # applies. The edge refuses CouchDB's admin API, so a notes-sync pass does not set them: this is the
+    # only place.
     # A written file rather than a bind-mounted one: a bind-mounted ini crashes this image's
     # chown-under-set-e entrypoint on Docker Desktop.
     # The CouchDB server itself (`couchdb:<version>`), never a variant tag: `couchdb:<version>-nouveau` is

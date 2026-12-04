@@ -173,7 +173,7 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
 password and the E2EE passphrase, because the CLI reads them from it and the daemon needs it to run. It is
 a second copy of what `out/secrets.env` already holds, in the same tree. `ordo notes-sync` writes it with an
 NTFS ACL that removes the inherited entries and grants the operator only (`icacls`; mode 0600 elsewhere),
-before the secrets go in. Rotating either secret rewrites it on the next pass. Do not copy it off the host.
+before the secrets go in. Rotating either secret rewrites it on the next pass. The CLI (pinned 1.0.53) has no other way to be given them: its only environment variable is `LIVESYNC_P2P_STATS_JSONL`, its options are `--vault`, `--settings`, `--force`, `--interval`, `--write-settings` and the like, and it reads `couchDB_PASSWORD` and `passphrase` as literals from the settings file, which it also rewrites itself (so a file without them would get them back from a `remote-add` or a settings migration). Do not copy it off the host.
 
 ## 5. Large files
 
@@ -188,7 +188,7 @@ The ceiling is set by memory on the device doing the transfer, not by a setting.
 | host CLI process | memory | about 4.8 GB peak to upload 1 GB, 8.7 GB peak to receive it (measured), so plan 5 to 9 times the largest file |
 | phones | memory | far lower than the host: a large PDF or video can crash the app (upstream issue 680): set a limit there |
 
-CouchDB writes the two values (and `require_valid_user`) into its own config at every start, so it never answers an anonymous request; `ordo notes-sync` asserts them again on every pass. A file larger than about a tenth of the
+CouchDB writes the two values (and `require_valid_user`) into its own config at every start, so it never answers an anonymous request. A pass does not set them: the edge refuses CouchDB's admin API (`/_node`, `/_config`, `/_all_dbs`, ...) even with the admin login, so the admin password cannot rewrite its settings from wherever the edge is reachable. The same refusal means the LiveSync plugin's "Check database configuration" / "Fix" button cannot reach the admin API; nothing needs fixing, the settings are already applied. To read or change a setting, use `docker exec ordo-couchdb-1 curl ... localhost:5984/_node/_local/_config/...` on the host (changes made there last until the container is recreated, which rewrites the ini). A file larger than about a tenth of the
 host's free memory should be expected to fail on the host, not on CouchDB.
 
 ## 6. Database health
@@ -303,7 +303,7 @@ only if it was damaged, never as a routine rollback.
   add `--apply` to write. Devices then get the notes back on their next sync. Never wipe CouchDB
   or press a device's "Overwrite remote" to fix this.
 - **Mobile can't connect** - CORS. CouchDB's own start-up config sets the required origins
-  (`app://obsidian.md`, `capacitor://localhost`) and `ordo notes-sync` asserts them on every pass; confirm with
+  (`app://obsidian.md`, `capacitor://localhost`) at every start; confirm with
   `docker exec ordo-couchdb-1 curl -s -u <user>:<pw> localhost:5984/_node/_local/_config/cors`.
 - **Reset a device** - LiveSync's "rebuild" fetches the whole vault fresh from CouchDB.
 - **Never** expose CouchDB's Fauxton admin UI publicly - the edge blocks `/couchdb/_utils`; the

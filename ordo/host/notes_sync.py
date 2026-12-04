@@ -24,8 +24,9 @@ keeping every edit (ordo/host/notes_resolve.py).
 CouchDB is reached the way the Obsidian devices reach it: through the edge's /couchdb route, with
 CouchDB's own login. CouchDB publishes no host port, so the host's native process needs the edge on.
 
-The CLI cannot create the database or set CouchDB up, so every pass that starts the CLI first makes
-CouchDB's settings and databases what LiveSync needs (idempotent). State, the CLI's own database and
+The CLI cannot create the databases, so every pass that starts the CLI first creates the ones LiveSync
+needs (idempotent). CouchDB's own settings come from its container entrypoint, not from here: the edge
+refuses the admin API. State, the CLI's own database and
 its log live in <out>/notes-sync/.
 """
 from __future__ import annotations
@@ -61,22 +62,9 @@ FAST_EXIT_SECONDS = 60.0
 FAST_EXITS_BEFORE_GIVING_UP = 5
 MAX_BACKOFF_SECONDS = 300.0
 COUCHDB_TIMEOUT_SECONDS = 30
-# The values LiveSync's own "Fix" button applies, and the CORS the Obsidian apps need.
-COUCHDB_SETTINGS: tuple[tuple[str, str, str], ...] = (
-    ("chttpd", "max_http_request_size", "4294967296"),
-    ("couchdb", "max_document_size", "50000000"),
-    ("chttpd", "require_valid_user", "true"),
-    ("chttpd", "require_valid_user_except_for_up", "true"),
-    ("httpd", "enable_cors", "true"),
-    ("chttpd", "enable_cors", "true"),
-    ("cors", "origins", "app://obsidian.md,capacitor://localhost,http://localhost"),
-    ("cors", "credentials", "true"),
-    ("cors", "methods", "GET, PUT, POST, HEAD, DELETE"),
-    ("cors", "headers", "accept, authorization, content-type, origin, referer"),
-    ("httpd", "WWW-Authenticate", 'Basic realm="couchdb"'),
-)
-# The system databases and the notes database. What closes the server to anonymous requests is
-# require_valid_user in the settings above, applied before these are created.
+# The system databases LiveSync needs. CouchDB's own settings (require_valid_user, size limits, CORS) are
+# written by its container entrypoint at every start (services/obsidian-livesync/plugin.yaml): the edge
+# refuses the admin API (/_node, /_config), so a pass cannot and need not set them.
 COUCHDB_DATABASES = ("_users", "_replicator", "_global_changes")
 
 
@@ -207,12 +195,8 @@ def _http(settings: Settings) -> Request:
 
 
 def configure_couchdb(settings: Settings, call: Request) -> None:
-    """Make CouchDB what LiveSync needs: its settings, its system databases and the notes database.
-    Safe to repeat. Raises RuntimeError naming what failed."""
-    for section, key, value in COUCHDB_SETTINGS:
-        status = call("PUT", f"/_node/_local/_config/{section}/{key}", json.dumps(value).encode())
-        if status != 200:
-            raise RuntimeError(f"CouchDB refused {section}/{key} (HTTP {status})")
+    """Create the system databases and the notes database LiveSync needs. Safe to repeat. Raises
+    RuntimeError naming what failed."""
     for database in (*COUCHDB_DATABASES, settings.database):
         status = call("PUT", f"/{database}", None)
         if status not in (201, 202, 412):   # created, accepted, or already there
@@ -229,7 +213,7 @@ Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 def node_version_ok(version: str, wanted: str) -> bool:
     """`version` is `node --version` output (v24.1.0); `wanted` is the pin's `>=MAJOR.MINOR`."""
     want = re.fullmatch(r">=(\d+)\.(\d+)", wanted)
-    have = re.fullmatch(r"v(\d+)\.(\d+)\.\d+", version.strip())
+    have = re.match(r"v(\d+)\.(\d+)\.\d+", version.strip())   # a pre-release suffix (-rc.1, -nightly) is allowed
     if not want or not have:
         raise ValueError(f"cannot compare node version {version!r} with {wanted!r}")
     return (int(have[1]), int(have[2])) >= (int(want[1]), int(want[2]))
@@ -573,7 +557,12 @@ def run_once(out: Path, *, pin: Pin | None = None, run: Runner = subprocess.run,
               file=sys.stderr)
         return 1
     version = run([node, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False).stdout
-    if not node_version_ok(version, pin.node):
+    try:
+        node_is_new_enough = node_version_ok(version, pin.node)
+    except ValueError as e:
+        print(f"ordo notes-sync: {e}", file=sys.stderr)
+        return 1
+    if not node_is_new_enough:
         print(f"ordo notes-sync: node {version.strip()} is older than the CLI needs ({pin.node})", file=sys.stderr)
         return 1
 

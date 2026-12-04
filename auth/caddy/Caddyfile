@@ -250,7 +250,13 @@
     # for off-tailnet sync. Fauxton (/_utils, the admin UI) is blocked outright — it must never be
     # internet-reachable; LiveSync needs only the data/session/changes APIs. LiveSync server URI =
     # https://<host>/couchdb (handle_path strips the /couchdb prefix so CouchDB sees /<db>, /_session…).
-    @couchdb_admin path /couchdb/_utils /couchdb/_utils/*
+    # The admin API is refused as well: /_node (and /_config under it), /_all_dbs, the cluster and replication
+    # endpoints. The admin login can rewrite CouchDB's settings there, and this route is reachable from
+    # wherever the edge is (Tailscale, a LAN with CADDY_BIND=0.0.0.0). A source range cannot tell the host
+    # from a stranger: Docker Desktop shows Caddy every published-port connection as coming from the
+    # bridge gateway. CouchDB's settings are written by its own entrypoint at start instead, and nothing
+    # LiveSync does (data, _session, _changes, _local, _bulk_docs, _all_docs of one database) is here.
+    @couchdb_admin path /couchdb/_utils /couchdb/_utils/* /couchdb/_node /couchdb/_node/* /couchdb/_config /couchdb/_config/* /couchdb/_all_dbs /couchdb/_dbs_info /couchdb/_membership /couchdb/_cluster_setup /couchdb/_replicate /couchdb/_scheduler /couchdb/_scheduler/* /couchdb/_active_tasks /couchdb/_restart /couchdb/_reload_query_servers
     handle @couchdb_admin {
         respond "Forbidden" 403
     }

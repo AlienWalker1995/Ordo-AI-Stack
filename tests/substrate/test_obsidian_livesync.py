@@ -159,23 +159,21 @@ def test_state_survives_a_round_trip_and_a_damaged_file_is_not_replaced(tmp_path
         notes_sync.State.load(path)
 
 
-def test_couchdb_is_configured_for_livesync_and_every_failure_is_named():
+def test_the_databases_are_created_and_every_failure_is_named_and_no_admin_api_is_used():
     calls = []
 
     def ok(method, path, body):
         calls.append((method, path))
-        return 201 if method == "PUT" and not path.startswith("/_node") else 200
+        return 201
 
     settings = notes_sync.settings_from_env(ENV, SECRETS)
     notes_sync.configure_couchdb(settings, ok)
     paths = [p for _, p in calls]
-    assert "/_node/_local/_config/couchdb/max_document_size" in paths
-    assert "/_node/_local/_config/chttpd/require_valid_user" in paths
-    assert paths[-1] == "/db" and "/_users" in paths
-    with pytest.raises(RuntimeError, match="max_document_size"):
-        notes_sync.configure_couchdb(settings, lambda m, p, b: 500 if p.endswith("max_document_size") else 200)
-    # the notes database that already exists is fine
-    notes_sync.configure_couchdb(settings, lambda m, p, b: 412 if not p.startswith("/_node") else 200)
+    assert paths == ["/_users", "/_replicator", "/_global_changes", "/db"]
+    assert not any(p.startswith(("/_node", "/_config")) for p in paths), "the edge refuses the admin API"
+    with pytest.raises(RuntimeError, match="_replicator"):
+        notes_sync.configure_couchdb(settings, lambda m, p, b: 500 if p == "/_replicator" else 201)
+    notes_sync.configure_couchdb(settings, lambda m, p, b: 412)   # databases that already exist are fine
 
 
 def test_cli_settings_carry_the_databases_tweaks_and_this_stacks_secrets():
@@ -579,9 +577,10 @@ def test_a_stop_signal_to_the_supervisor_stops_the_cli_first():
     assert signal.getsignal(signal.SIGTERM) == before, "the handler is put back"
 
 
-def test_couchdb_writes_its_livesync_settings_at_start_and_they_are_the_ones_a_pass_asserts():
-    """require_valid_user must hold from the first start, not from the first notes-sync pass: the rendered
-    entrypoint writes the ini, and it carries exactly COUCHDB_SETTINGS (one list, two places, held equal)."""
+def test_couchdb_writes_its_livesync_settings_at_start():
+    """require_valid_user must hold from the first start, not from the first notes-sync pass (which cannot
+    set it: the edge refuses the admin API): the rendered entrypoint writes it, with the rest of what
+    LiveSync's own "Fix" button applies and the CORS the Obsidian apps need."""
     import configparser
 
     couch = _render().compose_dict()["services"]["couchdb"]
@@ -593,8 +592,47 @@ def test_couchdb_writes_its_livesync_settings_at_start_and_they_are_the_ones_a_p
     ini.optionxform = str
     ini.read_string(ini_text)
     written = {(section, key): value for section in ini.sections() for key, value in ini[section].items()}
-    assert written == {(section, key): value for section, key, value in notes_sync.COUCHDB_SETTINGS}
-    assert written[("chttpd", "require_valid_user")] == "true"
+    assert written == {
+        ("chttpd", "max_http_request_size"): "4294967296", ("chttpd", "require_valid_user"): "true",
+        ("chttpd", "require_valid_user_except_for_up"): "true", ("chttpd", "enable_cors"): "true",
+        ("couchdb", "max_document_size"): "50000000", ("httpd", "enable_cors"): "true",
+        ("httpd", "WWW-Authenticate"): 'Basic realm="couchdb"',
+        ("cors", "origins"): "app://obsidian.md,capacitor://localhost,http://localhost",
+        ("cors", "credentials"): "true", ("cors", "methods"): "GET, PUT, POST, HEAD, DELETE",
+        ("cors", "headers"): "accept, authorization, content-type, origin, referer"}
+
+
+def test_the_edge_refuses_couchdbs_admin_api_but_not_the_paths_livesync_uses():
+    caddyfile = (ROOT / "auth" / "caddy" / "Caddyfile").read_text(encoding="utf-8")
+    line = next(text for text in caddyfile.splitlines() if text.strip().startswith("@couchdb_admin path"))
+    refused = line.split()[2:]
+    for admin in ("_node", "_config", "_all_dbs", "_membership", "_replicate", "_utils"):
+        assert f"/couchdb/{admin}" in refused or f"/couchdb/{admin}/*" in refused, admin
+    for used in ("_session", "_changes", "_local", "_bulk_docs", "_all_docs", "_up", "obsidian-notes"):
+        assert not any(pattern.rstrip("*").rstrip("/") == f"/couchdb/{used}" for pattern in refused), used
+
+
+@pytest.mark.parametrize("version", ["v24.0.0-nightly2026010112345678", "v22.22.0-rc.1", "v26.0.0-pre"])
+def test_a_pre_release_node_is_compared_not_a_traceback(version):
+    assert notes_sync.node_version_ok(version, ">=22.22") is True
+    assert notes_sync.node_version_ok("v22.21.0-rc.1", ">=22.22") is False
+
+
+def test_an_unreadable_node_version_is_a_clean_refusal_not_a_traceback(tmp_path, capsys):
+    out = tmp_path / "out"
+    out.mkdir()
+    env_lines = ["NOTES_ENABLED=1", "EDGE_ENABLED=1", "DATA_PATH=D:/data", "COUCHDB_USER=u", "LIVESYNC_DATABASE=db",
+                 "CADDY_TAILNET_HOSTNAME=host.example.test"]
+    newline = chr(10)
+    (out / ".env").write_text(newline.join(env_lines) + newline, encoding="utf-8")
+    (out / "secrets.env").write_text(newline.join(["COUCHDB_PASSWORD=pw", "LIVESYNC_E2EE_PASSPHRASE=phrase"]) + newline,
+                                     encoding="utf-8")
+
+    def run(argv, **kw):
+        return subprocess.CompletedProcess(argv, 0, "not a version"+chr(10), "")
+
+    assert notes_sync.run_once(out, run=run, node="node") == 1
+    assert "cannot compare node version" in capsys.readouterr().err
 
 
 def test_the_edge_refuses_a_couchdb_request_with_no_credentials_before_couchdb_sees_it():

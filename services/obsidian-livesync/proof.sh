@@ -615,21 +615,36 @@ t_edge_route() {
   local base="https://$EDGE_HOSTNAME/couchdb" ca="$WORK/edge-ca.crt"
   local code_of=(curl -sS --ssl-no-revoke --cacert "$ca" -o /dev/null -w '%{http_code}')
   local up anon fauxton authed cfg anon_db preflight
+  couch PUT "/$DB" >/dev/null   # the notes database a device would use
   up=$("${code_of[@]}" "$base/_up")
   # this CouchDB is not hardened (the proof sets it up by hand), so a database path it would answer is
   # refused by the edge alone: a request with no Authorization header never reaches CouchDB
   anon_db=$("${code_of[@]}" "$base/$DB")
-  preflight=$("${code_of[@]}" -X OPTIONS -H 'Origin: app://obsidian.md' -H 'Access-Control-Request-Method: PUT' "$base/$DB")
+  # the preflight carries no credentials: the edge must pass it on (whatever CouchDB then says), not answer its own 401
+  preflight=$(curl -sS --ssl-no-revoke --cacert "$ca" -X OPTIONS -H 'Origin: app://obsidian.md' -H 'Access-Control-Request-Method: PUT' "$base/$DB" | grep -c '^Unauthorized$')
   anon=$("${code_of[@]}" "$base/_all_dbs")
   fauxton=$("${code_of[@]}" -u "$CURL_AUTH" "$base/_utils/")
-  authed=$("${code_of[@]}" -u "$CURL_AUTH" "$base/_all_dbs")
+  # The admin API is refused at the edge even with the admin login, whatever the source (the edge cannot tell
+  # the host from a stranger: Docker Desktop shows it every published-port connection from the bridge gateway).
+  local admin_codes="" path
+  for path in "_all_dbs" "_node/_local/_config" "_node/_local/_config/chttpd/require_valid_user" "_config" "_membership"               "_node/_local/_restart" "%5Fnode/_local/_config" "/_node/_local/_config"; do
+    admin_codes="$admin_codes $("${code_of[@]}" --path-as-is -u "$CURL_AUTH" "$base/$path")"
+  done
   cfg=$("${code_of[@]}" -u "$CURL_AUTH" -X PUT "$base/_node/_local/_config/couchdb/max_document_size" -d '"50000000"')
+  # what a device (and the host sync) does stays reachable: one database's data, session, changes, bulk writes
+  local data_codes=""
+  data_codes="$("${code_of[@]}" -u "$CURL_AUTH" "$base/$DB") $("${code_of[@]}" -u "$CURL_AUTH" "$base/$DB/_changes?limit=1")"
+  data_codes="$data_codes $("${code_of[@]}" -u "$CURL_AUTH" -X POST "$base/_session" -H 'Content-Type: application/json' -d "{\"name\":\"$CUSER\",\"password\":\"$CPASS\"}")"
+  data_codes="$data_codes $("${code_of[@]}" -u "$CURL_AUTH" -X POST "$base/$DB/_bulk_docs" -H 'Content-Type: application/json' -d '{"docs":[{"_id":"proof-edge-doc","x":1}]}')"
+  authed=$(echo "$data_codes" | awk '{print ($1 == 200 && $2 == 200 && $3 == 200 && $4 == 201) ? 200 : "bad"}')
   # without the edge CA the host must refuse the connection: the certificate is really checked
   local untrusted; untrusted=$(curl -sS --ssl-no-revoke -o /dev/null -w '%{http_code}' "$base/_up" 2>/dev/null || true)
-  if [ "$up" = 200 ] && [ "$anon" = 401 ] && [ "$fauxton" = 403 ] && [ "$authed" = 200 ] && [ "$cfg" = 200 ] && [ "$untrusted" = 000 ] && [ "$anon_db" = 401 ] && [ "$preflight" != 401 ]; then
-    result edge-route PASS "no Authorization header $anon_db, CORS preflight $preflight, _up $up, anonymous _all_dbs $anon, Fauxton $fauxton, login _all_dbs $authed, _config PUT $cfg, no CA $untrusted"
+  local admin_ok=1 code
+  for code in $admin_codes $cfg; do [ "$code" = 403 ] || admin_ok=0; done
+  if [ "$up" = 200 ] && { [ "$anon" = 401 ] || [ "$anon" = 403 ]; } && [ "$fauxton" = 403 ] && [ "$authed" = 200 ] && [ "$admin_ok" = 1 ] && [ "$untrusted" = 000 ] && [ "$anon_db" = 401 ] && [ "$preflight" = 0 ]; then
+    result edge-route PASS "no Authorization header $anon_db, edge answered the preflight itself: $preflight (0 = no), _up $up, anonymous _all_dbs $anon, Fauxton $fauxton, admin API with the admin login refused (codes$admin_codes, _config PUT $cfg), device data paths reachable ($data_codes), no CA $untrusted"
   else
-    result edge-route FAIL "no Authorization $anon_db, preflight $preflight, _up $up, anonymous $anon, Fauxton $fauxton, login $authed, _config PUT $cfg, no CA $untrusted"
+    result edge-route FAIL "no Authorization $anon_db, preflight $preflight, _up $up, anonymous $anon, Fauxton $fauxton, admin codes$admin_codes cfg $cfg, data codes $data_codes, no CA $untrusted"
   fi
 }
 

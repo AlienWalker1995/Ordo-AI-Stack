@@ -111,7 +111,7 @@ def test_a_copy_is_stored_before_the_conflict_is_resolved():
 
 
 def test_a_conflict_whose_copy_cannot_be_stored_is_not_resolved():
-    cli = FakeCli(fail="push")
+    cli = FakeCli(fail="sync")
     result = nr.resolve_pass([conflict(rev("3-aa"), rev("3-bb"))], cli, cli.argv_for)
     assert "resolve" not in [c[0] for c in cli.calls]
     assert result.resolved == [] and "proj/page.md" in result.left
@@ -212,3 +212,40 @@ def test_no_settle_pass_runs_on_a_folder_that_is_not_the_vault():
 
     code = notes_sync.supervise(["cli"], Path("log"), root_check, resolver=OneShotResolver(order), check_interval=1, spawn=spawn)
     assert code == 1 and order == [] and procs[0].stopped
+
+
+def _checks_until_settled(resolver, ticks):
+    """Run `ticks` checks the way the supervisor does; the ticks on which the daemon would be stopped."""
+    stops = []
+    for tick in range(ticks):
+        pending = resolver.due()
+        if pending:
+            stops.append(tick)
+            resolver.settle(pending)
+    return stops
+
+
+def test_a_conflict_that_never_settles_does_not_stop_the_daemon_at_every_check():
+    docs = {"a.md": {"_id": "a.md", "_rev": "2-aa", "type": "plain", "path": "a.md", "deleted": True, "_conflicts": ["2-bb"]}}
+    couch = FakeCouch(docs, {("a.md", "2-bb"): {"_rev": "2-bb"}})
+    lines = []
+    resolver = nr.Resolver(couch, "notes", FakeCli(fail="sync"), lambda *c: list(c), log=lines.append)
+    stops = _checks_until_settled(resolver, 60)
+    assert stops[0] == 1, "the first attempt is on the second check, as before"
+    gaps = [b - a for a, b in zip(stops, stops[1:])]
+    assert gaps == sorted(gaps) and gaps[:4] == [2, 3, 5, 9], "each failure doubles the wait"
+    assert max(gaps) <= nr.MAX_BACKOFF_CHECKS + 1, "bounded: it is still tried about once an hour"
+    assert len(stops) <= 8, f"60 checks (5 hours) cost the daemon {len(stops)} stops, not 59"
+    assert any("attempt 2" in line for line in lines), "the log says which attempt it is"
+
+
+def test_a_conflict_that_settles_after_failing_is_forgotten_and_the_next_one_starts_fresh():
+    docs = {"a.md": {"_id": "a.md", "_rev": "2-aa", "type": "plain", "path": "a.md", "deleted": True, "_conflicts": ["2-bb"]}}
+    couch = FakeCouch(docs, {("a.md", "2-bb"): {"_rev": "2-bb"}})
+    cli = FakeCli(fail="sync")
+    resolver = nr.Resolver(couch, "notes", cli, lambda *c: list(c), log=lambda line: None)
+    assert _checks_until_settled(resolver, 5) == [1, 3]
+    del docs["a.md"]["_conflicts"]
+    assert _checks_until_settled(resolver, 3) == [], "the conflict went away: its failures are forgotten"
+    docs["a.md"]["_conflicts"] = ["2-bb"]
+    assert _checks_until_settled(resolver, 3) == [1], "it comes back as a new conflict, tried on its second check"
