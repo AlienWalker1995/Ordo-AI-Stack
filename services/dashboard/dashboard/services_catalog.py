@@ -179,8 +179,8 @@ TAILNET_LABELS = {s["id"]: s["tailnet_label"] for s in SERVICES if s.get("tailne
 # `background: true` is the marker the frontend uses to move a service OUT of the main
 # user-facing grid into the secondary "Background jobs" section (no "Open" link). Its
 # meaning is "NOT a browsable user-facing UI" — not merely "headless worker". Besides the
-# portless workers (rag-ingestion, livesync-bridge — no port, no check; the grid reads
-# their true up/down from ops-controller container health, see routes_hub) it ALSO tags the
+# portless worker (rag-ingestion — no port, no check; the grid reads
+# its true up/down from ops-controller container health, see routes_hub) it ALSO tags the
 # infra/backend services that have a port & health check but no browsable UI a person
 # visits: inference-engine-gpu, inference-engine-cpu, mcp, qdrant, stt, tts, couchdb. The main grid is ONLY
 # the user-facing UIs (webui/comfyui/hermes/langfuse) plus

@@ -34,6 +34,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -351,7 +352,13 @@ STOP_GRACE_SECONDS = 30
 
 
 def _stop(proc: subprocess.Popen[bytes]) -> None:
-    proc.terminate()
+    # On Windows terminate() is TerminateProcess - a hard kill with no cleanup, so the 30 s grace
+    # below would never let the CLI close its own database mid-write. A console break goes through
+    # the runtime's signal path (the same stop the proof uses for its daemons); POSIX keeps SIGTERM.
+    if os.name == "nt":
+        proc.send_signal(signal.CTRL_BREAK_EVENT)
+    else:
+        proc.terminate()
     try:
         proc.wait(timeout=STOP_GRACE_SECONDS)
     except subprocess.TimeoutExpired:
@@ -400,7 +407,7 @@ def run_once(out: Path, *, pin: Pin | None = None, run: Runner = subprocess.run,
         print("ordo notes-sync: node is not installed (the CLI needs Node.js " + pin.node.lstrip(">=") + " or later)",
               file=sys.stderr)
         return 1
-    version = run([node, "--version"], capture_output=True, text=True, check=False).stdout
+    version = run([node, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False).stdout
     if not node_version_ok(version, pin.node):
         print(f"ordo notes-sync: node {version.strip()} is older than the CLI needs ({pin.node})", file=sys.stderr)
         return 1

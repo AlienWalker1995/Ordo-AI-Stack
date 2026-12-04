@@ -80,8 +80,9 @@ def test_background_flag_flows_through_services_endpoint(client, monkeypatch):
         assert not by_id[ui_id].get("background"), f"{ui_id} must stay user-facing"
 
 
-def test_headless_worker_shows_true_container_health(client, monkeypatch):
-    """check:None background workers (rag-ingestion/livesync-bridge) have no HTTP
+@pytest.mark.parametrize(("state", "health", "want_ok"), [("running", "healthy", True), ("exited", None, False)])
+def test_headless_worker_shows_true_container_health(client, monkeypatch, state, health, want_ok):
+    """check:None background workers (rag-ingestion) have no HTTP
     endpoint to probe. The grid derives their up/down from ops-api container state+health
     rather than showing a neutral 'unknown': running+healthy -> ok True; not-running -> ok
     False (with a reason)."""
@@ -90,15 +91,16 @@ def test_headless_worker_shows_true_container_health(client, monkeypatch):
     async def _fake_ops(method, path, *a, **k):
         assert path == "/services"
         return 200, {"services": [
-            {"id": "rag-ingestion", "state": "running", "health": "healthy"},
-            {"id": "livesync-bridge", "state": "exited", "health": None},
+            {"id": "rag-ingestion", "state": state, "health": health},
         ]}
 
     monkeypatch.setattr("dashboard.app._ops_request", _fake_ops)
-    by_id = {s["id"]: s for s in _service_cards()["services"]}
-    assert by_id["rag-ingestion"]["ok"] is True
-    assert by_id["livesync-bridge"]["ok"] is False
-    assert by_id["livesync-bridge"]["error"], "a down worker must carry a container-state reason"
+    card = {s["id"]: s for s in _service_cards()["services"]}["rag-ingestion"]
+    assert card["ok"] is want_ok
+    if want_ok:
+        assert not card.get("error")
+    else:
+        assert card["error"], "a down worker must carry a container-state reason"
 
 
 def test_model_gateway_open_url_prefers_its_subdomain(client, monkeypatch):

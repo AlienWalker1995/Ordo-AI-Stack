@@ -234,6 +234,40 @@ def test_supervision_refuses_a_stand_in_folder_and_gives_up_on_a_cli_that_keeps_
     assert code == 1 and starts == [], "the CLI is never started on a folder that fails the check"
 
 
+def test_stop_gives_windows_a_console_break_not_a_hard_kill(monkeypatch):
+    """On Windows Popen.terminate() is TerminateProcess - a hard kill with no cleanup, so the grace
+    period below it would never let the CLI close its own database mid-write. The supervisor sends a
+    console break there (the runtime's signal path; the proof stops its daemons the same way) and
+    keeps SIGTERM elsewhere. The signal constant is injected: CPython defines CTRL_BREAK_EVENT only
+    on Windows, so the suite can name the event without importing a Windows-only attribute."""
+    class FakeSignal:
+        CTRL_BREAK_EVENT = 0xF00D
+
+    class Proc:
+        def __init__(self):
+            self.events = []
+
+        def send_signal(self, sig):
+            self.events.append(("send_signal", sig))
+
+        def terminate(self):
+            self.events.append(("terminate",))
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(notes_sync, "signal", FakeSignal)
+    monkeypatch.setattr(notes_sync.os, "name", "nt")
+    proc = Proc()
+    notes_sync._stop(proc)
+    assert proc.events == [("send_signal", 0xF00D)], "Windows must not be a hard kill"
+
+    monkeypatch.setattr(notes_sync.os, "name", "posix")
+    proc = Proc()
+    notes_sync._stop(proc)
+    assert proc.events == [("terminate",)], "POSIX keeps SIGTERM"
+
+
 def test_a_first_pass_adopts_the_folder_with_fetch_never_rebuild(tmp_path):
     notes = tmp_path / "notes"
     notes.mkdir()

@@ -36,7 +36,7 @@ iOS / Mac / PC  --Self-hosted LiveSync plugin-->  CouchDB  <--livesync-cli (host
 mkdir -p data/memory-vault/notes         # or under your MEMORY_VAULT_PATH
 ordo render
 ordo up couchdb                          # the database; the folder sync is a host process
-ordo notes-sync --install-schedule       # a scheduled task starts it at logon and keeps it running
+ordo notes-sync --install-schedule       # a scheduled task fires it now and every 5 minutes while you are signed in
 ordo notes-sync                          # or run it in the foreground now (Ctrl+C stops it)
 ```
 
@@ -216,6 +216,12 @@ only if it was damaged, never as a routine rollback.
 - **`ordo notes-sync` says "not starting the CLI"** - the folder failed the marker check (see section 4).
   Find out why the folder is not the vault. If the folder is right and the marker was lost (a restore, a
   hand clean-up), write the id from `out/notes-sync/state.json` back into `notes/.ordo-notes-root`.
+- **The error "state.json is missing but the CLI's database exists"** - the first `fetch` (hours on a big
+  vault) was interrupted before it finished - a reboot mid-fetch is the usual cause: `out/notes-sync/db/`
+  exists but `out/notes-sync/state.json` was never written, so every pass stops at that message. Two exits:
+  restore `state.json` if you have a copy of it (from a backup), or remove the `out/notes-sync/db/` folder
+  and run `ordo notes-sync` again: the pass treats the folder as unadopted and reruns the first `fetch`
+  (it deletes nothing; files the folder has that differ come back as conflicts, section 4).
 - **`daemon.log` shows `Vault directory ... does not exist`** - the notes folder is missing; create it
   or restore it, the next scheduled pass starts the sync again.
 - **A device cannot connect (CouchDB unreachable)** - `docker logs ordo-couchdb-1`; on the host,
@@ -297,10 +303,11 @@ ordo notes-drift --status             # the state: readings in a row, alert open
   damaged file is logged and replaced by a fresh state, so the check goes on. `--force` never
   touches it.
 
-A tripped delete guard does not wait for the next check: the sync exits when it trips, and the
-`NotesBridgeRestarted` alert (Prometheus, `docs/runbooks/alerting.md`) posts to the same channel
-within about two minutes of the restart. Read `docker logs ordo-livesync-sync-1 | grep "delete
-guard"` for `TRIPPED`, then run the drift report above.
+When an alert opens, its post already carries the counts and the one repair command. Before
+repairing, read the host sync's logs - `out/notes-sync/daemon.log` for the CLI's fetch/sync steps and
+errors, `out/notes-sync/notes-sync.log` for the supervisor's own decisions (a folder refused at the
+marker check, a pass giving up after repeated fast exits). Then run the drift report above and its
+`--apply` repair.
 
 ## Configuration policy: the database is the source of truth
 
