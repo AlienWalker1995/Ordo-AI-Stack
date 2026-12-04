@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-CONTEXTS = ["services/hermes", "services/obsidian-livesync"]
+CONTEXTS = ["services/hermes"]
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

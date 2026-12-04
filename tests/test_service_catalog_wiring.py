@@ -130,13 +130,13 @@ def test_non_user_facing_services_carry_background_flag():
     """`background: True` marks NON-user-facing services — the ones the frontend moves out
     of the main grid (which is only browsable UIs) into the secondary 'Background jobs'
     section (no 'Open' link). That is the backend infra (inference-engine-gpu, qdrant, stt, tts, tts-lexicon)
-    plus the two portless headless workers (rag-ingestion, livesync-bridge) and the html-video
+    plus the portless headless worker (rag-ingestion) and the html-video
     renderer (an HTTP API with no UI). The user-facing UIs —
     webui/comfyui/n8n/hermes/langfuse — and model-gateway (its Open link is the
     LiteLLM admin UI) must NOT carry it, so an openable service can't be quietly demoted."""
     bg = {s["id"] for s in SERVICES if s.get("background")}
     assert bg == {"rag-ingestion", "inference-engine-gpu", "inference-engine-cpu", "qdrant", "stt", "tts",
-                  "tts-lexicon", "couchdb", "livesync-bridge", "html-video"}
+                  "tts-lexicon", "couchdb", "html-video"}
     user_facing = {"webui", "comfyui", "n8n", "hermes", "langfuse", "model-gateway"}
     for s in SERVICES:
         if s["id"] in user_facing:
@@ -149,7 +149,7 @@ def test_headless_workers_have_no_ui_open_target():
     nothing to build a link from (and shows a neutral 'unknown' state, not a false-red). The
     other background services (inference-engine-gpu/qdrant/stt/tts) ARE probeable — they keep their
     check — they're just not user-facing, so the frontend omits their 'Open' link via the flag."""
-    for wid in ("rag-ingestion", "livesync-bridge"):
+    for wid in ("rag-ingestion",):
         s = next(x for x in SERVICES if x["id"] == wid)
         assert s.get("port") is None, f"{wid} headless worker should have no port"
         assert s.get("check") is None, f"{wid} headless worker should have no check"

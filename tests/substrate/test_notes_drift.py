@@ -4,8 +4,7 @@ post to the operator says.
 The decision is pure (a state and a report in, a state and a decision out), so the rules are tested
 without docker, a clock or a webhook: one reading above the threshold never posts, two in a row do,
 a reading at or below it ends the alert. The wiring tests hold the pieces that must name each other:
-the report tool's flags, the repair command in the post, the site keys, the scheduled task and the
-bridge-restart alert.
+the report tool's flags, the repair command in the post, the site keys, the scheduled task.
 """
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 
 from ordo import cli
 from ordo.host import deploy, notes_drift
@@ -92,7 +90,7 @@ def test_the_threshold_itself_is_not_drift():
 
 
 def test_oversized_files_do_not_count_toward_the_threshold():
-    """The bridge skips them by design: no repair clears them, so they must never keep an alert open."""
+    """A device with a size limit skips them by design: no repair clears them, so they must never keep an alert open."""
     assert _report(oversized=500).drift == 0
     assert _decide(State(readings_above=1), _report(oversized=500), 0)[1] is Decision.NOTHING
 
@@ -441,17 +439,6 @@ def test_the_default_database_container_is_the_one_the_plugin_renders():
     doc = render(Source.from_dict({"hardware": HW, "model": "auto", "plugins": ["obsidian-livesync"]}),
                  CATALOG, REGISTRY).compose_dict()
     assert "couchdb" in doc["services"], "the report tool reaches it as <project>-couchdb-1"
-
-
-def test_the_restart_alert_names_the_bridge_service_the_plugin_renders():
-    rules = yaml.safe_load((ROOT / "monitoring" / "prometheus" / "rules" / "ordo-alerts.yml").read_text(encoding="utf-8"))
-    rule = next(r for group in rules["groups"] for r in group["rules"] if r["alert"] == "NotesBridgeRestarted")
-    doc = render(Source.from_dict({"hardware": HW, "model": "auto", "plugins": ["obsidian-livesync"]}),
-                 CATALOG, REGISTRY).compose_dict()
-    assert 'service="livesync-bridge"' in rule["expr"] and "livesync-bridge" in doc["services"]
-    assert "ordo_container_restarts_total" in rule["expr"]
-    assert rule["labels"]["severity"] == "critical"
-    assert "for" not in rule, "a trip restarts the bridge once: waiting would let the alert miss it"
 
 
 # --------------------------------------------------------------------------- #

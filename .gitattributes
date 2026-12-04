@@ -9,8 +9,8 @@ scripts/llamacpp/run-llama-server.sh text eol=lf
 # 2026-10-15), patches stop applying, and spliced skill markdown mixes endings. One rule for the
 # directory, so a new file is covered without an edit here (tests/test_image_contexts_lf.py).
 services/hermes/** text=auto eol=lf
-# The notes bridge's context too: its TypeScript (the delete guard, the build-time patches) is
-# compiled inside the image, and the image tag is a hash of these bytes.
+# The notes sync's folder too: proof.sh is run by bash (a CR-terminated line breaks it) and cli.json is read
+# by it and by `ordo notes-sync`, so every file there keeps LF on every checkout.
 services/obsidian-livesync/** text=auto eol=lf
 
 # Bind-mounted into Linux containers as an executable (the trainer venv-python

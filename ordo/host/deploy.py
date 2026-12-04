@@ -988,10 +988,12 @@ def install_schedule(*, out: Path, project: str, repo: Path = REPO_ROOT) -> int:
 
 
 def install_task(*, task_name: str, minutes: int, command: str, out: Path, project: str,
-                 repo: Path = REPO_ROOT) -> int:
+                 repo: Path = REPO_ROOT, time_limit_hours: int = 2) -> int:
     """Register the scheduled task that runs `ordo <command>` every `minutes` (Windows), or print the
     crontab line to add (elsewhere). Its state and log live in <out>/<command>/. Re-running replaces
-    the task. Every scheduled host job registers through here, so there is one way to schedule."""
+    the task. Every scheduled host job registers through here, so there is one way to schedule.
+    A pass that ends by itself needs no limit beyond `time_limit_hours` (2); a task that supervises a
+    long-running process passes 0, which Task Scheduler reads as no limit."""
     python = Path(sys.executable)
     args = f"-m ordo {command} --out \"{out}\" --project {project}"
     log = f"{out}/{command}/{command}.log"
@@ -1012,7 +1014,7 @@ def install_task(*, task_name: str, minutes: int, command: str, out: Path, proje
 $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument $env:ORDO_TASK_ARGUMENT -WorkingDirectory $env:ORDO_TASK_DIRECTORY
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes {minutes})
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\\$env:USERNAME" -LogonType Interactive -RunLevel Limited
-$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours {time_limit_hours}) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName $env:ORDO_TASK_NAME -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 """
     proc = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],

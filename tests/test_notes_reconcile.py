@@ -3,7 +3,7 @@ how the tool removes it.
 
 The comparison is a pure function over the documents and the mirror. The CouchDB transport (curl
 inside the container) is replaced with a fake that serves documents and records what was written;
-the fake also plays the bridge, turning a touched file into a live document.
+the fake also plays the host sync, turning a touched file into a live document.
 """
 from __future__ import annotations
 
@@ -144,10 +144,10 @@ def test_mirror_files_of_a_missing_folder_is_empty(tmp_path):
 # ---- the run ----
 
 class FakeCouch:
-    """Stands in for CouchViaDocker and for the bridge.
+    """Stands in for CouchViaDocker and for the host sync.
 
     Serves the given documents and records the bulk write. With `notes_dir` set it also behaves as
-    the bridge does: each time the documents are listed, every file under the notes dir that was
+    the sync does: each time the documents are listed, every file under the notes dir that was
     touched since the fake was built appears as a live document (unless named in `never_uploads`).
     """
 
@@ -197,7 +197,7 @@ def _run(monkeypatch, tmp_path, couch: FakeCouch, *extra: str) -> int:
 
 
 def _old_mtime(target: Path) -> None:
-    """Give a file an mtime in the past, so a touch by the tool is visible to the fake bridge."""
+    """Give a file an mtime in the past, so a touch by the tool is visible to the fake sync."""
     import os
     os.utime(target, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
 
@@ -232,7 +232,7 @@ def test_apply_soft_deletes_stale_documents_after_saving_the_pre_image(monkeypat
     assert json.loads(pre_images[0].read_text(encoding="utf-8")) == [stale]
 
 
-def test_apply_touches_missing_files_and_waits_for_the_bridge(monkeypatch, tmp_path):
+def test_apply_touches_missing_files_and_waits_for_the_sync(monkeypatch, tmp_path):
     notes = tmp_path / "notes"
     for name in ("a.md", "b.md", "c.md"):
         _old_mtime(_mirror_file(notes, f"Projects/game/{name}", b"hello"))
@@ -242,7 +242,7 @@ def test_apply_touches_missing_files_and_waits_for_the_bridge(monkeypatch, tmp_p
     assert sorted(couch.docs) == ["Projects/game/a.md", "Projects/game/b.md", "Projects/game/c.md"]
 
 
-def test_a_file_the_bridge_never_uploads_is_reported_with_exit_code_1(monkeypatch, tmp_path, capsys):
+def test_a_file_the_sync_never_uploads_is_reported_with_exit_code_1(monkeypatch, tmp_path, capsys):
     notes = tmp_path / "notes"
     _old_mtime(_mirror_file(notes, "Projects/game/a.md", b"hello"))
     couch = FakeCouch([], notes_dir=notes, never_uploads=("Projects/game/a.md",))
@@ -442,7 +442,44 @@ def test_files_in_the_vault_root_are_reported_and_repaired_like_a_folder(monkeyp
     assert "new-root.md" in couch.docs, "the missing root file was uploaded"
 
 
+def test_the_marker_at_the_vault_root_is_not_drift_and_never_touched(monkeypatch, tmp_path):
+    """The sync's adoption marker is at the top of the vault on disk and never in the database (hidden
+    files are not synced): without excluding it, the scheduled --all --json check reports missing: 1
+    forever, and --all --apply waits out the batch timeout for a document that never appears, so the
+    repair can never report clean."""
+    notes = _two_folder_vault(tmp_path)
+    marker = notes / nr.NOTES_ROOT_MARKER
+    marker.write_text("root-id\n", encoding="utf-8")
+    mtime_before = marker.stat().st_mtime_ns
+    docs = [_doc("Projects/x/kept.md", 5), _doc("Projects/x/new.md", 5), _doc("Ideas/kept.md", 5)]
+    couch = FakeCouch(docs, notes_dir=notes)
+
+    assert _run_all(monkeypatch, tmp_path, couch, "--json") == 0, "the marker is not drift"
+    assert _run_all(monkeypatch, tmp_path, couch, "--apply", "--backup-dir", str(tmp_path / "backup")) == 0, \
+        "the repair reports clean when only the marker differs"
+    assert marker.stat().st_mtime_ns == mtime_before, "--apply must not touch the marker"
+    assert nr.NOTES_ROOT_MARKER not in couch.docs
+
+
 def test_mirror_files_of_the_root_lists_only_the_files_directly_in_it(tmp_path):
     _mirror_file(tmp_path, "top.md", b"abc")
     _mirror_file(tmp_path, "Projects/x/deep.md", b"abcd")
     assert nr.mirror_files(tmp_path, nr.ROOT_PREFIX) == {"top.md": 3}
+
+
+def test_mirror_files_of_the_root_skips_the_sync_marker(tmp_path):
+    """The adoption marker sits at the top of the vault and is never synced (hidden files are not), so
+    it is not a file of the mirror."""
+    _mirror_file(tmp_path, nr.NOTES_ROOT_MARKER, b"root-id\n")
+    _mirror_file(tmp_path, "top.md", b"abc")
+    assert nr.mirror_files(tmp_path, nr.ROOT_PREFIX) == {"top.md": 3}, \
+        "the marker would otherwise be drift on every run"
+
+
+def test_the_marker_name_tracks_the_one_the_sync_writes():
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from ordo.host import notes_sync
+    assert nr.NOTES_ROOT_MARKER == notes_sync.MARKER, \
+        "a rename in one place leaves the other counting the marker as a missing file"

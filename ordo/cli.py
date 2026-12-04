@@ -11,6 +11,7 @@
     ordo apply [--dry-run]      # the deploy: build, render, secrets, then recreate exactly what changed
     ordo secrets list|materialize|set|rotate|import   # the secret store (ordo/host/secret_store.py)
     ordo notes-drift            # one pass of the scheduled notes sync drift check (ordo/host/notes_drift.py)
+    ordo notes-sync             # sync the host's notes folder with CouchDB through LiveSync (ordo/host/notes_sync.py)
     ordo backup [--out DIR]     # the config + every stateful volume, to one archive (ordo/host/backup.py)
     ordo restore ARCHIVE        # put a backup back (refuses during a GPU lease)
 
@@ -250,6 +251,15 @@ def main(argv: list[str] | None = None) -> int:
     pnd_mode.add_argument("--install-schedule", action="store_true",
                           help="register the scheduled task that runs `ordo notes-drift` every few minutes")
     pnd.set_defaults(func=_handler("ordo.host.cli_stack", "cmd_notes_drift"))
+    # `notes-sync`: the host's notes folder as a LiveSync device (ordo/host/notes_sync.py). One pass runs
+    # the official CLI and supervises it; the scheduled task starts a pass every few minutes.
+    pns = sub.add_parser("notes-sync", help="sync the host's notes folder with the notes database (runs until stopped)")
+    pns.add_argument("--out", default="out", help="the config + rendered stack directory (default: out)")
+    pns.add_argument("--project", default="ordo", help="compose project name (default: ordo)")
+    pns.add_argument("--log", default=None, help="append this pass's output to this file")
+    pns.add_argument("--install-schedule", action="store_true",
+                     help="register the scheduled task that runs `ordo notes-sync` every few minutes")
+    pns.set_defaults(func=_handler("ordo.host.cli_stack", "cmd_notes_sync"))
     # `backup` / `restore`: the stack's state (config + named volumes) to one archive and back. Each
     # volume's method comes from its manifest's `backup:` declaration (ordo/render/backup_policy.py).
     # `--out` is where the archive goes, so the rendered stack directory is `--stack` here.

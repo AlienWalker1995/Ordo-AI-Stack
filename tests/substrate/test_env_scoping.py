@@ -80,8 +80,6 @@ SPEC: dict[str, set[str]] = {
               "HERMES_COMPRESSION_THRESHOLD_PERCENT"},
     # The official couchdb image's docker-entrypoint.sh creates the admin from COUCHDB_USER.
     "couchdb": {"COUCHDB_USER"},
-    # services/obsidian-livesync/entrypoint.sh (`:?` guards on all three).
-    "livesync-bridge": {"COUCHDB_USER", "COUCHDB_INTERNAL_URL", "LIVESYNC_DATABASE"},
 }
 
 

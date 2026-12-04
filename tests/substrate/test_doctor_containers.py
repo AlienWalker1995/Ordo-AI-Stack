@@ -19,13 +19,13 @@ def test_a_healthy_stack_has_no_problems():
 
 
 def test_every_failure_shape_is_a_problem():
-    rows = [_row("couchdb", health="unhealthy"), _row("livesync-bridge", state="restarting", health=None),
+    rows = [_row("couchdb", health="unhealthy"), _row("rag-ingestion", state="restarting", health=None),
             _row("searxng", state="exited", health=None, exit_code=137),
             _row("qdrant", state="exited", health=None, exit_code=0),
             _row("broken", state="dead", health=None)]
     assert doctor.container_problems(rows) == [
-        "broken is dead", "couchdb is unhealthy", "livesync-bridge is restarting",
-        "qdrant is stopped", "searxng exited with code 137"]
+        "broken is dead", "couchdb is unhealthy", "qdrant is stopped",
+        "rag-ingestion is restarting", "searxng exited with code 137"]
 
 
 def test_finished_one_shots_and_one_off_runs_are_not_problems():

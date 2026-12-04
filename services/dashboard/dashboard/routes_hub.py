@@ -23,7 +23,7 @@ async def services():
     client = _get_http_client()
 
     # Container state/health from ops-controller (docker.sock). The ONLY liveness signal for the
-    # headless background workers (worker, rag-ingestion, livesync-bridge) that expose no HTTP
+    # headless background workers (worker, rag-ingestion) that expose no HTTP
     # `check` — without it their card would show a neutral "unknown". Fetched ONCE here (not per
     # service) and merged into the check:None branch below. Fails soft: if the control plane is down
     # or the token is unset, those services fall back to "unknown", never a false-red.

@@ -28,7 +28,7 @@ EXPECTED_SERVICE_PLUGINS = {
     "rag", "open-webui",                                   # ported CPU-ok services
     "searxng-web", "hermes-dashboard", "edge",
     "ltx-trainer",                                        # LoRA trainer (sole trainer since 2026-07-24)
-    "obsidian-livesync",                                 # cross-device Obsidian notes sync (CouchDB LiveSync + bridge)
+    "obsidian-livesync",                                 # cross-device Obsidian notes sync (CouchDB LiveSync + host folder device)
     "inference-engine-cpu",                                      # CPU LLM fallback (needs 24GB RAM, no GPU); dormant behind the cpu-fallback profile
 }
 # memory-vault is a post-parity add (file-based markdown-memory MCP). comfyui / orchestration are

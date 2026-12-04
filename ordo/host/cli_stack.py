@@ -19,7 +19,20 @@ from ..render.config import Source
 from ..render.engine import DEFAULT_PLUGINS_DIR, render
 from ..render.image_tags import load_record
 from ..render.plugins import PluginRegistry
-from . import apply, backup, bringup, cli_render, cli_secrets, deploy, fetch, images, notes_drift, parity, preflight
+from . import (
+    apply,
+    backup,
+    bringup,
+    cli_render,
+    cli_secrets,
+    deploy,
+    fetch,
+    images,
+    notes_drift,
+    notes_sync,
+    parity,
+    preflight,
+)
 
 
 def _local_images() -> set[str]:  # pragma: no cover - shells to docker
@@ -361,6 +374,24 @@ def cmd_notes_drift(args: argparse.Namespace) -> int:
             return notes_drift.run_once(out, args.project, force=args.force, now=time.time())
 
     return _run_logged(args.log, "ordo notes-drift", one_pass)
+
+
+def cmd_notes_sync(args: argparse.Namespace) -> int:
+    """`ordo notes-sync`: one pass of the notes folder sync (ordo/host/notes_sync.py)."""
+    out = Path(args.out)
+    if args.install_schedule:
+        return notes_sync.install_schedule(out=out.resolve(), project=args.project)
+
+    def one_pass() -> int:
+        lock_path = out / notes_sync.COMMAND / "lock"
+        lock = deploy.acquire_lock(lock_path)
+        if lock is None:
+            print(f"another `ordo notes-sync` holds {lock_path}")
+            return 0
+        with lock:
+            return notes_sync.run_once(out)
+
+    return _run_logged(args.log, "ordo notes-sync", one_pass)
 
 
 def cmd_build(args: argparse.Namespace) -> int:

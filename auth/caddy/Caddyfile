@@ -245,13 +245,46 @@
     # ---- CouchDB — Obsidian Self-hosted LiveSync sync endpoint ----
     # Bypasses Google SSO: the Obsidian LiveSync clients (iOS/Mac/PC) are not browsers and can't do
     # the interactive OAuth dance — they authenticate to CouchDB directly with Basic auth, which
-    # CouchDB enforces (require_valid_user, set by the bridge). On :443 so it rides Tailscale Funnel
+    # CouchDB enforces (require_valid_user, written into its config when it starts). The host's own folder sync, a native
+    # process, uses this same route and login. On :443 so it rides Tailscale Funnel
     # for off-tailnet sync. Fauxton (/_utils, the admin UI) is blocked outright — it must never be
     # internet-reachable; LiveSync needs only the data/session/changes APIs. LiveSync server URI =
     # https://<host>/couchdb (handle_path strips the /couchdb prefix so CouchDB sees /<db>, /_session…).
-    @couchdb_admin path /couchdb/_utils /couchdb/_utils/*
+    # The admin API is refused as well: /_node (and /_config under it), /_all_dbs, the cluster and replication
+    # endpoints. The admin login can rewrite CouchDB's settings there, and this route is reachable from
+    # wherever the edge is (Tailscale, a LAN with CADDY_BIND=0.0.0.0). A source range cannot tell the host
+    # from a stranger: Docker Desktop shows Caddy every published-port connection as coming from the
+    # bridge gateway. CouchDB's settings are written by its own entrypoint at start instead, and nothing
+    # LiveSync does (data, _session, _changes, _local, _bulk_docs, _all_docs of one database) is here.
+    @couchdb_admin path /couchdb/_utils /couchdb/_utils/* /couchdb/_node /couchdb/_node/* /couchdb/_config /couchdb/_config/* /couchdb/_all_dbs /couchdb/_dbs_info /couchdb/_membership /couchdb/_cluster_setup /couchdb/_replicate /couchdb/_scheduler /couchdb/_scheduler/* /couchdb/_active_tasks /couchdb/_restart /couchdb/_reload_query_servers /couchdb/_revs_limit /couchdb/*/_revs_limit
     handle @couchdb_admin {
         respond "Forbidden" 403
+    }
+    # /_replicator is the replication-job database: a document written there makes CouchDB copy a database to
+    # any URL the document names. Only the creation of the database itself (PUT /_replicator, which `ordo
+    # notes-sync` does for the system databases) passes; any document under it, and every other method, is refused.
+    @couchdb_replication {
+        path /couchdb/_replicator /couchdb/_replicator/*
+        not {
+            method PUT
+            path /couchdb/_replicator
+        }
+    }
+    handle @couchdb_replication {
+        respond "Forbidden" 403
+    }
+    # Defense in depth: CouchDB refuses anonymous requests itself (require_valid_user, written into its config
+    # at start), and this route refuses a request that carries no Authorization header at all before it reaches
+    # CouchDB. Left open: /_up (the health probe) and OPTIONS (a browser's CORS preflight carries no credentials).
+    @couchdb_anonymous {
+        path /couchdb/*
+        not header Authorization *
+        not method OPTIONS
+        not path /couchdb/_up
+    }
+    handle @couchdb_anonymous {
+        header WWW-Authenticate `Basic realm="couchdb"`
+        respond "Unauthorized" 401
     }
     handle_path /couchdb/* {
         reverse_proxy couchdb:5984
