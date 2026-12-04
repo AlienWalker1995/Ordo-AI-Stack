@@ -283,7 +283,7 @@ def render_litellm_keys(consumers: list[tuple[str, dict[str, Any]]],
 # The CPU fallback (services/inference-engine-cpu) and the weights it loads when `site:` names none. The same
 # default is in its manifest and in model-gateway's entrypoint (tests/substrate/test_cpu_fallback_window.py).
 CPU_FALLBACK_PLUGIN = "inference-engine-cpu"
-CPU_FALLBACK_DEFAULT_FILE = "Qwen3.8-35B-A3B-Distill-IQ4_XS.gguf"
+CPU_FALLBACK_DEFAULT_FILE = "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf"
 _GIB = 1024 ** 3
 
 
@@ -312,7 +312,11 @@ def _cpu_fallback_window(catalog: Catalog, env: dict[str, str], window: int,
             f"model, so it would reject the conversations the GPU accepts. Set "
             f"overrides.inference-engine-gpu.ctx_size to {entry.ctx_default} or less, or disable {CPU_FALLBACK_PLUGIN}.")
     kv_gb = window * entry.kv_kb_per_token * 1024 / _GIB if entry.kv_kb_per_token else None
-    weights_gb = entry.size_bytes / _GIB if entry.size_bytes else None
+    # The RAM the weights hold: the measured figure when the entry declares one, else the file size.
+    if entry.resident_gb is not None:
+        weights_gb = entry.resident_gb
+    else:
+        weights_gb = entry.size_bytes / _GIB if entry.size_bytes else None
     return ({"model": entry.id, "file": file, "ctx_size": window, "trained_ctx": entry.ctx_default,
              "kv_gb": round(kv_gb, 2) if kv_gb is not None else None,
              "weights_gb": round(weights_gb, 2) if weights_gb is not None else None}, [])

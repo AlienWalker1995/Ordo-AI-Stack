@@ -134,7 +134,7 @@ def test_the_whole_stack_needs_the_chat_cpu_fallback_and_embed_models(tmp_path):
     needed = fetch.required_model_files(doc, env, list(doc["services"]))
     files = {n.file for n in needed if not n.optional}
     assert env["LLAMACPP_MODEL"] in files
-    assert "Qwen3.8-35B-A3B-Distill-IQ4_XS.gguf" in files                   # inference-engine-cpu
+    assert "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf" in files                   # inference-engine-cpu
     assert "embeddinggemma-2-Q8_0.gguf" in files                # inference-engine-embed
 
 
@@ -472,6 +472,37 @@ def test_a_projector_is_a_downloadable_entry_but_never_a_chat_model():
     assert catalog.get("m-mmproj") is None
     assert [m.id for m in catalog.models] == ["m"]
     assert [m.file for m in catalog.files_of(catalog.get("m"))] == ["m.gguf", "m-vision.gguf"]
+
+
+# ── MTP heads: a separate draft GGUF, pinned and fetched like a projector ────
+
+def _with_mtp_head(mtp: dict | None = None) -> Model:
+    spec = {"file": "m-mtp.gguf", "source": "https://example.test/repo/resolve/main/mtp-Q8_0.gguf",
+            "sha256": HELLO_SHA, "size_bytes": 2_000_000_000}
+    return Model.from_dict({"id": "m", "file": "m.gguf", "source": "https://example.test/m.gguf",
+                            "sha256": HELLO_SHA, "requires": {"vram_gb": 1}, "mtp": spec if mtp is None else mtp})
+
+
+def test_an_mtp_head_is_a_downloadable_entry_but_never_a_chat_model():
+    catalog = Catalog([_with_mtp_head()])
+    head = catalog.by_file("m-mtp.gguf")
+    assert head is not None and head.id == "m-mtp"
+    assert head.sha256 == HELLO_SHA and head.size_bytes == 2_000_000_000
+    assert catalog.get_entry("m-mtp") == head
+    assert catalog.get("m-mtp") is None
+    assert [m.file for m in catalog.files_of(catalog.get("m"))] == ["m.gguf", "m-mtp.gguf"]
+
+
+@pytest.mark.parametrize("missing", ["file", "source", "sha256"])
+def test_an_mtp_entry_must_pin_file_source_and_sha256(missing):
+    spec = {"file": "m-mtp.gguf", "source": "https://example.test/mtp-Q8_0.gguf", "sha256": HELLO_SHA}
+    del spec[missing]
+    with pytest.raises(ValueError, match=missing):
+        _with_mtp_head(spec)
+
+
+def test_a_model_without_an_mtp_entry_has_no_head():
+    assert Model.from_dict({"id": "m", "file": "m.gguf"}).mtp_head is None
 
 
 def test_the_live_models_projector_is_pinned_to_its_upstream_file():

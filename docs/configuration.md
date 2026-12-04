@@ -279,7 +279,7 @@ In `ordo.yaml`, point the chat service at the pinned upstream CUDA build (the `C
 ```yaml
 overrides:
   inference-engine-gpu:
-    image: ghcr.io/ggml-org/llama.cpp:server-cuda12-b11552@sha256:9d835c2febd6f09a0aafb30e9c1b29a67a49923b67075993551ab4593d84491f
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda12-v1.1.1@sha256:e401af28fa80f68225d6190cec7e7d4c2743bb14cbfa0ec201a36abf12a4a620
 ```
 Re-render, then from the repo root: `ordo recreate inference-engine-gpu` (refused while a GPU lease has it evicted). This drops the two hybrid/recurrent patches above, so a `qwen35`-arch model may no longer load on it.
 
@@ -305,19 +305,21 @@ There is one chat window. The GPU backend (`LLAMACPP_CTX_SIZE`), the CPU fallbac
 
 The render proves the fallback can serve that window instead of assuming it:
 
-- The fallback's catalog entry (`support_models`, `qwen3.8-35b-a3b-distill-cpu-iq4xs`) declares its trained window (`ctx_default: 262144`, from the GGUF header) and its KV rate (`kv_kb_per_token: 10.625`: 10 full-attention layers x 2 KV heads x 256, q8_0).
+- The fallback's catalog entry (`support_models`, `qwen4-35b-a3b-uncensored-cpu-q4km`) declares its trained window (`ctx_default: 1048576`, from the GGUF header) and its KV rate (`kv_kb_per_token: 15.4`, measured at q8_0 as the growth in resident memory between two windows).
 - A chat window larger than the fallback's trained window is a render error that names both windows and the fix (`overrides.inference-engine-gpu.ctx_size` at or below the fallback's window, or disable `inference-engine-cpu`). It is never served by a silently smaller fallback.
 - Weights named by a `site: LLAMACPP_CPU_MODEL` that the catalog does not list render with a warning: their window is unchecked.
 - `out/manifest.json` (`cpu_fallback`) and `ordo doctor` (`windows :` line) show both windows and what the window costs the fallback in RAM.
 
-What a window costs the fallback (q8_0 KV, ~63 MiB of recurrent state on top, constant):
+What a window costs the fallback (q8_0 KV at 15.4 KiB per token; the weights hold 15.7 GiB with the projector and the MTP head, because the 33.5 GiB file's n-gram table is read from disk on demand):
 
-| Window | KV | Weights | Measured resident |
+| Window | KV | Weights resident | Resident in total |
 |---|---|---|---|
-| 106,496 | 1.08 GiB | 18.28 GiB | 20.1 GiB |
-| 262,144 | 2.66 GiB | 18.28 GiB | 21.2 GiB |
+| 8,192 | 0.12 GiB | 15.7 GiB | 15.9 GiB (measured) |
+| 200,192 | 2.94 GiB | 15.7 GiB | 18.7 GiB (measured) |
+| 262,144 | 3.85 GiB | 15.7 GiB | 19.6 GiB (computed) |
+| 1,048,576 | 15.4 GiB | 15.7 GiB | 31.1 GiB (computed) |
 
-On the reference host (Docker VM 102 GiB, ~61 GiB available with the fallback already resident at 106,496) the 262,144 window costs about 1.1 GiB more, so the fallback runs at the full window.
+The prompt cache (`--cache-ram 8192`) adds up to 8 GiB as it fills: 27.0 GiB was measured after use at the 200,192 window.
 
 The window is an allocation, not per-request work: llama.cpp prefills only the tokens sent. A cold failover still has to prefill the whole conversation on CPU, measured at about 25 tokens/s on long conversations (measured with the previous Qwen3.6 UD-Q4_K_M weights at 512-token batches), so a conversation much past ~45k tokens does not finish its first fallback turn inside the gateway's 1800 s timeout. That timeout is a visible error, not a truncation; it is a property of CPU prefill, not of the window.
 

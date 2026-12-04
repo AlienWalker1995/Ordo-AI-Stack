@@ -11,6 +11,7 @@ serve is a render error naming both windows and the fix, never a silently smalle
 """
 from __future__ import annotations
 
+import dataclasses
 import re
 from pathlib import Path
 
@@ -31,6 +32,10 @@ PROFILE_5090 = {"gpus": [{"name": "RTX 5090", "vram_gb": 32, "compute_cap": "12.
                 "ram_gb": 128, "cpu_cores": 48, "platform": "Linux"}
 
 FULL_WINDOW = 262144
+# qwen4exp.context_length in the fallback's GGUF header
+FALLBACK_TRAINED_WINDOW = 1048576
+# The fallback's measured KV rate (catalog kv_kb_per_token), in bytes per token.
+FALLBACK_KV_BYTES_PER_TOKEN = 15.4 * 1024
 GIB = 1024 ** 3
 
 
@@ -49,12 +54,10 @@ def _fallback_entry():
 
 def test_the_fallback_entry_declares_its_trained_window_and_kv_rate():
     entry = _fallback_entry()
-    assert entry is not None and entry.id == "qwen3.8-35b-a3b-distill-cpu-iq4xs"
-    # qwen35moe.context_length in the GGUF header
-    assert entry.ctx_default == FULL_WINDOW
-    # 10 full-attention layers (40 blocks, full_attention_interval 4) x 2 KV heads x 256 (K) + 256 (V),
-    # at q8_0's 34 bytes per 32 values: 10 * 2 * 512 * 34 / 32 = 10,880 bytes = 10.625 KiB per token.
-    assert entry.kv_kb_per_token == pytest.approx(10.625)
+    assert entry is not None and entry.id == "qwen4-35b-a3b-uncensored-cpu-q4km"
+    assert entry.ctx_default == FALLBACK_TRAINED_WINDOW
+    # Measured: resident memory at a 200,192 window minus at an 8,192 window, per token (q8_0 KV).
+    assert entry.kv_kb_per_token == pytest.approx(15.4)
 
 
 @pytest.mark.parametrize("path,pattern", [
@@ -79,12 +82,21 @@ def test_a_262k_window_reaches_every_consumer_including_the_fallback():
 
 def test_the_manifest_states_what_the_window_costs_the_fallback():
     fallback = _render(FULL_WINDOW).manifest()["cpu_fallback"]
-    assert fallback["model"] == "qwen3.8-35b-a3b-distill-cpu-iq4xs"
+    assert fallback["model"] == "qwen4-35b-a3b-uncensored-cpu-q4km"
     assert fallback["ctx_size"] == FULL_WINDOW
-    assert fallback["trained_ctx"] == FULL_WINDOW
-    # 262,144 tokens x 10,880 bytes = 2.66 GiB of KV; the weights are the pinned 19,627,788,160 bytes.
-    assert fallback["kv_gb"] == pytest.approx(FULL_WINDOW * 10880 / GIB, abs=0.01)
-    assert fallback["weights_gb"] == pytest.approx(19627788160 / GIB, abs=0.01)
+    assert fallback["trained_ctx"] == FALLBACK_TRAINED_WINDOW
+    # 262,144 tokens x 15.4 KiB = 3.85 GiB of KV. The weights are what they hold in RAM (the entry's
+    # measured resident_gb), not the 33.5 GiB file: its n-gram table is read from disk on demand.
+    assert fallback["kv_gb"] == pytest.approx(FULL_WINDOW * FALLBACK_KV_BYTES_PER_TOKEN / GIB, abs=0.01)
+    assert fallback["weights_gb"] == pytest.approx(15.7)
+
+
+def test_the_fallback_weights_are_the_file_size_when_no_resident_figure_is_declared(monkeypatch):
+    entry = _fallback_entry()
+    without = dataclasses.replace(entry, resident_gb=None)
+    monkeypatch.setattr(CATALOG, "by_file", lambda file: without)
+    fallback = _render(FULL_WINDOW).manifest()["cpu_fallback"]
+    assert fallback["weights_gb"] == pytest.approx(36007915296 / GIB, abs=0.01)
 
 
 def test_no_fallback_section_when_the_fallback_is_not_rendered():
@@ -97,16 +109,16 @@ def test_no_fallback_section_when_the_fallback_is_not_rendered():
 
 def test_a_window_past_the_fallback_trained_window_is_a_render_error():
     with pytest.raises(ValueError) as e:
-        _render(2 * FULL_WINDOW)
+        _render(2 * FALLBACK_TRAINED_WINDOW)
     message = str(e.value)
-    assert f"{2 * FULL_WINDOW:,}" in message and f"{FULL_WINDOW:,}" in message
-    assert "qwen3.8-35b-a3b-distill-cpu-iq4xs" in message
+    assert f"{2 * FALLBACK_TRAINED_WINDOW:,}" in message and f"{FALLBACK_TRAINED_WINDOW:,}" in message
+    assert "qwen4-35b-a3b-uncensored-cpu-q4km" in message
     assert "overrides.inference-engine-gpu.ctx_size" in message
 
 
 def test_the_same_window_renders_when_no_fallback_is_enabled():
-    rc = _render(2 * FULL_WINDOW, plugins=())
-    assert rc.ctx_size == 2 * FULL_WINDOW
+    rc = _render(2 * FALLBACK_TRAINED_WINDOW, plugins=())
+    assert rc.ctx_size == 2 * FALLBACK_TRAINED_WINDOW
 
 
 def test_an_uncatalogued_fallback_model_is_a_visible_warning():
@@ -126,12 +138,12 @@ def test_doctor_bundle_carries_both_windows():
                           "overrides": {"inference-engine-gpu": {"ctx_size": FULL_WINDOW}}}), CATALOG, REGISTRY)
     assert bundle["sizing"]["ctx_size"] == FULL_WINDOW
     assert bundle["sizing"]["cpu_fallback"]["ctx_size"] == FULL_WINDOW
-    assert bundle["sizing"]["cpu_fallback"]["trained_ctx"] == FULL_WINDOW
+    assert bundle["sizing"]["cpu_fallback"]["trained_ctx"] == FALLBACK_TRAINED_WINDOW
 
 
 def test_doctor_window_line_names_both_windows_and_the_kv_cost():
     line = doctor.window_line(_render(FULL_WINDOW))
-    assert line == "windows : chat 262,144; cpu-fallback 262,144 (trained 262,144; KV 2.7 GiB + weights 18.3 GiB)"
+    assert line == "windows : chat 262,144; cpu-fallback 262,144 (trained 1,048,576; KV 3.9 GiB + weights 15.7 GiB)"
 
 
 def test_doctor_window_line_without_a_fallback():

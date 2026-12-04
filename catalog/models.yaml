@@ -453,35 +453,48 @@ models:
 # (`${LLAMACPP_CPU_MODEL:-...}` in services/inference-engine-cpu, `${LLAMACPP_EMBED_MODEL:-...}` in
 # services/rag). sha256 = the Hugging Face LFS oid of each file.
 support_models:
-  - id: qwen3.8-35b-a3b-distill-cpu-iq4xs
-    # Qwen3.8 reasoning distilled into Qwen3.6-35B-A3B by empero-ai (Apache-2.0), IQ4_XS. Pinned to
-    # the repo commit; stored under a model-specific name (upstream: Qwen3.8-35B-A3B-IQ4_XS.gguf).
-    name: Qwen3.8 35B A3B Distill (IQ4_XS), CPU fallback
+  - id: qwen4-35b-a3b-uncensored-cpu-q4km
+    # Qwen4-35B-A3B with its refusals removed by directional ablation (OpenUncensored, Apache-2.0),
+    # Q4_K_M. Pinned to the repo commit. Needs the qwen4exp architecture: llama.cpp v1.1.1 (build 12977).
+    name: Qwen4 35B A3B Uncensored (Q4_K_M), CPU fallback
     backend: llama.cpp
-    file: Qwen3.8-35B-A3B-Distill-IQ4_XS.gguf
-    source: https://huggingface.co/empero-ai/Qwen3.8-35B-A3B-Distill-GGUF/resolve/b1f9d1dcc3de8aa867669b0ab919384aeeb9b8d5/Qwen3.8-35B-A3B-IQ4_XS.gguf
-    # 19,627,788,160 bytes.
-    sha256: b645af45431ef9b41f43cae51c9323b2d0ca84f23031d483d2105c643ae58d65
-    size_bytes: 19627788160
-    # The distill's own F16 vision projector, so images keep working while the fallback serves.
-    # Stored under a model-specific name (upstream: mmproj-Qwen3.8-35B-A3B-F16.gguf); sha256 = its HF
-    # LFS oid. services/inference-engine-cpu passes it as --mmproj (tests/substrate/test_cpu_fallback_vision.py).
+    file: Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf
+    source: https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/resolve/81a0b3d826fcfb27cdc3a04ee91df94218a451d7/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf
+    # 36,007,915,296 bytes on disk. About half is the 20B-parameter n-gram embedding table, which
+    # llama.cpp reads from disk on demand (--lazy-mode auto) instead of holding it in RAM.
+    sha256: 15de1f950864ffa55ab2dcfe1da06addb69cff87e83538afed2165024d329e05
+    size_bytes: 36007915296
+    # The model's own BF16 vision projector, so images keep working while the fallback serves.
+    # Stored under a model-specific name (upstream: mmproj-Qwen4-35B-A3B-Uncensored-BF16.gguf); sha256 =
+    # its HF LFS oid. services/inference-engine-cpu passes it as --mmproj (tests/substrate/test_cpu_fallback_vision.py).
     mmproj:
-      file: Qwen3.8-35B-A3B-Distill-mmproj-F16.gguf
-      source: https://huggingface.co/empero-ai/Qwen3.8-35B-A3B-Distill-GGUF/resolve/b1f9d1dcc3de8aa867669b0ab919384aeeb9b8d5/mmproj-Qwen3.8-35B-A3B-F16.gguf
-      sha256: 4381cb5110074396c2c7b39221fffae0c31886aa95b674de8e103d97edf58b94
-      size_bytes: 899283520
-    requires: { vram_gb: 0, ram_gb: 25, cpu_ok: true }
+      file: Qwen4-35B-A3B-Uncensored-mmproj-BF16.gguf
+      source: https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/resolve/81a0b3d826fcfb27cdc3a04ee91df94218a451d7/mmproj-Qwen4-35B-A3B-Uncensored-BF16.gguf
+      sha256: b655d0bee61dd8c7832840d775fc184bf264d606412f1bf19967b5fd2416fead
+      size_bytes: 902822528
+    # The multi-token prediction head, a separate GGUF for this model (upstream:
+    # mtp-Qwen4-35B-A3B-Uncensored-Q8_0.gguf). services/inference-engine-cpu passes it as
+    # --spec-draft-model for --spec-type draft-mtp.
+    mtp:
+      file: Qwen4-35B-A3B-Uncensored-mtp-Q8_0.gguf
+      source: https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/resolve/81a0b3d826fcfb27cdc3a04ee91df94218a451d7/mtp-Qwen4-35B-A3B-Uncensored-Q8_0.gguf
+      sha256: 44d2cfd56bbfc06edadb1252c1cac610a91fd341d169e42ee2e3b831b3d599c3
+      size_bytes: 2018664608
+    # Measured on a 24-thread host (2026-12-04): 15.9GiB of anonymous memory at an 8,192 window and
+    # 18.7GiB at 200,192, 27.0GiB after use with the 8GiB prompt cache filling. ram_gb is the sizer's
+    # estimate for this entry; the host gate for running the fallback at all is the plugin's own
+    # `requires.ram_gb` (services/inference-engine-cpu/plugin.yaml), which also covers the caches.
+    requires: { vram_gb: 0, ram_gb: 30, cpu_ok: true }
+    # What the weights hold in RAM (with the projector and the MTP head): the 15.9GiB above minus that
+    # window's KV. The file is 33.5GiB, but its n-gram table stays on disk.
+    resident_gb: 15.7
     # The fallback serves the chat model's whole window (LLAMACPP_CPU_CTX = LLAMACPP_CTX_SIZE), so the
     # render checks that window against these two and refuses one the fallback cannot hold.
-    # ctx_default: the window it was trained for (qwen35moe.context_length in the GGUF header).
-    ctx_default: 262144
-    # Hybrid attention (qwen35moe): only every 4th of the 40 blocks is full attention, with 2 KV heads of
-    # 256 for K and V. At q8_0 (34 bytes per 32 values): 10 * 2 * 512 * 34 / 32 = 10,880 bytes per token,
-    # 1.08GiB at 106,496 tokens and 2.66GiB at 262,144. The 30 linear-attention blocks add ~63MiB of
-    # recurrent state that does not grow with the window. Measured beside it (this model,
-    # 2048-token batches): 20.1GiB resident at 106,496, 21.2GiB at the full 262,144 window.
-    kv_kb_per_token: 10.625
+    # ctx_default: the window it was trained for (qwen4exp.context_length in the GGUF header).
+    ctx_default: 1048576
+    # Measured, not derived: resident memory grew 2,965,792 kB between the 8,192 and 200,192 windows
+    # (q8_0 KV), 15.4 KiB per token: 2.9GiB at 200,192 tokens, 15.4GiB at the full 1,048,576.
+    kv_kb_per_token: 15.4
 
   - id: embeddinggemma-2-q8
     name: EmbeddingGemma 2 (Q8_0), embeddings
