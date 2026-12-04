@@ -9,6 +9,7 @@ import os
 import re
 import signal
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -302,10 +303,15 @@ def test_a_sigterm_to_the_supervisor_stops_the_cli_and_exits_with_zero():
         def __init__(self):
             super().__init__()
             self.waits = 0
+            self.term_handler = None
+            self.break_handler = None
 
         def wait(self, timeout=None):
             self.waits += 1
             if self.waits == 2:   # the first tick passes clean; the hard stop arrives mid-wait
+                self.term_handler = signal.getsignal(signal.SIGTERM)
+                sig_break = getattr(signal, "SIGBREAK", None)
+                self.break_handler = signal.getsignal(sig_break) if sig_break is not None else None
                 os.kill(os.getpid(), signal.SIGTERM)
             return super().wait(timeout)
 
@@ -316,6 +322,45 @@ def test_a_sigterm_to_the_supervisor_stops_the_cli_and_exits_with_zero():
                              check_interval=1, sleep=lambda s: None)
     assert stopped.value.code == 0, "a stop of the pass is a stop on purpose, not a failure"
     assert cli.stopped_gracefully and not cli.killed, "the CLI is asked to close its own database before we go"
+    assert callable(cli.term_handler), "the handler installed for SIGTERM is the one that stops the CLI"
+    if hasattr(signal, "SIGBREAK"):   # where CPython defines Ctrl+Break it must reach the same stop path
+        assert cli.break_handler is cli.term_handler, (
+            "unhandled, CPython would terminate the process instead of asking anyone")
+
+
+def test_a_platform_that_exposes_sigbreak_stops_the_pass_on_it_too(monkeypatch):
+    """Where CPython exposes SIGBREAK (always on Windows), a Ctrl+Break to the pass must stop the CLI
+    and exit 0 like a SIGTERM. Proven against the real signal machinery through a stand-in constant
+    (29, Linux's otherwise-unused SIGIO slot; the code under test installs it and restores it, so no
+    other test sees it), because this build of the interpreter lacks the name itself."""
+    sig_break = 29
+
+    class _Signaled(_LiveCli):
+        def __init__(self):
+            super().__init__()
+            self.waits = 0
+            self.break_handler = None
+
+        def wait(self, timeout=None):
+            self.waits += 1
+            if self.waits == 2:   # the hard stop arrives mid-wait
+                self.break_handler = signal.getsignal(sig_break)
+                os.kill(os.getpid(), sig_break)
+            return super().wait(timeout)
+
+    shim = types.SimpleNamespace(**vars(signal))
+    shim.SIGBREAK = sig_break
+    monkeypatch.setattr(notes_sync, "signal", shim)
+    cli = _Signaled()
+
+    with pytest.raises(SystemExit) as stopped:
+        notes_sync.supervise(["cli"], Path("log"), lambda: None, spawn=lambda argv, log: cli,
+                             check_interval=1, sleep=lambda s: None)
+    assert stopped.value.code == 0, "a stop of the pass is a stop on purpose, not a failure"
+    assert cli.stopped_gracefully and not cli.killed, "the CLI is asked to close its own database before we go"
+    assert callable(cli.break_handler), "SIGBREAK was registered for the same stop path"
+    assert signal.getsignal(sig_break) == signal.SIG_DFL, \
+        "the previous handler is restored when the pass ends"
 
 
 def test_stop_gives_windows_a_console_break_not_a_hard_kill(monkeypatch):

@@ -121,10 +121,12 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
   does not exist`) and the supervisor reports it. While running, removing the folder deletes
   nothing in the database.
 - **The folder exists but is not the vault** (an unmounted drive, a swapped-in empty folder): this is
-  the case the CLI cannot see, because an empty folder reads as "every file was deleted". Before every
-  start `ordo notes-sync` checks `notes/.ordo-notes-root` against the id recorded in
-  `out/notes-sync/state.json`. No marker or another id: nothing is started and nothing is sent.
-  Hidden files are never synced, so the marker stays on the host.
+  the case the CLI cannot see, because an empty folder reads as "every file was deleted" and its watcher
+  would push that mass deletion to every device. `ordo notes-sync` therefore checks
+  `notes/.ordo-notes-root` against the id recorded in `out/notes-sync/state.json` before every start and
+  on every check tick while the CLI runs. No marker or another id: nothing is started; a folder swapped
+  mid-run stops the CLI and ends the pass until the next scheduled tick (the log says
+  `stopping the CLI:`). Hidden files are never synced, so the marker stays on the host.
 - **Conflicts** (a file edited on two devices, or a file edited on one device while its folder is moved
   or the file renamed on another) leave two revisions of the file in the database. The Obsidian plugin
   settles them in its own conflict dialog on each device. The host CLI daemon has no conflict handler and
@@ -153,8 +155,12 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
 - **Stopping**: the supervisor asks the CLI to shut down and waits up to 30 seconds for it to finish its
   writes and close its database (on Windows `CTRL_BREAK_EVENT`, which `ordo/host/notes_sync_stop.cjs` hands
   to the CLI's own shutdown handler; elsewhere `SIGTERM`). Only a CLI that does not exit in that time is
-  killed. Stop the scheduled task or press Ctrl+C in the foreground; ending the process from Task Manager
-  is a kill. Do not run a second CLI on `out/notes-sync/db/`: one process per database folder.
+  killed. The soft stops of the pass keep the CLI closed with it: Ctrl+C in the foreground, and a SIGTERM
+  or Ctrl+Break delivered to the supervisor itself (stopping the scheduled task), which first ask the CLI
+  to close its database before the pass exits. Ending only the supervisor's process from Task Manager
+  (`taskkill /F`) or letting it crash skips the request, and the pass lock releases with the dead process,
+  so the next tick would start a second CLI beside the orphaned one. Do not run a second CLI on
+  `out/notes-sync/db/`: one process per database folder.
 - **The first fetch is resumable**: the folder is adopted by one `fetch`, which can run for hours on a large
   database. The marker and `state.json` are written only after it succeeds. If the pass is interrupted
   (a reboot), the next pass finds the CLI's database without a recorded id, prints

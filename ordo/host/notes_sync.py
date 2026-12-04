@@ -346,8 +346,9 @@ def supervise(argv: Sequence[str], log: Path, root_check: Callable[[], str | Non
     before every start and on every tick while the CLI runs; when it stops being the vault the CLI is
     stopped and the pass ends with 1, exactly as the pre-start case does. Every `check_interval` the
     resolver looks for conflicts the daemon cannot settle; when there are some, the daemon is stopped
-    for the length of the settle pass and started again. A hard stop of this process (SIGTERM) reaches
-    the CLI first, so the next pass never finds an orphaned database on the same folder.
+    for the length of the settle pass and started again. A hard stop of this process (SIGTERM;
+    Ctrl+Break / SIGBREAK where CPython defines it) reaches the CLI first, so the next pass never finds
+    an orphaned database on the same folder.
     0 = stopped on purpose, 1 = gave up or the folder stopped being the vault."""
     fast_exits = 0
     backoff = 5.0
@@ -362,8 +363,15 @@ def supervise(argv: Sequence[str], log: Path, root_check: Callable[[], str | Non
             _stop(proc)
         sys.exit(0)
 
-    previous = signal.getsignal(signal.SIGTERM)
-    signal.signal(signal.SIGTERM, _on_stop)
+    # SIGBREAK is Ctrl+Break. Where CPython defines it (always on Windows, not every POSIX build) an
+    # unhandled one would terminate the pass without first stopping the CLI. Absent: no change.
+    signs = [signal.SIGTERM]
+    sig_break = getattr(signal, "SIGBREAK", None)   # Ctrl+Break; CPython defines it where the platform does
+    if sig_break is not None and sig_break not in signs:
+        signs.append(sig_break)
+    previous = {signum: signal.getsignal(signum) for signum in signs}
+    for signum in previous:
+        signal.signal(signum, _on_stop)
     try:
         while True:
             problem = root_check()
@@ -398,7 +406,8 @@ def supervise(argv: Sequence[str], log: Path, root_check: Callable[[], str | Non
             sleep(backoff)
             backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for signum, prev in previous.items():
+            signal.signal(signum, prev)
 
 
 STOP_GRACE_SECONDS = 30
