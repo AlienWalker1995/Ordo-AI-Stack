@@ -688,6 +688,89 @@ t_adopt_interrupted() {
   else result adopt-interrupted FAIL "$problems: $(tail -2 "$WORK/adopt-2.log" 2>/dev/null)"; fi
 }
 
+# The host folder run by `ordo notes-sync` over a vault device a also holds: sets OUT and HOST_VAULT, waits
+# until the daemon is active and the folder equals device a. Replaces the helpers that name device b's
+# folder and process; the caller puts them back with restore_helpers.
+product_pass_up() { # product_pass_up <file count>
+  fresh "echo seed > seed.md"
+  gen_files a bulk "$1"
+  wait_converged 600 >/dev/null || { echo "a and b differ before the test"; return 1; }
+  dev_kill b
+  OUT="$WORK/out"; HOST_VAULT="$WORK/memory-vault/notes"
+  rm -rf "$OUT" "$WORK/memory-vault"; mkdir -p "$OUT" "$HOST_VAULT"
+  printf 'NOTES_ENABLED=1\nEDGE_ENABLED=1\nDATA_PATH=%s\nMEMORY_VAULT_PATH=%s\nCOUCHDB_USER=%s\nLIVESYNC_DATABASE=%s\nCADDY_TAILNET_HOSTNAME=%s\n' \
+    "$(native "$WORK")" "$(native "$WORK/memory-vault")" "$CUSER" "$DB" "$EDGE_HOSTNAME" > "$OUT/.env"
+  printf 'COUCHDB_PASSWORD=%s\nLIVESYNC_E2EE_PASSPHRASE=%s\n' "$CPASS" "$PASSPHRASE" > "$OUT/secrets.env"
+  SAVED_VAULT=$(declare -f dev_vault); SAVED_PIDS=$(declare -f host_pids_of)
+  dev_vault() { if [ "$1" = b ]; then echo "$HOST_VAULT"; else echo "$(dev_dir "$1")/vault"; fi; }
+  host_pids_of() { powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { \$_.CommandLine -match 'notes-sync.db' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r'; }
+  (cd "$REPO" && nohup python -m ordo notes-sync --out "$(native "$OUT")" > "$WORK/pass.log" 2>&1 < /dev/null &)
+  local start; start=$(now)
+  until grep -q "LiveSync active" "$OUT/notes-sync/daemon.log" 2>/dev/null; do
+    [ $(($(now) - start)) -gt 600 ] && { echo "the host sync did not start"; return 1; }
+    sleep 3
+  done
+  wait_converged 120 >/dev/null || { echo "host folder and a differ"; return 1; }
+}
+
+pass_pids() {
+  powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -match 'ordo notes-sync' -and \$_.Name -match 'python' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r'
+}
+
+restore_helpers() {
+  for pid in $(pass_pids) $(host_pids_of b); do taskkill //PID "$pid" //F >/dev/null 2>&1; done
+  eval "$SAVED_VAULT"; eval "$SAVED_PIDS"
+  dev_kill b
+}
+
+# While the CLI runs, a folder that stops being the vault (emptied in place, as a restore over it does, or
+# swapped for a new empty folder) must stop the CLI within seconds, end the pass, and let no deletion reach
+# the database: the CLI reads an emptied folder as every file deleted.
+t_empty_swap_midrun() {
+  [ "$PLACEMENT" = host ] || { result empty-swap-midrun PASS "skipped: host placement only"; return; }
+  local variant detail="" problems="" files=${LSR_SWAP_FILES:-300}
+  for variant in emptied swapped; do
+    product_pass_up "$files" > "$WORK/up.msg" || { result empty-swap-midrun FAIL "$variant: $(cat "$WORK/up.msg")"; restore_helpers; return; }
+    read -r l0 d0 c0 <<<"$(db_counts)"
+    case "$variant" in
+      emptied) find "$HOST_VAULT" -mindepth 1 -delete ;;
+      swapped) mv "$HOST_VAULT" "$HOST_VAULT.away" && mkdir "$HOST_VAULT" ;;
+    esac
+    local start; start=$(now)
+    until grep -q "no longer the vault" "$WORK/pass.log"; do
+      [ $(($(now) - start)) -gt 60 ] && { problems="$problems $variant:not-stopped-in-60s"; break; }
+      sleep 1
+    done
+    local stopped=$(($(now) - start))
+    sleep 15   # anything the CLI had in flight would have reached the database by now
+    [ -z "$(host_pids_of b)" ] || problems="$problems $variant:cli-still-running"
+    [ -z "$(pass_pids)" ] || problems="$problems $variant:pass-still-running"
+    read -r l1 d1 c1 <<<"$(db_counts)"
+    [ "$d1" = "$d0" ] || problems="$problems $variant:deleted-$d0-to-$d1"
+    [ "$l1" = "$l0" ] || problems="$problems $variant:live-$l0-to-$l1"
+    [ "$(vexec a "find . -type f | wc -l")" -ge "$files" ] || problems="$problems $variant:device-a-lost-files"
+    detail="$detail [$variant: stopped after ${stopped}s, db live $l0->$l1 deleted $d0->$d1]"
+    restore_helpers
+  done
+  if [ -z "$problems" ]; then result empty-swap-midrun PASS "the CLI was stopped, the pass ended and no deletion reached the database:$detail"
+  else result empty-swap-midrun FAIL "$problems;$detail"; fi
+}
+
+# A hard stop of the supervisor (taskkill /F, a crash) cannot run its handlers: the CLI must go with it, or the
+# next scheduled pass starts a second CLI on the same database folder.
+t_supervisor_killed() {
+  [ "$PLACEMENT" = host ] || { result supervisor-killed PASS "skipped: host placement only"; return; }
+  product_pass_up 50 > "$WORK/up.msg" || { result supervisor-killed FAIL "$(cat "$WORK/up.msg")"; restore_helpers; return; }
+  local before; before=$(host_pids_of b | wc -l)
+  for pid in $(pass_pids); do taskkill //PID "$pid" //F >/dev/null 2>&1; done
+  local i=0
+  while [ -n "$(host_pids_of b)" ] && [ "$i" -lt 20 ]; do i=$((i + 1)); sleep 1; done
+  local left; left=$(host_pids_of b | wc -l)
+  restore_helpers
+  if [ "$before" -ge 1 ] && [ "$left" = 0 ]; then result supervisor-killed PASS "a hard stop of the supervisor ended the CLI too (running before: $before, left after ${i}s: $left)"
+  else result supervisor-killed FAIL "CLI processes before $before, left $left"; fi
+}
+
 # The product path: device b is run by `ordo notes-sync` itself (host placement only). It adopts a
 # folder, syncs with device a, comes back after its CLI is killed, and refuses a folder without its marker.
 t_notes_sync_command() {
@@ -946,7 +1029,7 @@ t_scheduled_resolve() {
 }
 
 # notes_sync_command stays last: it replaces the helpers that find a device's process and never puts them back.
-ALL="edge_route bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move resolve_noop scheduled_resolve graceful_stop adopt_interrupted notes_sync_command"
+ALL="edge_route bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move resolve_noop scheduled_resolve graceful_stop adopt_interrupted empty_swap_midrun supervisor_killed notes_sync_command"
 
 main() {
   trap '[ "${LSR_KEEP:-0}" = 1 ] || stack_down' EXIT

@@ -9,15 +9,13 @@ gone that are not.
 One scheduled task (`ordo notes-sync --install-schedule`, the same mechanism as `ordo deploy`) runs
 this command every TICK_MINUTES. A pass holds an OS lock while it runs, so a second pass finds the
 lock taken and ends at once; the pass that holds it supervises the CLI and starts it again when it
-exits. A stop of the pass reaches the CLI with it, so the next pass never finds an orphaned database.
-After a reboot the next tick starts it.
+exits. After a reboot the next tick starts it.
 
-The pass checks what the CLI cannot: that the folder is the vault, before each start and on every tick
-while the CLI runs. The CLI refuses a folder that does not exist and ignores a folder that vanishes
-while it runs, but it treats a folder that exists and is empty (a drive that did not mount, a folder
-swapped for a new one) as a folder whose files were all deleted. The marker file MARKER, written when
-the folder is first adopted and never synced (hidden files are not), is how the pass tells the vault
-from a stand-in.
+Before each start, and every ROOT_CHECK_SECONDS while the CLI runs, the pass checks what the CLI cannot: that the folder is the vault. The CLI refuses a
+folder that does not exist and ignores a folder that vanishes while it runs, but it treats a folder
+that exists and is empty (a drive that did not mount, a folder swapped for a new one) as a folder
+whose files were all deleted. The marker file MARKER, written when the folder is first adopted and
+never synced (hidden files are not), is how the pass tells the vault from a stand-in.
 
 The CLI daemon never settles a conflict (an edit against a move of the same file, or two edits). The
 supervisor looks for conflicts every few minutes and settles them with the CLI's own `resolve` command,
@@ -33,6 +31,7 @@ its log live in <out>/notes-sync/.
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
 import json
 import os
@@ -76,8 +75,8 @@ COUCHDB_SETTINGS: tuple[tuple[str, str, str], ...] = (
     ("cors", "headers", "accept, authorization, content-type, origin, referer"),
     ("httpd", "WWW-Authenticate", 'Basic realm="couchdb"'),
 )
-# The system databases LiveSync needs, created with the admin login; require_valid_user, set in
-# COUCHDB_SETTINGS, is what closes the server to everyone else.
+# The system databases and the notes database. What closes the server to anonymous requests is
+# require_valid_user in the settings above, applied before these are created.
 COUCHDB_DATABASES = ("_users", "_replicator", "_global_changes")
 
 
@@ -334,83 +333,62 @@ def _spawn(argv: Sequence[str], log: Path) -> subprocess.Popen[bytes]:
     stream = log.open("ab")
     # Windows can ask only a process of its own group to stop gracefully (CTRL_BREAK_EVENT, see _stop)
     group = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
-    return subprocess.Popen(list(argv), stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+    proc = subprocess.Popen(list(argv), stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                             creationflags=group)
+    _tie_to_this_process(proc)
+    return proc
 
 
 def supervise(argv: Sequence[str], log: Path, root_check: Callable[[], str | None], *,
               resolver: notes_resolve.Resolver | None = None, check_interval: float = notes_resolve.CHECK_INTERVAL_SECONDS,
               spawn: Spawn = _spawn, sleep: Callable[[float], None] = time.sleep,
               clock: Callable[[], float] = time.monotonic) -> int:
-    """Run the CLI and start it again when it exits, until it keeps failing fast. The folder is checked
-    before every start and on every tick while the CLI runs; when it stops being the vault the CLI is
-    stopped and the pass ends with 1, exactly as the pre-start case does. Every `check_interval` the
-    resolver looks for conflicts the daemon cannot settle; when there are some, the daemon is stopped
-    for the length of the settle pass and started again. A hard stop of this process (SIGTERM;
-    Ctrl+Break / SIGBREAK where CPython defines it) reaches the CLI first, so the next pass never finds
-    an orphaned database on the same folder.
-    0 = stopped on purpose, 1 = gave up or the folder stopped being the vault."""
+    """Run the CLI and start it again when it exits, until it keeps failing fast. The folder is
+    checked before every start. Every `check_interval` the resolver looks for conflicts the daemon cannot
+    settle; when there are some, the daemon is stopped for the length of the settle pass and started again.
+    While the CLI runs the folder is checked every ROOT_CHECK_SECONDS: a folder that stops being the vault
+    stops the CLI and ends the pass. A stop signal to this process (SIGTERM, Ctrl+Break) stops the CLI too.
+    0 = stopped on purpose, 1 = gave up or the folder is not the vault."""
     fast_exits = 0
     backoff = 5.0
-    live: list[subprocess.Popen[bytes] | None] = [None]
-
-    def _on_stop(_signum, _frame) -> None:
-        # The OS lock releases with the dead supervisor, so the CLI must close its own database before
-        # we go; the next pass would otherwise start a second CLI on the same database folder.
-        proc = live[0]
-        live[0] = None
-        if proc is not None:
+    while True:
+        problem = root_check()
+        if problem:
+            print(f"ordo notes-sync: not starting the CLI: {problem}", file=sys.stderr)
+            return 1
+        started = clock()
+        proc = spawn(argv, log)
+        try:
+            with _stop_on_signals():
+                code = _wait_for_exit(proc, resolver, check_interval, root_check, clock=clock)
+        except KeyboardInterrupt:
             _stop(proc)
-        sys.exit(0)
-
-    # SIGBREAK is Ctrl+Break. Where CPython defines it (always on Windows, not every POSIX build) an
-    # unhandled one would terminate the pass without first stopping the CLI. Absent: no change.
-    signs = [signal.SIGTERM]
-    sig_break = getattr(signal, "SIGBREAK", None)   # Ctrl+Break; CPython defines it where the platform does
-    if sig_break is not None and sig_break not in signs:
-        signs.append(sig_break)
-    previous = {signum: signal.getsignal(signum) for signum in signs}
-    for signum in previous:
-        signal.signal(signum, _on_stop)
-    try:
-        while True:
-            problem = root_check()
-            if problem:
-                print(f"ordo notes-sync: not starting the CLI: {problem}", file=sys.stderr)
+            return 0
+        except RootLost as lost:
+            # not a graceful stop: the CLI would finish pushing the deletions it has queued
+            proc.kill()
+            proc.wait()
+            print(f"ordo notes-sync: stopped the CLI, the folder is no longer the vault: {lost}", file=sys.stderr)
+            return 1
+        if code is None:   # stopped by the supervisor to settle conflicts: start again at once
+            continue
+        if clock() - started < FAST_EXIT_SECONDS:
+            fast_exits += 1
+            if fast_exits >= FAST_EXITS_BEFORE_GIVING_UP:
+                print(f"ordo notes-sync: the CLI exited {fast_exits} times within {FAST_EXIT_SECONDS:.0f}s (last "
+                      f"code {code}); giving up until the next scheduled pass. Log: {log}", file=sys.stderr)
                 return 1
-            started = clock()
-            proc = spawn(argv, log)
-            live[0] = proc
-            try:
-                code = _wait_for_exit(proc, resolver, check_interval, root_check)
-            except KeyboardInterrupt:
-                _stop(proc)
-                return 0
-            except _FolderSwapped as problem:
-                print(f"ordo notes-sync: stopping the CLI: {problem}; the pass ends until the next "
-                      f"scheduled tick", file=sys.stderr)
-                return 1
-            finally:
-                live[0] = None
-            if code is None:   # stopped by the supervisor to settle conflicts: start again at once
-                continue
-            if clock() - started < FAST_EXIT_SECONDS:
-                fast_exits += 1
-                if fast_exits >= FAST_EXITS_BEFORE_GIVING_UP:
-                    print(f"ordo notes-sync: the CLI exited {fast_exits} times within {FAST_EXIT_SECONDS:.0f}s (last "
-                          f"code {code}); giving up until the next scheduled pass. Log: {log}", file=sys.stderr)
-                    return 1
-            else:
-                fast_exits, backoff = 0, 5.0
-            print(f"ordo notes-sync: the CLI exited with code {code}; starting it again in {backoff:.0f}s", file=sys.stderr)
-            sleep(backoff)
-            backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
-    finally:
-        for signum, prev in previous.items():
-            signal.signal(signum, prev)
+        else:
+            fast_exits, backoff = 0, 5.0
+        print(f"ordo notes-sync: the CLI exited with code {code}; starting it again in {backoff:.0f}s", file=sys.stderr)
+        sleep(backoff)
+        backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
 
 
 STOP_GRACE_SECONDS = 30
+# How often the folder is checked against its marker while the CLI runs. The CLI treats an emptied folder as
+# a folder whose files were all deleted and sends the deletions at once, so this is kept short.
+ROOT_CHECK_SECONDS = 0.2
 
 
 def _stop(proc: subprocess.Popen[bytes]) -> None:
@@ -442,25 +420,25 @@ def _ask_to_stop(proc: subprocess.Popen[bytes]) -> bool:
     return True
 
 
-class _FolderSwapped(Exception):
-    """The folder stopped being the vault while the CLI was running on it (check_root names the case)."""
+class RootLost(Exception):
+    """The folder stopped being the vault while the CLI ran (the message says why)."""
 
 
 def _wait_for_exit(proc: subprocess.Popen[bytes], resolver: notes_resolve.Resolver | None, check_interval: float,
-                   root_check: Callable[[], str | None]) -> int | None:
+                   root_check: Callable[[], str | None], *, clock: Callable[[], float] = time.monotonic) -> int | None:
     """The CLI's exit code, or None when this stopped it to settle conflicts (the pass ran or was skipped).
-    Raises _FolderSwapped, having stopped the CLI, when the folder stops being the vault on a tick: its
-    watcher would otherwise read an empty stand-in as a mass deletion and push it to every device."""
+    Raises RootLost when the folder fails its check; the caller stops the CLI."""
+    next_conflict_check = clock() + check_interval
     while True:
         try:
-            return proc.wait(timeout=check_interval)
+            return proc.wait(timeout=ROOT_CHECK_SECONDS)
         except subprocess.TimeoutExpired:
             problem = root_check()
             if problem:
-                _stop(proc)
-                raise _FolderSwapped(problem) from None
-            if resolver is None:
+                raise RootLost(problem) from None
+            if resolver is None or clock() < next_conflict_check:
                 continue
+            next_conflict_check = clock() + check_interval
             pending = resolver.due()
             if not pending:
                 continue
@@ -469,6 +447,85 @@ def _wait_for_exit(proc: subprocess.Popen[bytes], resolver: notes_resolve.Resolv
             if root_check() is None:
                 resolver.settle(pending)
             return None
+
+
+@contextlib.contextmanager
+def _stop_on_signals():
+    """Turn a stop signal to this process into KeyboardInterrupt, so supervise() stops the CLI before it
+    exits. SIGTERM on POSIX, and SIGBREAK (Ctrl+Break, which Python does not handle by default) on Windows.
+    Only the main thread can install handlers; elsewhere this does nothing."""
+    names = ("SIGTERM", "SIGBREAK")
+    previous = {}
+
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    try:
+        for name in names:
+            number = getattr(signal, name, None)
+            if number is not None:
+                previous[number] = signal.signal(number, interrupt)
+    except ValueError:   # not the main thread
+        previous = {}
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+_JOB = None   # Windows: the job object that ends the CLI with this process; kept open for the pass
+
+
+def _tie_to_this_process(proc: subprocess.Popen[bytes]) -> None:
+    """A hard stop of this process (taskkill /F, a crash) cannot be caught, and would leave the CLI running
+    on its database with nobody supervising it, and the next pass would start a second one. On Windows the CLI
+    is put in a job object that kills its members when the last handle to it closes, which happens when this
+    process ends. Best effort: a failure is printed and the signal handlers remain."""
+    if os.name != "nt":
+        return
+    global _JOB
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+
+        class Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class IoCounters(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_uint64) for name in
+                        ("ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                         "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", IoCounters), ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        if _JOB is None:
+            job = kernel32.CreateJobObjectW(None, None)
+            if not job:
+                raise ctypes.WinError(ctypes.get_last_error())
+            info = Extended()
+            info.BasicLimitInformation.LimitFlags = 0x2000   # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):   # ExtendedLimitInformation
+                raise ctypes.WinError(ctypes.get_last_error())
+            _JOB = job
+        if not kernel32.AssignProcessToJobObject(_JOB, int(proc._handle)):   # noqa: SLF001 - Popen's own handle
+            raise ctypes.WinError(ctypes.get_last_error())
+    except (OSError, AttributeError, ValueError) as e:
+        print(f"ordo notes-sync: could not tie the CLI to this process ({e}); a hard stop of this process would leave it running",
+              file=sys.stderr)
 
 
 def run_once(out: Path, *, pin: Pin | None = None, run: Runner = subprocess.run,
