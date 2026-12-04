@@ -240,11 +240,19 @@ def ensure_bundle(state_dir: Path, image: str, *, run: Runner = subprocess.run) 
     return target
 
 
-def render_cli_settings(defaults: Mapping[str, object], pin: Pin, settings: Settings) -> dict[str, object]:
+# What the CLI writes into its settings file after `fetch` and must keep: the suffix names its local
+# database, so a settings file rendered without it opens another, empty database, which the remote then
+# refuses ("not yet accepted").
+CLI_OWNED_SETTINGS = ("additionalSuffixOfDatabaseName",)
+
+
+def render_cli_settings(defaults: Mapping[str, object], pin: Pin, settings: Settings,
+                        previous: Mapping[str, object] | None = None) -> dict[str, object]:
     """The CLI's settings file: its own defaults, the tweaks the database was created with (the pin
-    file), and this stack's coordinates and secrets."""
+    file), what the CLI itself recorded in the file last time, and this stack's coordinates and secrets."""
     out = dict(defaults)
     out.update(pin.tweaks)
+    out.update({key: previous[key] for key in CLI_OWNED_SETTINGS if previous and key in previous})
     out.update({"couchDB_URI": settings.couchdb_url, "couchDB_USER": settings.user,
                 "couchDB_PASSWORD": settings.password, "couchDB_DBNAME": settings.database,
                 "passphrase": settings.passphrase})
@@ -267,9 +275,10 @@ def write_settings(state_dir: Path, bundle: Path, node: str, pin: Pin, settings:
                capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     if proc.returncode != 0 or not defaults.is_file():
         raise RuntimeError(f"the CLI could not write its default settings: {(proc.stderr or proc.stdout).strip()[:300]}")
-    rendered = render_cli_settings(json.loads(defaults.read_text(encoding="utf-8")), pin, settings)
-    defaults.unlink()
     target = state_dir / "settings.json"
+    previous = json.loads(target.read_text(encoding="utf-8")) if target.is_file() else None
+    rendered = render_cli_settings(json.loads(defaults.read_text(encoding="utf-8")), pin, settings, previous)
+    defaults.unlink()
     tmp = target.with_suffix(".tmp")
     tmp.write_text(json.dumps(rendered, indent=1), encoding="utf-8")
     try:

@@ -171,6 +171,26 @@ def test_cli_settings_carry_the_databases_tweaks_and_this_stacks_secrets():
     assert rendered["couchDB_URI"] == "http://127.0.0.1:5984" and rendered["passphrase"] == "phrase"
 
 
+def test_the_proof_runs_the_edit_against_move_scenario_on_both_sides_and_for_files_and_folders():
+    proof = (ROOT / "services" / "obsidian-livesync" / "proof.sh").read_text(encoding="utf-8")
+    assert re.search(r"^ALL=.* edit_vs_move ", proof, re.M), "the proof's default run must include it"
+    for variant in ('"a b folder"', '"b a folder"', '"a b file"', '"b a file"'):
+        assert variant in proof, f"edit_vs_move must cover {variant}"
+
+
+def test_a_second_pass_keeps_the_database_the_cli_chose_for_itself():
+    """After `fetch` the CLI records which local database it uses (a suffix in its settings file). A pass
+    that renders the file without it opens another, empty database and the remote refuses that device."""
+    pin = notes_sync.Pin.load()
+    settings = notes_sync.settings_from_env(ENV, SECRETS)
+    first = notes_sync.render_cli_settings({"additionalSuffixOfDatabaseName": ""}, pin, settings)
+    assert first["additionalSuffixOfDatabaseName"] == ""
+    after_fetch = {**first, "additionalSuffixOfDatabaseName": "headless-app"}
+    second = notes_sync.render_cli_settings({"additionalSuffixOfDatabaseName": ""}, pin, settings, after_fetch)
+    assert second["additionalSuffixOfDatabaseName"] == "headless-app"
+    assert second["couchDB_URI"] == "http://127.0.0.1:5984", "everything else is still rendered fresh"
+
+
 @pytest.mark.parametrize("version, wanted, ok", [("v24.14.1", ">=22.22", True), ("v22.22.0", ">=22.22", True),
                                                  ("v22.21.9", ">=22.22", False), ("v20.11.0", ">=22.22", False)])
 def test_node_version_gate(version, wanted, ok):

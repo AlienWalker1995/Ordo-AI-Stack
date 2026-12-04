@@ -575,7 +575,34 @@ t_notes_sync_command() {
   fi
 }
 
-ALL="bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict notes_sync_command"
+# An edit on one device against a move (or rename) of the same file on the other, made at the same moment.
+# The edit must end up on both devices, whichever side made it. Today the CLI daemon keeps the edit as a
+# conflicting revision it never settles (it has no conflict handler), so the devices stay different.
+t_edit_vs_move() {
+  local variant ok=0 total=0
+  for variant in "a b folder" "b a folder" "a b file" "b a file"; do
+    set -- $variant
+    local editor=$1 mover=$2 kind=$3
+    fresh "mkdir -p proj; for i in 1 2 3; do echo page-\$i > proj/page\$i.md; done; echo base > proj/page.md"
+    wait_converged 60 >/dev/null; sleep 10
+    total=$((total + 1))
+    if [ "$kind" = folder ]; then
+      (vexec "$editor" "echo EDITED-MARKER >> proj/page.md") & (vexec "$mover" "mv proj renamed") & wait
+    else
+      (vexec "$editor" "echo EDITED-MARKER >> proj/page.md") & (vexec "$mover" "mv proj/page.md proj/page-renamed.md") & wait
+    fi
+    local t
+    if t=$(wait_converged 180); then
+      local hits; hits=$(vexec a "grep -rl EDITED-MARKER . | wc -l")
+      if [ "$hits" -ge 1 ] && [ "$(vexec b "grep -rl EDITED-MARKER . | wc -l")" = "$hits" ]; then ok=$((ok + 1)); continue; fi
+    fi
+    log "edit-vs-move $kind (edit on $editor, move on $mover): devices differ after 180s: a has [$(vexec a "grep -rl EDITED-MARKER . | xargs echo")] b has [$(vexec b "grep -rl EDITED-MARKER . | xargs echo")]"
+  done
+  if [ "$ok" = "$total" ]; then result edit-vs-move PASS "$total variants converged with the edit on both devices"
+  else result edit-vs-move FAIL "$((total - ok)) of $total variants never converged"; fi
+}
+
+ALL="bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move notes_sync_command"
 
 main() {
   trap '[ "${LSR_KEEP:-0}" = 1 ] || stack_down' EXIT
