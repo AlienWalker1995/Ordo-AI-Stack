@@ -657,6 +657,57 @@ Deno.test("a deletion queued behind the workers stays held until its own forward
     assertEqual(guard.isTripped, false);
 });
 
+Deno.test("a queued deletion cancelled by an edit made elsewhere is not forwarded", async () => {
+    const nowMs = { at: 1_000_000 };
+    const started: string[] = [];
+    const slots = new Map<string, ReturnType<typeof deferred>>();
+    const guard = new DeleteGuard({
+        holdMs: HOLD_MS,
+        burstLimit: 500,
+        bulkHoldMs: BULK_HOLD_MS,
+        propagateConcurrency: 1,
+        hasSurvivor: async () => true,
+        rootIsPopulated: async () => true,
+        filePresence: async () => "absent",
+        propagate: (path) => {
+            started.push(path);
+            const slot = deferred();
+            slots.set(path, slot);
+            return slot.promise;
+        },
+        onTrip: () => {},
+        log: () => {},
+        now: () => nowMs.at,
+        schedule: () => {},
+    });
+    for (let index = 0; index < 4; index++) {
+        guard.submit(`/notes/file-${index}.md`);
+    }
+    nowMs.at += HOLD_MS;
+
+    const settled = guard.confirmDue();
+    // Let the single worker take its first path.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assertEqual(started, ["/notes/file-0.md"]);
+
+    // While file-1..file-3 are still queued, the note file-2 was edited on a device: that edit
+    // wins, the file is written back, the held deletion is cancelled.
+    assertEqual(guard.incomingVersionMustBeWritten("/notes/file-2.md", nowMs.at + 1, false), true,
+        "a different-content version arriving while the deletion is queued cancels it");
+
+    slots.get("/notes/file-0.md")!.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    slots.get("/notes/file-1.md")!.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    slots.get("/notes/file-3.md")!.resolve();
+    await settled;
+
+    assertEqual(started, ["/notes/file-0.md", "/notes/file-1.md", "/notes/file-3.md"],
+        "the cancelled path is not forwarded: its document is live again");
+    assertEqual(guard.waitingCount, 0);
+    assertEqual(guard.isTripped, false);
+});
+
 Deno.test("only the deletions whose hold is over are confirmed", async () => {
     const { guard, state, reallyDelete } = harness();
     reallyDelete("/notes/early.md");

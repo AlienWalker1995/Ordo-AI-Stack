@@ -234,11 +234,13 @@ export class DeleteGuard {
      * it must stay held, because that is exactly what incomingVersionMustBeWritten (and the
      * storage peer's put(), which relies on it) consults to refuse writing back the version
      * that was deleted here. Removing the whole batch up front would leave every queued path
-     * unprotected for the whole pass, not just its own forward. On the first failed forward no
-     * further path is taken up; the forwards already in flight settle (or fail) before the
-     * first failure is rethrown. Nothing unconfirmed reaches CouchDB either way, but a
-     * rejection observed mid-batch would trip the guard while other workers were still
-     * dispatching deletes against it, and an unreadable file's own trip reason would be
+     * unprotected for the whole pass, not just its own forward. Staying in `waiting` also
+     * CLAIMS a path: a forward that starts while the hold is gone (another pass took it up, or
+     * an edited version arrived elsewhere and cancelled the deletion) is not repeated. On the
+     * first failed forward no further path is taken up; the forwards already in flight settle
+     * (or fail) before the first failure is rethrown. Nothing unconfirmed reaches CouchDB either
+     * way, but a rejection observed mid-batch would trip the guard while other workers were
+     * still dispatching deletes against it, and an unreadable file's own trip reason would be
      * replaced by the generic "confirming deletions failed" line.
      */
     private async propagateAll(paths: string[]): Promise<void> {
@@ -247,6 +249,9 @@ export class DeleteGuard {
         const worker = async () => {
             while (nextIndex < paths.length && firstFailure === undefined && !this.tripped) {
                 const path = paths[nextIndex++];
+                if (!this.waiting.has(path)) {
+                    continue;
+                }
                 this.waiting.delete(path);
                 try {
                     await this.options.propagate(path);
