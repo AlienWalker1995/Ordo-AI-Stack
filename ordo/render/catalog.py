@@ -73,9 +73,16 @@ class Model:
     # Bytes of the weights file, pinned with its sha256. The preflight disk check sums the files
     # still to fetch; None falls back to the vram_gb / ram_gb estimate.
     size_bytes: int | None = None
+    # RAM the loaded weights hold, measured, when it differs from the file size (`resident_gb`): a
+    # model whose large lookup table is read from disk on demand holds far less than its file.
+    # None = the file size.
+    resident_gb: float | None = None
     # The vision projector as a downloadable entry of its own, when the catalog pins its source
     # (`mmproj:` as a mapping). A bare `mmproj:` path has no source: it has to be copied in by hand.
     projector: Model | None = None
+    # The model's multi-token prediction head as a downloadable entry of its own (`mtp:`), when the
+    # model ships it as a separate GGUF: the draft model of `--spec-type draft-mtp`.
+    mtp_head: Model | None = None
     # The model's further GGUF shards, each a downloadable entry of its own (`shards:`). `file` is
     # shard 1, the one llama.cpp is pointed at; it finds the others by name in the same directory.
     shards: tuple[Model, ...] = ()
@@ -119,6 +126,7 @@ class Model:
             projector = _projector(str(d["id"]), str(d.get("name", d["id"])), mmproj)
             mmproj = f"{CHAT_MODELS_MOUNT}/{projector.file}"
         model_id = str(d["id"])
+        mtp_head = _mtp_head(model_id, str(d.get("name", model_id)), d["mtp"]) if d.get("mtp") else None
         shards = tuple(_shard(model_id, str(d.get("name", model_id)), n, spec)
                        for n, spec in enumerate(d.get("shards") or [], start=2))
         load_mode = str(d.get("load_mode", "none"))
@@ -154,7 +162,8 @@ class Model:
             min_compute_cap=normalize_compute_cap(req.get("min_compute_cap")),
             gated=bool(d.get("gated", False)),
             size_bytes=(int(d["size_bytes"]) if d.get("size_bytes") else None),
-            projector=projector,
+            resident_gb=(float(d["resident_gb"]) if d.get("resident_gb") else None),
+            projector=projector, mtp_head=mtp_head,
             shards=shards, n_cpu_moe=n_cpu_moe, cpu_threads=cpu_threads, load_mode=load_mode,
             n_predict=(int(d["n_predict"]) if d.get("n_predict") else None),
             vram_reserve_gb=(float(d["vram_reserve_gb"]) if d.get("vram_reserve_gb") is not None else None),
@@ -225,6 +234,22 @@ def _projector(model_id: str, model_name: str, spec: dict[str, Any]) -> Model:
     })
 
 
+def _mtp_head(model_id: str, model_name: str, spec: dict[str, Any]) -> Model:
+    """A pinned `mtp:` mapping as a downloadable entry, id `<model id>-mtp`.
+
+    Its `file` is the name it gets in the models volume, model-specific for the same reason a
+    projector's is."""
+    missing = [key for key in ("file", "source", "sha256") if not spec.get(key)]
+    if missing:
+        raise ValueError(f"{model_id}: the mtp entry must pin {', '.join(missing)}")
+    return Model.from_dict({
+        "id": f"{model_id}-mtp", "name": f"{model_name}, MTP head", "backend": "llama.cpp",
+        "file": spec["file"], "source": spec["source"], "sha256": spec["sha256"],
+        "size_bytes": spec.get("size_bytes"), "gated": spec.get("gated", False),
+        "requires": {"vram_gb": 0, "ram_gb": 0, "cpu_ok": True}, "tier": "mtp",
+    })
+
+
 def _shard(model_id: str, model_name: str, number: int, spec: dict[str, Any]) -> Model:
     """A further GGUF shard as a downloadable entry, id `<model id>-shard<number>` (shard 1 is the
     model's own `file`). Pinned like the weights: file, source and sha256."""
@@ -285,16 +310,19 @@ class Catalog:
 
     def entries(self) -> list[Model]:
         """Every downloadable entry: chat models, then support models, then their further shards, then
-        pinned projectors."""
+        pinned projectors, then pinned MTP heads."""
         owners = self.models + self.support_models
         shards = [shard for m in owners for shard in m.shards]
         projectors = [m.projector for m in owners if m.projector]
-        return owners + shards + projectors
+        mtp_heads = [m.mtp_head for m in owners if m.mtp_head]
+        return owners + shards + projectors + mtp_heads
 
     @staticmethod
     def files_of(model: Model) -> list[Model]:
-        """The entries a model needs in the volume: its weights (every shard), then its pinned projector."""
-        return [model, *model.shards] + ([model.projector] if model.projector else [])
+        """The entries a model needs in the volume: its weights (every shard), then its pinned projector
+        and MTP head."""
+        sidecars = [entry for entry in (model.projector, model.mtp_head) if entry]
+        return [model, *model.shards, *sidecars]
 
     def get_entry(self, model_id: str) -> Model | None:
         """Any downloadable entry by id, chat or support."""

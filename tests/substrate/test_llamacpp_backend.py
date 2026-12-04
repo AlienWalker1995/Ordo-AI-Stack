@@ -34,7 +34,7 @@ CATALOG = Catalog.load(ROOT / "catalog" / "models.yaml")
 REGISTRY = PluginRegistry.load(ROOT / "services")
 RENDER_MODULE = sys.modules["ordo.render.engine"]
 
-UPSTREAM_IMAGE = re.compile(r"^ghcr\.io/ggml-org/llama\.cpp:server(-[a-z0-9]+)?-b(\d+)@sha256:[0-9a-f]{64}$")
+UPSTREAM_IMAGE = re.compile(r"^ghcr\.io/ggml-org/llama\.cpp:server(-[a-z0-9]+)?-(b\d+|v\d+\.\d+\.\d+)@sha256:[0-9a-f]{64}$")
 PATCHED_IMAGE = "ordo/llamacpp-patched"
 
 

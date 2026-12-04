@@ -147,9 +147,9 @@ model_list:
       stream_timeout: 1800
       input_cost_per_token: __LOCAL_INPUT_COST_PER_TOKEN__
       output_cost_per_token: __LOCAL_OUTPUT_COST_PER_TOKEN__
-      # Kept identical to the GPU entries so a failover sends the same request (this CPU model, Qwen3.8 on
-      # llama.cpp, accepted every effort value when re-checked 2026-11-09; the GPU template does not):
-      # drop the LiteLLM-translated reasoning_effort (see the GPU entries).
+      # Required, not only parity with the GPU entries: this CPU model's chat template (Qwen4, qwen4exp)
+      # accepts only low, high and xhigh, and llama.cpp answers 400 to medium, minimal or max (checked
+      # 2026-12-04). Drop the LiteLLM-translated reasoning_effort so a failover request cannot fail on it.
       additional_drop_params: ["reasoning_effort"]
     model_info:
       # Probes skip the logging callbacks; see the local-chat entry.
@@ -194,9 +194,9 @@ model_list:
       stream_timeout: 1800
       input_cost_per_token: __LOCAL_INPUT_COST_PER_TOKEN__
       output_cost_per_token: __LOCAL_OUTPUT_COST_PER_TOKEN__
-      # Kept identical to the GPU entries so a failover sends the same request (this CPU model, Qwen3.8 on
-      # llama.cpp, accepted every effort value when re-checked 2026-11-09; the GPU template does not):
-      # drop the LiteLLM-translated reasoning_effort (see the GPU entries).
+      # Required, not only parity with the GPU entries: this CPU model's chat template (Qwen4, qwen4exp)
+      # accepts only low, high and xhigh, and llama.cpp answers 400 to medium, minimal or max (checked
+      # 2026-12-04). Drop the LiteLLM-translated reasoning_effort so a failover request cannot fail on it.
       additional_drop_params: ["reasoning_effort"]
     model_info:
       health_check_params: {"no-log": true}

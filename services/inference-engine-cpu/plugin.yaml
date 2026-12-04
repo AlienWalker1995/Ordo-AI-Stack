@@ -7,24 +7,25 @@
 # instead of erroring — then routes back to the GPU model when it returns. Routing lives in
 # the model-gateway (LiteLLM); this plugin only provides the CPU deployment.
 #
-# Model: Qwen3.8-35B-A3B Distill (empero-ai, IQ4_XS): Qwen3.8 reasoning distilled into the
-# Qwen3.6-35B-A3B MoE (~3B active params, same qwen35moe architecture and window), so it stays
-# responsive on CPU while keeping near-27B quality. ~18GB weights in RAM. Chosen over the
-# Qwen3.6 UD-Q4_K_M it replaces on this host's tool-call and vision eval (2026-10-16, 12
-# threads): 21/24 tool cases against 19/24, and an 8k-token prompt's first token in 99 s against
-# 110 s.
+# Model: Qwen4-35B-A3B Uncensored (OpenUncensored, Q4_K_M): Qwen4's 35B MoE (~3B active params)
+# with its refusals removed by directional ablation, so the fallback answers what the abliterated
+# GPU model answers. 36GB on disk, about half of it an n-gram embedding table read from disk on
+# demand; ~16GiB resident before the KV and prompt caches. Measured against the Qwen3.8 Distill
+# (IQ4_XS) it replaces, same host, same 2,200-token prompt, 24 threads (2026-12-04): prefill 164
+# tok/s against 224, decode 21 tok/s against 23. No refusal on 8 prompts a stock model declines,
+# with thinking off and on.
 #
-# Enabled in the `auto` parity set on any host with >=33GB RAM, but its service is DORMANT behind
+# Enabled in the `auto` parity set on any host with >=40GB RAM, but its service is DORMANT behind
 # the `cpu-fallback` compose profile — the container only starts when COMPOSE_PROFILES includes
 # `cpu-fallback` (same pattern as obsidian-livesync-funnel). Safe to merge without touching the
 # running stack: no profile active => nothing runs, and LiteLLM's fallback target just sits
 # unreachable (harmless) until the profile is turned on.
 id: inference-engine-cpu
-name: CPU LLM Fallback (Qwen3.8-35B-A3B Distill)
+name: CPU LLM Fallback (Qwen4-35B-A3B Uncensored)
 description: Load-on-demand CPU llama.cpp chat server that LiteLLM fails local-chat over to while the GPU is busy.
 requires:
   nvidia: false           # deliberately CPU-only — never contends for the 5090
-  ram_gb: 33              # ~18GB A3B weights (IQ4_XS) + 0.9GB vision projector + KV cache + 8GB prompt cache
+  ram_gb: 40              # ~16GiB resident weights, projector and MTP head + KV cache + 8GiB prompt cache (27GiB measured in use)
 provides: [llm-cpu-fallback]
 compose_profile: cpu-fallback
 services:
@@ -37,7 +38,7 @@ services:
       port: 8080
       fallback_for: local-chat
     # Same upstream llama.cpp server image as inference-engine-embed (and as the GPU chat backend when it uses llama.cpp).
-    image: ghcr.io/ggml-org/llama.cpp:server-b11552@sha256:fc9b506e89c1a1cfdd7bc056480f54dc657c1c04d76839a08642dc280b8ed2f6
+    image: ghcr.io/ggml-org/llama.cpp:server-v1.1.1@sha256:274fd90110965ee3c3bf519894745d139eb537c2ea045225c86a9fec8601a21c
     # Force CPU: CUDA_VISIBLE_DEVICES="" hides every GPU from this container so it can NEVER grab
     # VRAM the active render or inference-engine-gpu owns, even though the image is a CUDA build. --n-gpu-layers 0 too.
     environment:
@@ -48,11 +49,11 @@ services:
       - --port
       - "8080"
       - --model
-      - /models/${LLAMACPP_CPU_MODEL:-Qwen3.8-35B-A3B-Distill-IQ4_XS.gguf}
+      - /models/${LLAMACPP_CPU_MODEL:-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf}
       # The model's own vision projector (its catalog `mmproj:`, provisioned by `ordo fetch`), so an
-      # image still works while the fallback serves. Measured: correct image QA, about 6s on 12 cores.
+      # image still works while the fallback serves. Measured: correct image QA, about 2s on 24 cores.
       - --mmproj
-      - /models/Qwen3.8-35B-A3B-Distill-mmproj-F16.gguf
+      - /models/Qwen4-35B-A3B-Uncensored-mmproj-BF16.gguf
       - --n-gpu-layers
       - "0"
       # Ctx MUST match the GPU backend's window. This is the failover target for `local-chat`:
@@ -63,9 +64,9 @@ services:
       # No fallback: a missing key fails the compose call instead of serving a disagreeing window.
       # This value is NOT how much a client fills (Hermes compacts far earlier); it's the model
       # window. Undersizing it bites live: a 38k-token turn 503'd against a 32k ctx ("exceeds
-      # available context size"). ctx-size sets the KV *allocation* (1.08GiB at 106,496 tokens,
-      # 2.66GiB at 262,144, q8_0), NOT per-request work: llama.cpp prefills only the tokens sent.
-      # The render refuses a window larger than this model's trained window (262,144) and shows
+      # available context size"). ctx-size sets the KV *allocation* (2.9GiB at 200,192 tokens,
+      # 3.8GiB at 262,144, q8_0), NOT per-request work: llama.cpp prefills only the tokens sent.
+      # The render refuses a window larger than this model's trained window (1,048,576) and shows
       # the KV cost in `ordo doctor`; see docs/configuration.md "CPU fallback context window".
       - --ctx-size
       - "${LLAMACPP_CPU_CTX?LLAMACPP_CPU_CTX is missing from the rendered .env}"
@@ -99,12 +100,14 @@ services:
       - "2048"
       - --ubatch-size
       - "2048"
-      # Speculative decoding from the model's own MTP head (blk.40.nextn in the distill GGUF, which
-      # llama.cpp otherwise loads and ignores): drafts up to 2 tokens per step and verifies them in
-      # one pass. Enabled at the operator's request without a CPU measurement; if the drafts are
-      # mostly rejected it costs decode speed, so check acceptance in the server log before tuning.
+      # Speculative decoding from the model's own MTP head, a separate GGUF for this model (its
+      # catalog `mtp:`, provisioned by `ordo fetch`): drafts up to 2 tokens per step and verifies them
+      # in one pass. Measured 2026-12-04: 55-58% of drafted tokens accepted on a 160-token answer; if
+      # the drafts are mostly rejected it costs decode speed, so check `timings.draft_n_accepted`.
       - --spec-type
       - draft-mtp
+      - --spec-draft-model
+      - /models/Qwen4-35B-A3B-Uncensored-mtp-Q8_0.gguf
       - --spec-draft-n-max
       - "2"
       - --jinja                     # use the GGUF's chat template
@@ -136,19 +139,22 @@ services:
       - q8_0
       - --cache-type-v
       - q8_0
-      # MUST NOT mmap: the models/gguf Docker Desktop bind mount is 9p, which can't mmap a 20GB
-      # file (it hangs at "loading model" with ~0 RAM used). Read it fully into RAM instead, as the
-      # GPU inference-engine-gpu does. 117GB RAM easily holds the ~20GB A3B. `--load-mode none` is this build's
-      # spelling: it removed --no-mmap and exits "invalid argument" on it.
+      # Memory-mapped, with the n-gram embedding table (about half of the 36GB file) read from disk
+      # on demand instead of held in RAM: lazy reading needs mmap, and `auto` applies it to tensors
+      # over 4GiB, which is that table only. The weights are on the models-gguf named volume below,
+      # so mmap is safe; it must never be used on a 9p bind mount, which hangs at "loading model".
       - --load-mode
-      - none
+      - mmap
+      - --lazy-mode
+      - auto
       - --metrics
-      # Not hot: after 10 minutes without a request the server unloads the model (~21GB -> ~2-3GB
-      # RSS) and reloads it on the next request, which then waits ~20s longer (measured on this
-      # host 2026-10-26: 22.0s cold vs 2.5s warm on a short prompt). The container stays up and
+      # Not hot: after 10 minutes without a request the server unloads the model (~16GiB -> ~0.2GiB
+      # RSS) and reloads it on the next request, which then waits ~11s longer while the file is
+      # still in the page cache (measured 2026-12-04: 11.5s asleep vs 0.2s warm on a short prompt;
+      # the first load from a cold disk took 150s). The container stays up and
       # /health, /v1/models and /metrics keep answering 200 while asleep without waking it, so
       # the healthcheck, the dashboard and Prometheus see it as healthy. 10 minutes keeps it loaded
-      # across the gaps between turns during a render lease; the ~20s reload is small next to a
+      # across the gaps between turns during a render lease; the ~11s reload is small next to a
       # CPU turn, and the gateway's 1800s timeout covers it.
       - --sleep-idle-seconds
       - "600"
@@ -159,7 +165,7 @@ services:
       - models-gguf:/models:ro
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
-      start_period: 240s            # loading ~20GB into RAM on CPU is slow; give it room
+      start_period: 240s            # a load from a cold disk took 150s; give it room
       interval: 20s
       timeout: 10s
       retries: 12

@@ -57,6 +57,25 @@ def test_the_cpu_service_drafts_tokens_with_the_models_mtp_head():
     command, _ = _cpu_command()
     assert command[command.index("--spec-type") + 1] == "draft-mtp"
     assert command[command.index("--spec-draft-n-max") + 1] == "2"
+    # This model ships its MTP head as a separate GGUF: the service must load the one the catalog pins.
+    head = CATALOG.by_file(engine.CPU_FALLBACK_DEFAULT_FILE).mtp_head
+    assert head.source and head.sha256, "the CPU fallback's MTP head must be pinned to download"
+    assert command[command.index("--spec-draft-model") + 1] == f"/models/{head.file}"
+
+
+def test_the_mtp_head_is_a_required_model_file_so_fetch_provisions_it():
+    _, rc = _cpu_command()
+    needed = required_model_files(rc.compose_dict(), rc.env, ["inference-engine-cpu"])
+    head = CATALOG.by_file(engine.CPU_FALLBACK_DEFAULT_FILE).mtp_head
+    assert head.file in {n.file for n in needed if not n.optional}
+
+
+def test_the_cpu_service_reads_the_ngram_table_from_disk_on_demand():
+    # Lazy reading needs mmap. With `--load-mode none` the whole 36GB file is read into RAM instead
+    # of the ~16GiB the model needs resident.
+    command, _ = _cpu_command()
+    assert command[command.index("--load-mode") + 1] == "mmap"
+    assert command[command.index("--lazy-mode") + 1] == "auto"
 
 
 def test_the_projector_is_a_required_model_file_so_fetch_provisions_it():
@@ -72,8 +91,17 @@ def test_the_gateway_advertises_vision_for_both_cpu_names():
     assert all(m["model_info"]["supports_vision"] is True for m in cpu)
 
 
+def test_the_gateway_drops_reasoning_effort_for_both_cpu_names():
+    # The CPU model's chat template accepts only low, high and xhigh: llama.cpp answers 400 to
+    # `reasoning_effort: medium`. Without the drop, a failover request carrying it fails on the fallback.
+    config = yaml.safe_load((ROOT / "services" / "model-gateway" / "litellm_config.yaml").read_text())
+    cpu = [m for m in config["model_list"] if m["litellm_params"].get("api_base", "").startswith("http://inference-engine-cpu")]
+    assert len(cpu) == 2
+    assert all("reasoning_effort" in m["litellm_params"]["additional_drop_params"] for m in cpu)
+
+
 def test_the_cpu_service_unloads_its_model_when_idle():
-    # The fallback is not hot: llama.cpp frees the ~21GB of weights after 10 idle minutes and
+    # The fallback is not hot: llama.cpp frees the ~16GiB of weights after 10 idle minutes and
     # reloads them on the next request (plugin.yaml). Dropping the flag silently pins the RAM again.
     command, _ = _cpu_command()
     assert command[command.index("--sleep-idle-seconds") + 1] == "600"

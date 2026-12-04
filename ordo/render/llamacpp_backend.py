@@ -4,14 +4,14 @@
 server image. The sizer (catalog.fits), the render (.env, -ngl, ctx sizing) and compose (image,
 device wiring) all ask this module, so they cannot disagree about whether chat runs on the GPU.
 
-Images are upstream ggml-org server builds, all at ONE build number, pinned by tag + index
+Images are upstream ggml-org server builds, all at ONE release (v1.1.1 is build 12977), pinned by tag + index
 digest (multi-arch indexes, so the same pin serves amd64 and arm64 where upstream publishes
-both). Resolved read-only on 2026-10-11 with `docker buildx imagetools inspect`:
+both). Resolved read-only on 2026-12-04 with `docker buildx imagetools inspect`:
 
-  server-b11552        amd64 arm64 s390x   CPU only (libggml-cpu-* variants, no GPU backend)
-  server-cuda12-b11552 amd64 arm64         CUDA 12.8.1; PTX sm_50..sm_90, native sm_86/89/120a
-  server-rocm-b11552   amd64               ROCm 7.2.1
-  server-vulkan-b11552 amd64 arm64         Vulkan (Mesa), reaches the GPU through /dev/dri
+  server-v1.1.1        amd64 arm64 s390x   CPU only (libggml-cpu-* variants, no GPU backend)
+  server-cuda12-v1.1.1 amd64 arm64         CUDA 12.8.1; PTX sm_50..sm_90, native sm_86/89/120a
+  server-rocm-v1.1.1   amd64               ROCm 7.2.1
+  server-vulkan-v1.1.1 amd64 arm64         Vulkan (Mesa), reaches the GPU through /dev/dri
 
 The CPU pin is the same digest inference-engine-cpu and inference-engine-embed already run
 (tests/substrate/test_llamacpp_backend.py holds the three together). Bump every backend to one
@@ -42,24 +42,24 @@ class LlamaCppBackend:
 
 CPU = LlamaCppBackend(
     "cpu",
-    "ghcr.io/ggml-org/llama.cpp:server-b11552"
-    "@sha256:fc9b506e89c1a1cfdd7bc056480f54dc657c1c04d76839a08642dc280b8ed2f6")
+    "ghcr.io/ggml-org/llama.cpp:server-v1.1.1"
+    "@sha256:274fd90110965ee3c3bf519894745d139eb537c2ea045225c86a9fec8601a21c")
 # NVIDIA goes through the compose `driver: nvidia` reservation (compose.py), not device nodes.
 CUDA = LlamaCppBackend(
     "cuda",
-    "ghcr.io/ggml-org/llama.cpp:server-cuda12-b11552"
-    "@sha256:9d835c2febd6f09a0aafb30e9c1b29a67a49923b67075993551ab4593d84491f")
+    "ghcr.io/ggml-org/llama.cpp:server-cuda12-v1.1.1"
+    "@sha256:e401af28fa80f68225d6190cec7e7d4c2743bb14cbfa0ec201a36abf12a4a620")
 # Experimental: rendered and compose-validated, never run on real AMD hardware here.
 ROCM = LlamaCppBackend(
     "rocm",
-    "ghcr.io/ggml-org/llama.cpp:server-rocm-b11552"
-    "@sha256:d44aa74ffda23aa5b31844f71aa001fe5eeba1d56d8b5c3155cc84fb94cd6823",
+    "ghcr.io/ggml-org/llama.cpp:server-rocm-v1.1.1"
+    "@sha256:681d13d6713c49e0f98f967dd90a0b9fd9f19a8c31334a04f87049527a14e9c7",
     devices=("/dev/kfd", "/dev/dri"))
 # Experimental: rendered and compose-validated, never run on real hardware here.
 VULKAN = LlamaCppBackend(
     "vulkan",
-    "ghcr.io/ggml-org/llama.cpp:server-vulkan-b11552"
-    "@sha256:f4e145aa5370fd619be9dc512e28a5bb55581dc48b957fe09f775e359f2c7ee8",
+    "ghcr.io/ggml-org/llama.cpp:server-vulkan-v1.1.1"
+    "@sha256:ad33cc91a3d9b43b2dcc15beeab85801dfcba30520bd4666133aad5bc0f1cea3",
     devices=("/dev/dri",))
 
 BACKENDS: dict[str, LlamaCppBackend] = {b.name: b for b in (CPU, CUDA, ROCM, VULKAN)}

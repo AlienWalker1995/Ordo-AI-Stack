@@ -33,7 +33,7 @@ CTX_SIZE="${LLAMACPP_CTX_SIZE:?LLAMACPP_CTX_SIZE is missing: it is rendered into
 N_PREDICT="${LLAMACPP_N_PREDICT:-65536}"
 CPU_CTX_SIZE="${LLAMACPP_CPU_CTX:?LLAMACPP_CPU_CTX is missing: it is rendered into out/.env by ordo render}"
 GPU_WEIGHTS="${LLAMACPP_MODEL:-model.gguf}"
-CPU_WEIGHTS="${LLAMACPP_CPU_MODEL:-Qwen3.8-35B-A3B-Distill-IQ4_XS.gguf}"
+CPU_WEIGHTS="${LLAMACPP_CPU_MODEL:-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf}"
 EMBED_WEIGHTS="${LLAMACPP_EMBED_MODEL:-embeddinggemma-2-Q8_0.gguf}"
 GPU_IMAGE="${LLAMACPP_IMAGE:-llama.cpp}"
 
