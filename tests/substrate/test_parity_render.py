@@ -89,10 +89,12 @@ def test_named_volumes_from_ported_plugins_declared():
 
 def test_edge_publishes_the_only_host_port():
     c = _dual().compose_dict()
-    # exactly the edge's caddy publishes a host port; nothing else does (isolation preserved)
-    with_ports = [n for n, s in c["services"].items() if "ports" in s]
-    assert with_ports == ["caddy"]
-    assert any("443:443" in p for p in c["services"]["caddy"]["ports"])
+    # exactly the edge's caddy publishes a host port past this machine; nothing else does (isolation
+    # preserved). The one other publish is couchdb's loopback port for the host's own notes device.
+    published = {n: s["ports"] for n, s in c["services"].items() if "ports" in s}
+    assert set(published) == {"caddy", "couchdb"}
+    assert published["couchdb"] == ["127.0.0.1:5984:5984"]
+    assert any("443:443" in p for p in published["caddy"])
 
 
 def test_core_gateway_and_mcp_services_are_project_or_pinned_images():

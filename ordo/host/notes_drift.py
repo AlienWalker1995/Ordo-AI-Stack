@@ -1,8 +1,8 @@
 """`ordo notes-drift`: tell the operator when the notes database and the host's notes folder disagree.
 
-The LiveSync bridge keeps CouchDB and `<vault>/notes/` in step, but two host-side events leave them
-apart without anyone noticing: a tripped delete guard, and anything changed while the bridge was
-down (docs/runbooks/notes-sync.md). `scripts/notes_reconcile.py` measures and repairs that drift;
+The host sync (`ordo notes-sync`) keeps CouchDB and `<vault>/notes/` in step, but two host-side events
+leave them apart without anyone noticing: a sync that stopped or refused to start (its marker check
+failed), and anything written to the folder while it was not running (docs/runbooks/notes-sync.md). `scripts/notes_reconcile.py` measures and repairs that drift;
 this command runs its report on a schedule and posts to the operator's Discord channel when the
 drift is real. It reports and never repairs.
 
@@ -12,7 +12,7 @@ one pass every TICK_MINUTES. A pass does nothing until a check is due: every
 drift above `NOTES_DRIFT_THRESHOLD` (default 20 documents, stale plus missing). Both are `site:`
 keys of ordo.yaml, read from the rendered <out>/.env.
 
-A file an agent wrote a minute ago is uploaded by the bridge's watcher on its own, so one reading
+A file an agent wrote a minute ago is uploaded by the sync's watcher on its own, so one reading
 above the threshold proves nothing. The alert needs CONSECUTIVE_CHECKS readings in a row above it;
 the second one is taken CONFIRM_AFTER_SECONDS after the first, so a real drift is reported within
 about half an hour of being seen. A reading at or below the threshold clears the count, and ends a
@@ -100,7 +100,7 @@ class Report:
 
     @property
     def drift(self) -> int:
-        """The number a threshold applies to. Oversized files are left out: the bridge skips them by
+        """The number a threshold applies to. Oversized files are left out: a device with a size limit skips them by
         design, so no repair would ever clear them."""
         return self.stale + self.missing
 

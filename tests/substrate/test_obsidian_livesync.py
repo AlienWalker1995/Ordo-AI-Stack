@@ -1,12 +1,18 @@
-"""Obsidian cross-device sync plugin (obsidian-livesync): render wiring + secret generation.
+"""Obsidian cross-device sync plugin (obsidian-livesync): render wiring, secret generation and the
+host folder sync (ordo/host/notes_sync.py).
 
-Guards the pieces that make the CouchDB LiveSync + file-bridge feature work end-to-end:
-CouchDB is digest-pinned and host-portless (reached only through the edge), the bridge mirrors the
-vault's notes/ folder and waits on CouchDB, live-watch polling is on (Docker Desktop binds emit no
-inotify events), and the two secrets are wizard-generated (not left blank)."""
+Guards the pieces that make the CouchDB LiveSync feature work end-to-end: CouchDB is digest-pinned
+and published on host loopback only (for the host's own LiveSync device; devices reach it through the
+edge), the folder sync runs the official LiveSync CLI pinned by digest on the host, and the two
+secrets are wizard-generated (not left blank)."""
+import re
+import subprocess
 from pathlib import Path
 
-from ordo.host import wizard
+import pytest
+import yaml
+
+from ordo.host import notes_sync, wizard
 from ordo.render.catalog import Catalog
 from ordo.render.config import Source
 from ordo.render.engine import render
@@ -28,31 +34,16 @@ def _render():
 def test_notes_services_render_with_expected_wiring():
     c = _render().compose_dict()
     svcs = c["services"]
-    assert "couchdb" in svcs and "livesync-bridge" in svcs
+    assert "couchdb" in svcs
+    assert "livesync-bridge" not in svcs, "the folder is synced by the host CLI, not by a container"
 
     couch = svcs["couchdb"]
     assert "@sha256:" in couch["image"], "couchdb must be digest-pinned"
-    assert "ports" not in couch, "couchdb must publish NO host port (reached via the edge /couchdb)"
     assert couch["profiles"] == ["notes"]
-
-    bridge = svcs["livesync-bridge"]
-    assert bridge["image"] == "ordo/livesync-bridge:current"
-    # live-watch on Docker Desktop bind mounts needs polling (no inotify events)
-    assert bridge["environment"]["CHOKIDAR_USEPOLLING"] == "1"
-    # exactly its two secrets, as files its entrypoint exports (the passphrase must never silently
-    # default to empty: a missing file fails the entrypoint)
-    assert bridge["environment"]["COUCHDB_PASSWORD_FILE"] == "/run/secrets/couchdb_password"
-    assert bridge["environment"]["LIVESYNC_E2EE_PASSPHRASE_FILE"] == "/run/secrets/livesync_e2ee_passphrase"
-    assert "COUCHDB_PASSWORD" not in bridge["environment"]
-    assert "LIVESYNC_E2EE_PASSPHRASE" not in bridge["environment"]
+    # the host's LiveSync device reaches it here: loopback only, whether or not the edge is on
+    assert couch["ports"] == ["127.0.0.1:5984:5984"]
     # the couchdb image has no file variant (docker-entrypoint.sh reads COUCHDB_PASSWORD only)
     assert couch["environment"]["COUCHDB_PASSWORD"] == "${COUCHDB_PASSWORD}"
-    # mirrors the vault's notes/ subfolder — the ONE shared vault the MCP + RAG use
-    assert any("/memory-vault}/notes:/app/data/notes" in v or "/notes:/app/data/notes" in v
-               for v in bridge["volumes"]), "bridge must bind the vault notes/ folder"
-    # start-order only (plugin services don't carry health conditions); the bridge's own CouchDB
-    # wait-loop is the real readiness gate
-    assert "couchdb" in bridge["depends_on"]
 
 
 def test_notes_secrets_are_required_and_wizard_generated():
@@ -89,42 +80,154 @@ def test_couchdb_is_the_database_server_not_a_variant_image():
     assert re.fullmatch(r"couchdb:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", image), image
 
 
-def test_bridge_runs_the_delete_guard():
-    """A file that vanishes from the notes/ mirror must not reach CouchDB as a deletion until it is
-    proven real: a host shutdown made every file vanish at once and the bridge marked 5,434 notes
-    deleted on every device (2026-11-29). The guard is configured in the manifest, wired into the
-    pinned storage peer at build time, and its own tests gate the image build."""
-    env = _render().compose_dict()["services"]["livesync-bridge"]["environment"]
-    assert int(env["LSB_DELETE_HOLD_MS"]) >= 10_000, "a deletion must wait long enough to outlive a dying mount"
-    assert 1 <= int(env["LSB_DELETE_BURST_LIMIT"]) <= 1000, "a vault-sized burst must be handled as a bulk"
-    assert int(env["LSB_DELETE_BULK_HOLD_MS"]) >= 120_000, "a bulk must wait long enough for a mount to come back"
-    assert 1 <= int(env["LSB_DELETE_CONCURRENCY"]) <= 32, "forwarding needs at least one worker; an unbounded fan-out would turn a database blip into dozens of parallel deletes"
-
+def test_nothing_of_the_old_bridge_is_left():
     context = ROOT / "services" / "obsidian-livesync"
-    dockerfile = (context / "Dockerfile").read_text(encoding="utf-8")
-    assert "COPY delete-guard.ts delete-guard.test.ts /app/" in dockerfile
-    assert "RUN deno run --allow-read --allow-write /usr/local/lib/patch-storage-peer.ts" in dockerfile
-    assert "RUN deno test " in dockerfile and "delete-guard.test.ts" in dockerfile
-    patch = (context / "patch-storage-peer.ts").read_text(encoding="utf-8")
-    assert "dispatchDeletedConfirmed" in patch and "Deno.exit(1)" in patch, "the patch must fail the build on drift"
+    for name in ("Dockerfile", "entrypoint.sh", "delete-guard.ts", "delete-guard.test.ts", "patch-storage-peer.ts",
+                 "patch-watch-resilience.ts", "e2e-bulk.sh", "secret-env.sh"):
+        assert not (context / name).exists(), f"{name} belonged to the bridge and must not come back"
+    text = (context / "plugin.yaml").read_text(encoding="utf-8")
+    assert "LSB_" not in text and "livesync-bridge" not in text.split("services:", 1)[1]
 
 
-def test_e2e_bulk_refusal_count_matches_the_guard_log_message():
-    """e2e-bulk.sh counts the refused returning uploads by grepping the bridge logs for the
-    guard's refusal line. If that message is renamed in patch-storage-peer.ts while the script
-    keeps the old wording, the count silently prints 0 (#503 review): the one diagnostic that
-    shows the guard actually refused the returning uploads dies while every check still passes."""
-    import re
+def test_the_cli_pin_is_a_digest_and_the_proof_uses_the_same_pin():
+    pin = notes_sync.Pin.load()
+    assert re.fullmatch(r"ghcr\.io/vrtmrz/livesync-cli:\d+\.\d+\.\d+-cli@sha256:[0-9a-f]{64}", pin.image), pin.image
+    assert pin.tweaks["pathNormalizationVersion"] == 0 and pin.tweaks["usePathObfuscation"] is False
+    assert pin.tweaks["encrypt"] is True and pin.tweaks["trashInsteadDelete"] is False
+    proof = (ROOT / "services" / "obsidian-livesync" / "proof.sh").read_text(encoding="utf-8")
+    assert "cli.json" in proof, "the proof must read the pin file, not carry its own copy of the image"
 
-    context = ROOT / "services" / "obsidian-livesync"
-    script = (context / "e2e-bulk.sh").read_text(encoding="utf-8")
-    hits = re.findall(r"grep -c '([^']+)'\) returning versions were refused", script)
-    assert len(hits) == 1, "e2e-bulk.sh must keep counting the refused returning versions"
 
-    # The line the patched put() logs when it refuses a held deletion's own version
-    # ("${lp} <message>"). The grep pattern must match it, or it counts nothing.
-    patch = (context / "patch-storage-peer.ts").read_text(encoding="utf-8")
-    m = re.search(r"\$\{lp\} (not restored:[^`\\]+)", patch)
-    assert m, "the patched put() must log why it refuses to restore a held deletion's version"
-    log_line = "data/notes/moved-from/note.md " + m.group(1)
-    assert hits[0] in log_line, f"e2e-bulk.sh greps {hits[0]!r} but the guard logs {m.group(1)!r}"
+def test_the_loopback_port_in_the_manifest_is_the_one_the_sync_reads():
+    manifest = yaml.safe_load((ROOT / "services" / "obsidian-livesync" / "plugin.yaml").read_text(encoding="utf-8"))
+    couch = next(x for x in manifest["services"] if x["name"] == "couchdb")
+    assert str(couch["host_port"]["host"]) == manifest["env"]["COUCHDB_HOST_PORT"]
+
+
+# ---------------------------------------------------------------- ordo/host/notes_sync.py
+
+ENV = {"NOTES_ENABLED": "1", "DATA_PATH": "D:/data", "COUCHDB_USER": "u", "LIVESYNC_DATABASE": "db",
+       "COUCHDB_HOST_PORT": "5984"}
+SECRETS = {"COUCHDB_PASSWORD": "pw", "LIVESYNC_E2EE_PASSPHRASE": "phrase"}
+
+
+def test_settings_need_every_value_and_name_the_missing_one():
+    assert notes_sync.settings_from_env({"NOTES_ENABLED": "0"}, SECRETS) is None
+    settings = notes_sync.settings_from_env(ENV, SECRETS)
+    assert settings.notes_dir == Path("D:/data/memory-vault/notes")
+    assert settings.couchdb_url == "http://127.0.0.1:5984"
+    assert "pw" not in repr(settings) and "phrase" not in repr(settings), "secrets must stay out of logs"
+    with pytest.raises(ValueError, match="LIVESYNC_E2EE_PASSPHRASE"):
+        notes_sync.settings_from_env(ENV, {"COUCHDB_PASSWORD": "pw"})
+
+
+def test_the_folder_is_the_vault_only_with_its_marker(tmp_path):
+    missing = tmp_path / "notes"
+    assert "does not exist" in notes_sync.check_root(missing, None)
+    missing.mkdir()
+    assert notes_sync.check_root(missing, None) is None, "before the first adoption any existing folder may be adopted"
+    assert "is missing" in notes_sync.check_root(missing, "abc"), "an empty stand-in folder must not be synced"
+    (missing / notes_sync.MARKER).write_text("other\n", encoding="utf-8")
+    assert "another id" in notes_sync.check_root(missing, "abc")
+    (missing / notes_sync.MARKER).write_text("abc\n", encoding="utf-8")
+    assert notes_sync.check_root(missing, "abc") is None
+
+
+def test_state_survives_a_round_trip_and_a_damaged_file_is_not_replaced(tmp_path):
+    path = tmp_path / "state.json"
+    assert notes_sync.State.load(path).root_id is None
+    notes_sync.State(root_id="abc").save(path)
+    assert notes_sync.State.load(path).root_id == "abc"
+    path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(ValueError, match="adopt the folder again"):
+        notes_sync.State.load(path)
+
+
+def test_couchdb_is_configured_for_livesync_and_every_failure_is_named():
+    calls = []
+
+    def ok(method, path, body):
+        calls.append((method, path))
+        return 201 if method == "PUT" and not path.startswith("/_node") else 200
+
+    settings = notes_sync.settings_from_env(ENV, SECRETS)
+    notes_sync.configure_couchdb(settings, ok)
+    paths = [p for _, p in calls]
+    assert "/_node/_local/_config/couchdb/max_document_size" in paths
+    assert "/_node/_local/_config/chttpd/require_valid_user" in paths
+    assert paths[-1] == "/db" and "/_users" in paths
+    with pytest.raises(RuntimeError, match="max_document_size"):
+        notes_sync.configure_couchdb(settings, lambda m, p, b: 500 if p.endswith("max_document_size") else 200)
+    # the notes database that already exists is fine
+    notes_sync.configure_couchdb(settings, lambda m, p, b: 412 if not p.startswith("/_node") else 200)
+
+
+def test_cli_settings_carry_the_databases_tweaks_and_this_stacks_secrets():
+    pin = notes_sync.Pin.load()
+    settings = notes_sync.settings_from_env(ENV, SECRETS)
+    rendered = notes_sync.render_cli_settings({"couchDB_URI": "", "unrelated": 1}, pin, settings)
+    assert rendered["unrelated"] == 1, "the CLI's own defaults are kept"
+    assert rendered["pathNormalizationVersion"] == 0 and rendered["syncMaxSizeInMB"] == 0
+    assert rendered["couchDB_URI"] == "http://127.0.0.1:5984" and rendered["passphrase"] == "phrase"
+
+
+@pytest.mark.parametrize("version, wanted, ok", [("v24.14.1", ">=22.22", True), ("v22.22.0", ">=22.22", True),
+                                                 ("v22.21.9", ">=22.22", False), ("v20.11.0", ">=22.22", False)])
+def test_node_version_gate(version, wanted, ok):
+    assert notes_sync.node_version_ok(version, wanted) is ok
+
+
+def test_the_bundle_comes_out_of_the_pinned_image_once(tmp_path):
+    image = "ghcr.io/x/y:1-cli@sha256:" + "a" * 64
+    seen = []
+
+    def run(argv, **kw):
+        seen.append(argv[:2])
+        if argv[:2] == ["docker", "cp"]:
+            staging = Path(argv[3])
+            (staging / "dist").mkdir(parents=True)
+            (staging / "dist" / "index.cjs").write_text("x", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    first = notes_sync.ensure_bundle(tmp_path, image, run=run)
+    assert (first / "dist" / "index.cjs").is_file() and first.name == "a" * 16
+    assert ["docker", "rm"] in seen, "the extraction container is always removed"
+    seen.clear()
+    assert notes_sync.ensure_bundle(tmp_path, image, run=run) == first and seen == [], "a second pass copies nothing"
+
+
+def test_supervision_refuses_a_stand_in_folder_and_gives_up_on_a_cli_that_keeps_failing():
+    class Dead:
+        def wait(self):
+            return 1
+
+    starts = []
+    clock = iter(range(0, 10_000, 1))
+    code = notes_sync.supervise(["cli"], Path("log"), lambda: None, spawn=lambda argv, log: starts.append(argv) or Dead(),
+                                sleep=lambda s: None, clock=lambda: float(next(clock)))
+    assert code == 1 and len(starts) == notes_sync.FAST_EXITS_BEFORE_GIVING_UP
+
+    starts.clear()
+    code = notes_sync.supervise(["cli"], Path("log"), lambda: "the folder is not the vault",
+                                spawn=lambda argv, log: starts.append(argv) or Dead(), sleep=lambda s: None)
+    assert code == 1 and starts == [], "the CLI is never started on a folder that fails the check"
+
+
+def test_a_first_pass_adopts_the_folder_with_fetch_never_rebuild(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    state_dir = tmp_path / "out" / "notes-sync"
+    commands = []
+
+    def run(argv, **kw):
+        commands.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    settings = notes_sync.settings_from_env({**ENV, "MEMORY_VAULT_PATH": str(tmp_path)}, SECRETS)
+    state = notes_sync.State()
+    notes_sync.adopt(state_dir, tmp_path / "cli", "node", settings, state, run=run)
+    assert commands[0][-2:] == ["fetch", "--force"]
+    assert not any("rebuild" in c for c in commands), "rebuild replaces the database from the folder"
+    marker = (notes / notes_sync.MARKER).read_text(encoding="utf-8").strip()
+    assert marker and marker == notes_sync.State.load(state_dir / "state.json").root_id
+    assert notes_sync.check_root(notes, marker) is None

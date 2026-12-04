@@ -6,19 +6,26 @@ optionally, off-tailnet), and readable/writable by the AI stack.
 ## How it works
 
 ```
-iOS / Mac / PC  --Self-hosted LiveSync plugin-->  CouchDB  <--livesync-bridge-->  data/memory-vault/notes/
- (native Obsidian, real-time)                     (the URL)   (headless, 24/7)       |
-                                                                                     +- memory-vault MCP (RW) - Hermes
- off-tailnet --Tailscale Funnel--> notes.<tailnet> --> CouchDB                        +- rag-ingestion (RO) -> qdrant_search
+iOS / Mac / PC  --Self-hosted LiveSync plugin-->  CouchDB  <--livesync-cli (host process)-->  data/memory-vault/notes/
+ (native Obsidian, real-time)                     (the URL)   (the same LiveSync core)          |
+                                                                                                +- memory-vault MCP (RW) - Hermes
+ off-tailnet --Tailscale Funnel--> notes.<tailnet> --> CouchDB                                   +- rag-ingestion (RO) -> qdrant_search
 ```
 
 - **CouchDB** is the sync server the Obsidian LiveSync plugin talks to. Reached through the edge at
   `https://<CADDY_TAILNET_HOSTNAME>/couchdb` (CouchDB's own auth - a non-browser sync client can't
-  pass Google SSO, so this route bypasses SSO like `/llm` and `/mcp`).
-- **`livesync-bridge`** mirrors the CouchDB database to plain `.md` files under
-  `data/memory-vault/notes/`, so the AI sees your notes with no desktop app running.
+  pass Google SSO, so this route bypasses SSO like `/llm` and `/mcp`). It is also published on
+  `127.0.0.1:5984` (loopback only, edge on or off) for the host's own device.
+- **The host folder is one more LiveSync device.** `ordo notes-sync` runs the official Self-hosted
+  LiveSync CLI (`livesync-cli`, the same core as the plugin) as a native process on the host. It reads
+  `data/memory-vault/notes/` on NTFS directly: no container, no bind mount, no polling, so the folder
+  cannot report files as gone that are not. Its image is pinned by digest in
+  `services/obsidian-livesync/cli.json`; the process runs the bundle copied out of that image.
 - Human notes live in `notes/`; the AI's own memory stays in `memories/`. RAG indexes the whole
   vault, so `qdrant_search` finds notes automatically and the memory-vault MCP can read them.
+- What the folder sync does not carry: hidden files and folders (`.obsidian`, `.git`, the sync's own
+  marker). Obsidian settings, themes and plugins travel between the Obsidian devices with
+  **Customization sync** (see the configuration policy below).
 
 ## 1. Enable it on the stack
 
@@ -26,16 +33,19 @@ iOS / Mac / PC  --Self-hosted LiveSync plugin-->  CouchDB  <--livesync-bridge-->
 `LIVESYNC_E2EE_PASSPHRASE` into the secret store (materialized into `out/secrets.env`). Then:
 
 ```bash
-# create the vault notes/ folder (CouchDB data lives in the couchdb-data named volume)
 mkdir -p data/memory-vault/notes         # or under your MEMORY_VAULT_PATH
-# render, then bring it up; `ordo up` builds the bridge image (from pinned source) on first run
 ordo render
-ordo up couchdb livesync-bridge
+ordo up couchdb                          # the database; the folder sync is a host process
+ordo notes-sync --install-schedule       # a scheduled task starts it at logon and keeps it running
+ordo notes-sync                          # or run it in the foreground now (Ctrl+C stops it)
 ```
 
-Verify: `docker logs ordo-livesync-bridge-1` shows `Database is now ready` and
-`Scan offline changes: Enabled`. A note dropped in `data/memory-vault/notes/` reaches CouchDB
-within ~3s (polling; Docker Desktop bind mounts emit no inotify events).
+Needs Node.js 22.22 or later on the host (`node --version`) and Docker (used once per CLI version, to
+copy the CLI out of its image). The first pass makes CouchDB's settings what LiveSync needs, runs
+`fetch` (the database's files are written into the folder; files the folder has that differ are kept
+as conflicts, never overwritten; nothing is deleted), writes the marker `notes/.ordo-notes-root`
+and starts the daemon. Verify: `out/notes-sync/daemon.log` ends with `LiveSync active`; a note
+dropped in `notes/` reaches the other devices within seconds.
 
 ## 2. Set up each Obsidian device (iOS / Mac / PC)
 
@@ -51,12 +61,15 @@ Obsidian's open-vault screen.
      `out/secrets.env`.
    - **Database**: `obsidian-notes`.
    - **End-to-end encryption**: **On**, passphrase = `LIVESYNC_E2EE_PASSPHRASE` from
-     `out/secrets.env`. **Leave "Path Obfuscation" OFF** - the bridge writes readable filenames.
+     `out/secrets.env`. **Leave "Path Obfuscation" OFF** (the folder sync's tweak values in
+     `cli.json` match a database without it).
+   - **Maximum file size** (`syncMaxSizeInMB`): `0` (no limit) on desktop, a limit your phone can hold
+     on mobile (see "Large files").
    - Let it replicate, then **Copy setup URI**.
 4. On every **other** device: install the plugin, choose "Setup from another device", and
    **paste the setup URI** (or scan its QR). Done - all settings carry over.
 
-The E2EE passphrase must be **identical** on every client and matches the one the bridge uses
+The E2EE passphrase must be **identical** on every client and matches the one the host device uses
 (from `secrets.env`), or content won't decrypt.
 
 ## 3. Off-tailnet access (Tailscale Funnel) - optional, opt-in
@@ -86,36 +99,113 @@ docker exec ordo-notes-funnel-1 tailscale funnel status    # confirm it's public
 Off-tailnet LiveSync **URI**: `https://notes.<CADDY_TAILNET_DOMAIN>/` (same username / password /
 database / passphrase). On-tailnet clients can keep using `.../couchdb`.
 
+## 4. The host sync: what it does and what it refuses
+
+- **A file deleted in the folder is a deletion on every device**, as it is on any LiveSync device.
+  While the process runs this is exact (NTFS reports the deletion). A file deleted while the process
+  was down is deleted at the next start if the sync had seen the file; a file the sync had not seen
+  yet is restored from the database instead.
+- **The folder is missing** (`notes/` does not exist): the CLI refuses to start (`Vault directory ...
+  does not exist`) and the supervisor reports it. While running, removing the folder deletes
+  nothing in the database.
+- **The folder exists but is not the vault** (an unmounted drive, a swapped-in empty folder): this is
+  the case the CLI cannot see, because an empty folder reads as "every file was deleted". Before every
+  start `ordo notes-sync` checks `notes/.ordo-notes-root` against the id recorded in
+  `out/notes-sync/state.json`. No marker or another id: nothing is started and nothing is sent.
+  Hidden files are never synced, so the marker stays on the host.
+- **A file edited on two devices** becomes a conflict. Both versions stay in the database, each device
+  keeps its own file on disk until the conflict is resolved (in Obsidian's LiveSync conflict dialog, or
+  `livesync-cli ... resolve <path> <revision>` with the sync stopped). Nothing is overwritten.
+- **Restart and crash**: the CLI keeps its position and its own database in `out/notes-sync/db/`. After
+  a crash or a kill it replays from there; a bulk change interrupted mid-way finishes on the next start.
+- **Stopping**: stop the scheduled task (or Ctrl+C in the foreground). Do not run a second CLI on
+  `out/notes-sync/db/`: one process per database folder.
+
+## 5. Large files
+
+The ceiling is set by memory on the device doing the transfer, not by a setting.
+
+| Where | Setting or limit | Value |
+|---|---|---|
+| each LiveSync device | Maximum file size (`syncMaxSizeInMB`) | `0` = no limit. A file over a device's limit is skipped by that device, in both directions. |
+| each LiveSync device | Chunk size (`customChunkSize`, a database-wide tweak) | `60`: chunks of up to about 6 MB (100 KiB x (60 + 1)); a 1 GB file is a few hundred chunk documents |
+| CouchDB | `couchdb/max_document_size` | `50000000` (50 MB): a chunk document, base64 and encrypted, is about 1.4 times its chunk |
+| CouchDB | `chttpd/max_http_request_size` | `4294967296` (4 GiB) per request |
+| host CLI process | memory | about 4.8 GB peak to upload 1 GB, 8.7 GB peak to receive it (measured), so plan 5 to 9 times the largest file |
+| phones | memory | far lower than the host: a large PDF or video can crash the app (upstream issue 680): set a limit there |
+
+`ordo notes-sync` sets the two CouchDB values on every start. A file larger than about a tenth of the
+host's free memory should be expected to fail on the host, not on CouchDB.
+
+## 6. Database health
+
+The database holds every revision's chunks. After many edits, moves and deletions it grows beyond
+the live vault (here: deleted file documents still hold their content). Three levers, in order of
+effort. Always take a backup first (`ordo backup`, CouchDB stopped) and run the drift report (below)
+to see that the database and the folder agree.
+
+1. **Compaction** (CouchDB, safe, online): reclaims old document revisions. It does not remove the
+   chunks of a file that is merely marked deleted: those are live documents to CouchDB. CouchDB's
+   auto-compaction (smoosh, default settings) acts when a database file is more than twice its live data;
+   `GET /obsidian-notes` shows `sizes.file` against `sizes.active`, and `POST /obsidian-notes/_compact`
+   forces a pass. It needs free disk about the size of the database.
+2. **Garbage Collection V3** (the LiveSync plugin on an Obsidian device, Edge Case mode, CouchDB only):
+   marks chunks no current file references as deleted and compacts. It requires the device to hold
+   every chunk locally (**Fetch chunks on demand** off), which for a database of tens of GB means a
+   full local copy; every device must have synced first. It cannot be run from the CLI (there is
+   no command).
+3. **Rebuild from the folder** (`livesync-cli ... rebuild --force`, or **Overwrite Server Data with This
+   Device's Files** on a device): rebuilds the remote from one authoritative vault, dropping every
+   tombstone and unreferenced chunk. All other devices must then run **Reset synchronisation / Fetch**.
+   The most thorough, the most disruptive; the host folder is the natural authoritative copy. Never run
+   it without a backup, and never on a folder that has not been compared with the database
+   (`notes_reconcile.py`).
+
+## 7. Moving a stack from the old bridge to the host sync (one time)
+
+The order never lets a side that is out of date send deletions: the bridge, the only thing that infers
+deletions from a mount, stops first; the host sync adopts the folder with `fetch`, which deletes nothing;
+a report with `notes_reconcile.py` sits between every step.
+
+1. **Back up.** `ordo backup` (it stops CouchDB for the snapshot of `couchdb-data`; the database is
+   tens of GB, so check free disk first), and copy the folder `<vault>/notes/` somewhere outside the vault.
+2. **Stop the bridge**: `docker stop ordo-livesync-bridge-1`. From here nothing converts an absent file
+   into a deletion. Tell every device to pause sync (or close Obsidian) until step 7.
+3. **Measure**: `python scripts/notes_reconcile.py --notes-dir <vault>/notes --all`. Note the stale
+   and missing counts. Repair real drift (the repair command above) before going on, or accept what the report shows.
+4. **Deploy the change** (merge to the default branch; the deploy runner renders it). CouchDB is
+   recreated once, to publish its loopback port; the bridge service is gone from the render and the
+   container is removed (`docker rm ordo-livesync-bridge-1` if the deploy leaves it).
+5. **First pass**: `ordo notes-sync` in the foreground. Watch for `fetch` finishing, the marker written
+   and `LiveSync active` in `out/notes-sync/daemon.log`. Files the folder has that differ from the
+   database are kept as conflicts; nothing is deleted.
+6. **Measure again**: the report from step 3 must show the same or lower drift, and no new stale
+   documents. Then `ordo notes-sync --install-schedule`.
+7. **Resume the devices** one at a time. Drop a note in `notes/`, edit one on a device, delete one in
+   each place: each reaches the other side in seconds.
+8. **Clean up**: remove the `ordo/livesync-bridge` images and the `ordo-livesync-bridge` container.
+   Keep the backup until the drift check has been quiet for a week.
+
+Rollback at any step before 8: stop `ordo notes-sync` (end the scheduled task and the process), revert
+the deploy, `ordo up livesync-bridge`. Nothing the host sync does destroys database content (`fetch`
+deletes nothing, the daemon deletes only files you delete), so the database is restored from the backup
+only if it was damaged, never as a routine rollback.
+
 ## Troubleshooting
 
-- **Bridge stuck "waiting for CouchDB"** - CouchDB isn't up/healthy yet, or `COUCHDB_PASSWORD`
-  mismatch between `couchdb` and `livesync-bridge` (both read it from `secrets.env`). Check
-  `docker logs ordo-couchdb-1`.
-- **AI/host-written notes not syncing to devices** - the bridge polls the bind mount
-  (`CHOKIDAR_INTERVAL`, 60s); live host writes need `CHOKIDAR_USEPOLLING=1` (default on). A file
-  changed while the bridge was down syncs the next time it is touched (the offline scan is off: it
-  read a not-yet-mounted folder as deletions).
-- **A host-side deletion takes about a minute and a half to reach devices** - by design. The
-  bridge's delete guard holds every deletion for `LSB_DELETE_HOLD_MS` (30s) on top of the poll
-  interval and then confirms the file is really absent while the mount still lists files; the
-  confirmed deletions are forwarded `LSB_DELETE_CONCURRENCY` (8) at a time. A
-  bulk (more than 500 files at once) is held for five quiet minutes instead: see below.
-- **A folder was moved, renamed or deleted on the host (more than `LSB_DELETE_BURST_LIMIT`, 500,
-  files)** - the guard logs `delete guard: BULK` and holds the batch. Once no file has vanished
-  for `LSB_DELETE_BULK_HOLD_MS` (5 minutes) it checks that the mount is alive (a file outside
-  the batch still answers) and that none of the reported files has come back, then logs
-  `BULK confirmed` and propagates the deletions. The new paths of a move upload as ordinary new
-  files. Devices follow within about ten minutes; nothing needs to be done.
-- **Log line `delete guard: TRIPPED`, bridge restarted** - the mount could not prove itself: the
-  folder became empty or unreadable, or every file was reported gone with no survivor. That is
-  what a host shutdown or a file-sharing restart looks like, so no deletion was sent to CouchDB
-  and the bridge restarted through its mount-readiness gate. If files really were deleted, the
-  database now holds documents the host no longer has: repair it with `notes_reconcile.py`
-  (next entry).
-- **Devices show folders or files the host no longer has, or lack files the host has** - the
-  database has drifted from the mirror (a tripped guard, or files changed while the bridge was
-  down: the offline scan is off). `ordo notes-drift` finds it on a schedule (see "The drift check"
-  below). Report the drift for the whole vault, then repair it:
+- **`ordo notes-sync` says "not starting the CLI"** - the folder failed the marker check (see section 4).
+  Find out why the folder is not the vault. If the folder is right and the marker was lost (a restore, a
+  hand clean-up), write the id from `out/notes-sync/state.json` back into `notes/.ordo-notes-root`.
+- **`daemon.log` shows `Vault directory ... does not exist`** - the notes folder is missing; create it
+  or restore it, the next scheduled pass starts the sync again.
+- **A device cannot connect (CouchDB unreachable)** - `docker logs ordo-couchdb-1`; on the host,
+  `curl -u <user>:<pw> http://127.0.0.1:5984/_up`.
+- **The host sync stopped after a Node.js upgrade or removal** - `ordo notes-sync` prints the version
+  it found; the CLI needs 22.22 or later.
+- **Devices show folders or files the host no longer has, or lack files the host has** - the database
+  has drifted from the folder (files changed while the sync was down are the usual cause).
+  `ordo notes-drift` finds it on a schedule (see "The drift check" below). Report the drift for the whole
+  vault, then repair it:
 
   ```bash
   python scripts/notes_reconcile.py --notes-dir <vault>/notes --all
@@ -128,7 +218,7 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
   vault is skipped and counted in the output. Without `--apply` the tool only reports (exit code 1 when there is drift). With
   `--apply` it soft-deletes documents whose file is gone (pre-image saved, reversible with
   `notes_undelete.py`) and touches files that have no document, batch by batch, waiting until
-  the bridge has uploaded each batch. A folder that is not on disk is reported but left alone:
+  the sync has uploaded each batch. A folder that is not on disk is reported but left alone:
   `--prefix-removed` says it was deleted on purpose, and is required when `--prefix` names it.
   `--exclude <glob>` leaves paths alone on both sides. The disk is the source of truth: the tool
   refuses to run against a missing or empty notes folder.
@@ -143,8 +233,8 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
   It reports what it would reinstate (only documents whose file is on disk with the same size);
   add `--apply` to write. Devices then get the notes back on their next sync. Never wipe CouchDB
   or press a device's "Overwrite remote" to fix this.
-- **Mobile can't connect** - CORS. The bridge sets the required origins
-  (`app://obsidian.md`, `capacitor://localhost`) via the `_config` API at startup; confirm with
+- **Mobile can't connect** - CORS. `ordo notes-sync` sets the required origins
+  (`app://obsidian.md`, `capacitor://localhost`) via the `_config` API on every start; confirm with
   `docker exec ordo-couchdb-1 curl -s -u <user>:<pw> localhost:5984/_node/_local/_config/cors`.
 - **Reset a device** - LiveSync's "rebuild" fetches the whole vault fresh from CouchDB.
 - **Never** expose CouchDB's Fauxton admin UI publicly - the edge blocks `/couchdb/_utils`; the
@@ -167,7 +257,7 @@ ordo notes-drift --status             # the state: readings in a row, alert open
   re-registering. Drift above the threshold is checked again 30 minutes later.
 - **Threshold**: stale plus missing documents above `NOTES_DRIFT_THRESHOLD` (default 20), on two
   checks in a row. One reading proves nothing: a file an agent wrote a minute ago is uploaded by the
-  bridge's watcher on its own. A reading at or below the threshold clears the count, and ends an
+  sync's watcher on its own. A reading at or below the threshold clears the count, and ends an
   open alert with a "back in step" post. An open alert is posted again after 24 hours.
   Files over a `--max-bytes` limit, when one is given, are listed but never counted (by default
   there is no limit: a file of any size is compared and uploaded).
@@ -187,9 +277,9 @@ ordo notes-drift --status             # the state: readings in a row, alert open
   damaged file is logged and replaced by a fresh state, so the check goes on. `--force` never
   touches it.
 
-A tripped delete guard does not wait for the next check: the bridge exits when it trips, and the
+A tripped delete guard does not wait for the next check: the sync exits when it trips, and the
 `NotesBridgeRestarted` alert (Prometheus, `docs/runbooks/alerting.md`) posts to the same channel
-within about two minutes of the restart. Read `docker logs ordo-livesync-bridge-1 | grep "delete
+within about two minutes of the restart. Read `docker logs ordo-livesync-sync-1 | grep "delete
 guard"` for `TRIPPED`, then run the drift report above.
 
 ## Configuration policy: the database is the source of truth

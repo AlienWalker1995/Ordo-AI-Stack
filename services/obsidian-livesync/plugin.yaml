@@ -1,15 +1,16 @@
-# Plugin manifest (data-only) — Obsidian cross-device sync via Self-hosted LiveSync.
+# Plugin manifest (data-only) - Obsidian cross-device sync via Self-hosted LiveSync.
 #
 # CouchDB is the sync server every native Obsidian app (iOS / Mac / PC) talks to through the
-# Self-hosted LiveSync plugin — real-time, multi-directional. `livesync-bridge` is a headless
-# daemon that mirrors that CouchDB database to plain `.md` files under the shared memory vault's
-# `notes/` folder, so the 24/7 AI stack (memory-vault MCP + rag-ingestion) sees your notes with
-# NO desktop app in the loop. Reachable from any tailscaled device through the edge
-# (:443 /couchdb, CouchDB's own auth — a non-browser sync client can't pass Google SSO), and
-# off-tailnet via Tailscale Funnel. Opt-in behind the `notes` profile.
+# Self-hosted LiveSync plugin: real-time, multi-directional. The host's notes folder is one more
+# LiveSync device: the official `livesync-cli` runs as a native process on the host (not a service
+# here: services/obsidian-livesync/cli.json pins it, `ordo notes-sync` runs it, ordo/host/notes_sync.py),
+# so the 24/7 AI stack (memory-vault MCP + rag-ingestion) sees the notes with no desktop app in the loop.
+# Reachable from any tailscaled device through the edge (:443 /couchdb, CouchDB's own auth - a
+# non-browser sync client can't pass Google SSO), and off-tailnet via Tailscale Funnel. Opt-in behind the
+# `notes` profile.
 id: obsidian-livesync
-name: Obsidian sync (CouchDB LiveSync + file bridge)
-description: Cross-device Obsidian sync (CouchDB + Self-hosted LiveSync) mirrored to the vault's notes/ folder so the AI can use it.
+name: Obsidian sync (CouchDB LiveSync + host folder device)
+description: Cross-device Obsidian sync (CouchDB + Self-hosted LiveSync); the host's notes/ folder is a LiveSync device so the AI can use the notes.
 requires:
   nvidia: false
   ram_gb: 2
@@ -17,29 +18,32 @@ provides: [notes]
 compose_profile: notes
 env:
   NOTES_ENABLED: "1"
-  # Non-secret sync coordinates (derived .env keys), read by both services via `derived_env:` and
-  # documented for LiveSync client setup. The password + E2EE passphrase are secrets (below).
+  # Non-secret sync coordinates (rendered .env keys), read by `ordo notes-sync` and documented for
+  # LiveSync client setup. COUCHDB_HOST_PORT is the loopback port below. The password + E2EE
+  # passphrase are secrets (below).
   COUCHDB_USER: ordoadmin
-  COUCHDB_INTERNAL_URL: http://couchdb:5984
+  COUCHDB_HOST_PORT: "5984"
   LIVESYNC_DATABASE: obsidian-notes
 secrets:
   # Minted by the wizard (SECRET_GENERATORS). COUCHDB_PASSWORD is the CouchDB admin password
   # (require_valid_user gates everything). LIVESYNC_E2EE_PASSPHRASE encrypts note CONTENT at rest
-  # in CouchDB — enter it identically in every Obsidian LiveSync client; it is mirrored into the
-  # bridge so it can materialize plaintext files. Each service lists the ones it reads in its own
-  # `secrets:`, rendered as `KEY: ${KEY}` refs compose interpolates from secrets.env.
+  # in CouchDB; enter it identically in every Obsidian LiveSync client. `ordo notes-sync` reads it
+  # from secrets.env so the host folder holds plaintext files.
   - COUCHDB_PASSWORD
   - LIVESYNC_E2EE_PASSPHRASE
 services:
   - name: couchdb
-    # The sync server the Obsidian LiveSync clients replicate against. No host port — reached
-    # through the edge at :443/couchdb. Reads COUCHDB_USER (.env) + COUCHDB_PASSWORD (secrets.env)
-    # to create its admin; the bridge then sets require_valid_user + Obsidian CORS via the _config
+    # The sync server the Obsidian LiveSync clients replicate against, reached through the edge at
+    # :443/couchdb. Reads COUCHDB_USER (.env) + COUCHDB_PASSWORD (secrets.env)
+    # to create its admin; `ordo notes-sync` then sets require_valid_user + Obsidian CORS via the _config
     # API (a bind-mounted ini crashes this image's chown-under-set-e entrypoint on Docker Desktop).
     # The CouchDB server itself (`couchdb:<version>`), never a variant tag: `couchdb:<version>-nouveau` is
     # the separate Nouveau full-text search server (port 5987, no CouchDB), and pinning it (#418) left the
     # vault with no database and the edge answering 502 (2026-10-30).
     image: couchdb:3.5.3@sha256:bed314d10cdf58c0fff63352db4c3f168df58a185a773c0e2295105375c5ef10
+    # The host's own LiveSync device (`ordo notes-sync`) reaches CouchDB here, on loopback only and with
+    # the edge on or off, so the folder sync does not depend on the edge, the tailnet or SSO.
+    host_port: {host: 5984, container: 5984}
     # The entrypoint recreates the admin from COUCHDB_USER (.env) + COUCHDB_PASSWORD on every start.
     secrets: [COUCHDB_PASSWORD]
     derived_env: [COUCHDB_USER]
@@ -56,55 +60,6 @@ services:
       timeout: 10s
       retries: 5
       start_period: 30s
-  - name: livesync-bridge
-    # Headless CouchDB <-> filesystem mirror (vrtmrz/livesync-bridge, pinned + built to ordo/*).
-    # Waits for CouchDB, ensures the system + notes databases exist (idempotent), renders its
-    # config from env, then materializes LiveSync notes as plain .md under the vault's notes/
-    # folder (uid 1000, vault-aligned) so the AI reads them with no desktop Obsidian running.
-    image: ordo/livesync-bridge
-    # The passphrase must be declared: an empty one would silently change end-to-end encryption.
-    # Both are files: the entrypoint exports them from /run/secrets (secret-env.sh).
-    secret_files: [COUCHDB_PASSWORD, LIVESYNC_E2EE_PASSPHRASE]
-    # The entrypoint's `:?` guards: the CouchDB coordinates, from the plugin env block above (.env).
-    derived_env: [COUCHDB_USER, COUCHDB_INTERNAL_URL, LIVESYNC_DATABASE]
-    env:
-      # BIDIRECTIONAL sync. CouchDB -> notes/ is network-driven (always live) so the AI stack
-      # (rag-ingestion + memory-vault MCP) reads the vault. disk -> CouchDB lets agents (Hermes /
-      # Claude) and host edits to notes/ flow UP to CouchDB -> every device. That upward direction
-      # needs a file WATCHER, but 9p bind mounts emit no inotify events, so it must POLL. Polling
-      # stats every file each tick (O(files)): at 3s on a ~5k-file vault it pegged a core (~128% CPU
-      # idle). 60s keeps the agent-write workflow (updates reach CouchDB within a minute) at ~6% CPU.
-      # Lower INTERVAL = faster sync, more CPU; set USEPOLLING="0" for a read-only (RAG-only) mirror
-      # at ~0 idle CPU if nothing writes to notes/ on the host side.
-      CHOKIDAR_USEPOLLING: "1"
-      CHOKIDAR_INTERVAL: "60000"
-      # Delete guard (delete-guard.ts): a file that vanishes from notes/ reaches CouchDB as a
-      # deletion only after it has stayed absent for HOLD_MS, with the mount still listing files.
-      # More than BURST_LIMIT files vanishing at once is a bulk: a lost mount or a deliberate move
-      # of a whole folder. A bulk is held until nothing has vanished for BULK_HOLD_MS, then the
-      # mount must prove itself (a file that was not reported still answers, and no reported file
-      # has come back) before the batch is propagated. A mount that cannot prove itself trips the
-      # guard: nothing is deleted and the bridge restarts through its mount-readiness gate.
-      LSB_DELETE_HOLD_MS: "30000"
-      LSB_DELETE_BURST_LIMIT: "500"
-      LSB_DELETE_BULK_HOLD_MS: "300000"
-      # Confirmed deletions forwarded to CouchDB at the same time (each is a round trip of seconds).
-      LSB_DELETE_CONCURRENCY: "8"
-    volumes:
-      # The vault's notes/ subfolder <-> the bridge's storage root. Same MEMORY_VAULT_PATH the
-      # memory-vault MCP (RW) and rag-ingestion (RO) mount, so notes land in the ONE shared vault
-      # (kept separate from the AI-managed memories/). Pre-create it uid-1000-owned (ensure_dirs).
-      - ${MEMORY_VAULT_PATH:-${DATA_PATH:?DATA_PATH must be set (non-empty)}/memory-vault}/notes:/app/data/notes
-    # Start-order only (plugin-manifest services don't carry compose health conditions). The
-    # bridge's own `until curl _up` loop is the real readiness gate — it waits for CouchDB and
-    # re-checks on every restart, which is stronger than a one-shot service_healthy anyway.
-    depends_on: [couchdb]
-    healthcheck:
-      test: ["CMD-SHELL", "test -f /app/dat/config.json"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 40s
 
 # How `ordo backup` saves this manifest's named volumes (ordo/render/backup_policy.py).
 backup:

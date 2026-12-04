@@ -1,0 +1,26 @@
+{
+  "image": "ghcr.io/vrtmrz/livesync-cli:1.0.53-cli@sha256:d409e7cc857d5714f8b13a897217b3c487dc149c8cea1671b0dc307d97ecb7b3",
+  "node": ">=22.22",
+  "tweaks": {
+    "remoteType": "",
+    "encrypt": true,
+    "E2EEAlgorithm": "v2",
+    "usePathObfuscation": false,
+    "pathNormalizationVersion": 0,
+    "idDerivationVersion": 0,
+    "encryptInternalMetadata": false,
+    "handleFilenameCaseSensitive": false,
+    "chunkSplitterVersion": "v3-rabin-karp",
+    "customChunkSize": 60,
+    "minimumChunkSize": 20,
+    "hashAlg": "xxhash64",
+    "enableCompression": false,
+    "useEden": false,
+    "readChunksOnline": true,
+    "syncMaxSizeInMB": 0,
+    "trashInsteadDelete": false,
+    "liveSync": true,
+    "useIndexedDBAdapter": false,
+    "isConfigured": true
+  }
+}

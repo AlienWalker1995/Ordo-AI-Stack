@@ -18,7 +18,6 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 
 from ordo import cli
 from ordo.host import deploy, notes_drift
@@ -441,17 +440,6 @@ def test_the_default_database_container_is_the_one_the_plugin_renders():
     doc = render(Source.from_dict({"hardware": HW, "model": "auto", "plugins": ["obsidian-livesync"]}),
                  CATALOG, REGISTRY).compose_dict()
     assert "couchdb" in doc["services"], "the report tool reaches it as <project>-couchdb-1"
-
-
-def test_the_restart_alert_names_the_bridge_service_the_plugin_renders():
-    rules = yaml.safe_load((ROOT / "monitoring" / "prometheus" / "rules" / "ordo-alerts.yml").read_text(encoding="utf-8"))
-    rule = next(r for group in rules["groups"] for r in group["rules"] if r["alert"] == "NotesBridgeRestarted")
-    doc = render(Source.from_dict({"hardware": HW, "model": "auto", "plugins": ["obsidian-livesync"]}),
-                 CATALOG, REGISTRY).compose_dict()
-    assert 'service="livesync-bridge"' in rule["expr"] and "livesync-bridge" in doc["services"]
-    assert "ordo_container_restarts_total" in rule["expr"]
-    assert rule["labels"]["severity"] == "critical"
-    assert "for" not in rule, "a trip restarts the bridge once: waiting would let the alert miss it"
 
 
 # --------------------------------------------------------------------------- #

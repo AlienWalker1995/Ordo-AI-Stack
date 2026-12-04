@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 """Make the LiveSync CouchDB database match the host's notes/ mirror under one folder.
 
-The bridge (services/obsidian-livesync) carries live edits between notes/ and CouchDB, but two
-kinds of host-side change never reach the database by themselves:
+The host sync (`ordo notes-sync`, services/obsidian-livesync) carries live edits between notes/ and
+CouchDB, but two kinds of change can leave the two apart:
 
-  * A bulk move or delete. More than LSB_DELETE_BURST_LIMIT files vanishing at once looks like a
-    lost mount, so the bridge's delete guard drops every one of those deletions and restarts.
-    The old paths stay on every device, and the new paths that appeared during the restart are
-    never uploaded.
-  * Anything changed while the bridge was down. The offline scan is off (it once read a
-    half-mounted folder as deletions), so such a file syncs only when it is next touched.
+  * Files changed while the sync was down or refused to start (its marker check failed). The
+    LiveSync CLI restores a file the database has and the folder lacks, and sends a change on its next
+    start only for files it has seen before.
+  * A restore, a copy or a tool that wrote into notes/ without the sync running.
 
 This tool compares the two sides under --prefix and reports the drift:
 
@@ -17,13 +15,13 @@ This tool compares the two sides under --prefix and reports the drift:
   missing   a file on disk with no live document, or with a document of another size
             (devices do not have it, or have an older version)
 
-With --apply it removes the drift through the same paths the bridge itself uses:
+With --apply it removes the drift through the same paths the sync itself uses:
 
   * stale documents are soft-deleted (`deleted: true`, `mtime` = now). Their content chunks stay,
     so `notes_undelete.py` can reverse it. A pre-image of every changed document is saved first.
-  * missing files are touched (mtime set to now) in batches. The bridge's watcher sees each touch
+  * missing files are touched (mtime set to now) in batches. The sync's watcher sees each touch
     as an edit and uploads the file. The tool waits for every batch to appear in the database
-    before it touches the next one, so the bridge is never flooded and the result is verified.
+    before it touches the next one, so the sync is never flooded and the result is verified.
 
 The disk is the source of truth, so the tool refuses to run when the disk cannot be trusted: the
 notes dir must exist and hold files, and the folder named by --prefix must exist unless
@@ -65,8 +63,8 @@ ALL_DOCS_PAGE_SIZE = 2000
 BULK_BATCH_SIZE = 500
 # The highest code point CouchDB collates: the end of every key range that starts with a prefix.
 HIGH_KEY = "￰"
-# No size limit by default: the bridge uploads a file of any size (it only refuses to write a
-# document over its own limit from the database back to the mirror). 0 means no limit.
+# No size limit by default: the sync uploads a file of any size (a device skips a file over its own
+# `syncMaxSizeInMB`; the host's is 0, no limit). 0 means no limit.
 DEFAULT_MAX_BYTES = 0
 # LiveSync stores file content as chunk documents whose ids start with a short family tag ("h:...").
 # They hold no path and outnumber the file documents by far, so the folder scan jumps over a family.
@@ -311,7 +309,7 @@ def delete_stale(couch: CouchViaDocker, stale: list[dict], backup_dir: Path, now
 
 def upload_missing(couch: CouchViaDocker, notes_dir: Path, prefix: str, missing: list[str], batch_size: int,
                    batch_timeout_s: float, poll_s: float, sleep=time.sleep, clock=time.monotonic) -> list[str]:
-    """Touch the missing files batch by batch and wait for the bridge to upload each batch.
+    """Touch the missing files batch by batch and wait for the sync to upload each batch.
 
     Returns the paths that did not appear in the database in time.
     """
@@ -442,7 +440,7 @@ def main(argv: list[str] | None = None) -> int:
     for path in not_uploaded[:10]:
         print(f"    not uploaded: {path}")
     if not_uploaded:
-        print(f"not uploaded: {len(not_uploaded)} (is the bridge running? run again to retry)")
+        print(f"not uploaded: {len(not_uploaded)} (is the sync running? run again to retry)")
     return 1 if (failures or not_uploaded) else 0
 
 
