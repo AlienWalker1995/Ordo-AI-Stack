@@ -9,13 +9,15 @@ gone that are not.
 One scheduled task (`ordo notes-sync --install-schedule`, the same mechanism as `ordo deploy`) runs
 this command every TICK_MINUTES. A pass holds an OS lock while it runs, so a second pass finds the
 lock taken and ends at once; the pass that holds it supervises the CLI and starts it again when it
-exits. After a reboot the next tick starts it.
+exits. A stop of the pass reaches the CLI with it, so the next pass never finds an orphaned database.
+After a reboot the next tick starts it.
 
-Before each start the pass checks what the CLI cannot: that the folder is the vault. The CLI refuses a
-folder that does not exist and ignores a folder that vanishes while it runs, but it treats a folder
-that exists and is empty (a drive that did not mount, a folder swapped for a new one) as a folder
-whose files were all deleted. The marker file MARKER, written when the folder is first adopted and
-never synced (hidden files are not), is how the pass tells the vault from a stand-in.
+The pass checks what the CLI cannot: that the folder is the vault, before each start and on every tick
+while the CLI runs. The CLI refuses a folder that does not exist and ignores a folder that vanishes
+while it runs, but it treats a folder that exists and is empty (a drive that did not mount, a folder
+swapped for a new one) as a folder whose files were all deleted. The marker file MARKER, written when
+the folder is first adopted and never synced (hidden files are not), is how the pass tells the vault
+from a stand-in.
 
 The CLI daemon never settles a conflict (an edit against a move of the same file, or two edits). The
 supervisor looks for conflicts every few minutes and settles them with the CLI's own `resolve` command,
@@ -74,7 +76,8 @@ COUCHDB_SETTINGS: tuple[tuple[str, str, str], ...] = (
     ("cors", "headers", "accept, authorization, content-type, origin, referer"),
     ("httpd", "WWW-Authenticate", 'Basic realm="couchdb"'),
 )
-# Set last: the settings above need an admin, and this closes the server to everyone else.
+# The system databases LiveSync needs, created with the admin login; require_valid_user, set in
+# COUCHDB_SETTINGS, is what closes the server to everyone else.
 COUCHDB_DATABASES = ("_users", "_replicator", "_global_changes")
 
 
@@ -339,37 +342,63 @@ def supervise(argv: Sequence[str], log: Path, root_check: Callable[[], str | Non
               resolver: notes_resolve.Resolver | None = None, check_interval: float = notes_resolve.CHECK_INTERVAL_SECONDS,
               spawn: Spawn = _spawn, sleep: Callable[[float], None] = time.sleep,
               clock: Callable[[], float] = time.monotonic) -> int:
-    """Run the CLI and start it again when it exits, until it keeps failing fast. The folder is
-    checked before every start. Every `check_interval` the resolver looks for conflicts the daemon cannot
-    settle; when there are some, the daemon is stopped for the length of the settle pass and started again.
-    0 = stopped on purpose, 1 = gave up."""
+    """Run the CLI and start it again when it exits, until it keeps failing fast. The folder is checked
+    before every start and on every tick while the CLI runs; when it stops being the vault the CLI is
+    stopped and the pass ends with 1, exactly as the pre-start case does. Every `check_interval` the
+    resolver looks for conflicts the daemon cannot settle; when there are some, the daemon is stopped
+    for the length of the settle pass and started again. A hard stop of this process (SIGTERM) reaches
+    the CLI first, so the next pass never finds an orphaned database on the same folder.
+    0 = stopped on purpose, 1 = gave up or the folder stopped being the vault."""
     fast_exits = 0
     backoff = 5.0
-    while True:
-        problem = root_check()
-        if problem:
-            print(f"ordo notes-sync: not starting the CLI: {problem}", file=sys.stderr)
-            return 1
-        started = clock()
-        proc = spawn(argv, log)
-        try:
-            code = _wait_for_exit(proc, resolver, check_interval, root_check)
-        except KeyboardInterrupt:
+    live: list[subprocess.Popen[bytes] | None] = [None]
+
+    def _on_stop(_signum, _frame) -> None:
+        # The OS lock releases with the dead supervisor, so the CLI must close its own database before
+        # we go; the next pass would otherwise start a second CLI on the same database folder.
+        proc = live[0]
+        live[0] = None
+        if proc is not None:
             _stop(proc)
-            return 0
-        if code is None:   # stopped by the supervisor to settle conflicts: start again at once
-            continue
-        if clock() - started < FAST_EXIT_SECONDS:
-            fast_exits += 1
-            if fast_exits >= FAST_EXITS_BEFORE_GIVING_UP:
-                print(f"ordo notes-sync: the CLI exited {fast_exits} times within {FAST_EXIT_SECONDS:.0f}s (last "
-                      f"code {code}); giving up until the next scheduled pass. Log: {log}", file=sys.stderr)
+        sys.exit(0)
+
+    previous = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, _on_stop)
+    try:
+        while True:
+            problem = root_check()
+            if problem:
+                print(f"ordo notes-sync: not starting the CLI: {problem}", file=sys.stderr)
                 return 1
-        else:
-            fast_exits, backoff = 0, 5.0
-        print(f"ordo notes-sync: the CLI exited with code {code}; starting it again in {backoff:.0f}s", file=sys.stderr)
-        sleep(backoff)
-        backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
+            started = clock()
+            proc = spawn(argv, log)
+            live[0] = proc
+            try:
+                code = _wait_for_exit(proc, resolver, check_interval, root_check)
+            except KeyboardInterrupt:
+                _stop(proc)
+                return 0
+            except _FolderSwapped as problem:
+                print(f"ordo notes-sync: stopping the CLI: {problem}; the pass ends until the next "
+                      f"scheduled tick", file=sys.stderr)
+                return 1
+            finally:
+                live[0] = None
+            if code is None:   # stopped by the supervisor to settle conflicts: start again at once
+                continue
+            if clock() - started < FAST_EXIT_SECONDS:
+                fast_exits += 1
+                if fast_exits >= FAST_EXITS_BEFORE_GIVING_UP:
+                    print(f"ordo notes-sync: the CLI exited {fast_exits} times within {FAST_EXIT_SECONDS:.0f}s (last "
+                          f"code {code}); giving up until the next scheduled pass. Log: {log}", file=sys.stderr)
+                    return 1
+            else:
+                fast_exits, backoff = 0, 5.0
+            print(f"ordo notes-sync: the CLI exited with code {code}; starting it again in {backoff:.0f}s", file=sys.stderr)
+            sleep(backoff)
+            backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 STOP_GRACE_SECONDS = 30
@@ -404,15 +433,25 @@ def _ask_to_stop(proc: subprocess.Popen[bytes]) -> bool:
     return True
 
 
+class _FolderSwapped(Exception):
+    """The folder stopped being the vault while the CLI was running on it (check_root names the case)."""
+
+
 def _wait_for_exit(proc: subprocess.Popen[bytes], resolver: notes_resolve.Resolver | None, check_interval: float,
                    root_check: Callable[[], str | None]) -> int | None:
-    """The CLI's exit code, or None when this stopped it to settle conflicts (the pass ran or was skipped)."""
-    if resolver is None:
-        return proc.wait()
+    """The CLI's exit code, or None when this stopped it to settle conflicts (the pass ran or was skipped).
+    Raises _FolderSwapped, having stopped the CLI, when the folder stops being the vault on a tick: its
+    watcher would otherwise read an empty stand-in as a mass deletion and push it to every device."""
     while True:
         try:
             return proc.wait(timeout=check_interval)
         except subprocess.TimeoutExpired:
+            problem = root_check()
+            if problem:
+                _stop(proc)
+                raise _FolderSwapped(problem) from None
+            if resolver is None:
+                continue
             pending = resolver.due()
             if not pending:
                 continue

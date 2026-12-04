@@ -442,7 +442,44 @@ def test_files_in_the_vault_root_are_reported_and_repaired_like_a_folder(monkeyp
     assert "new-root.md" in couch.docs, "the missing root file was uploaded"
 
 
+def test_the_marker_at_the_vault_root_is_not_drift_and_never_touched(monkeypatch, tmp_path):
+    """The sync's adoption marker is at the top of the vault on disk and never in the database (hidden
+    files are not synced): without excluding it, the scheduled --all --json check reports missing: 1
+    forever, and --all --apply waits out the batch timeout for a document that never appears, so the
+    repair can never report clean."""
+    notes = _two_folder_vault(tmp_path)
+    marker = notes / nr.NOTES_ROOT_MARKER
+    marker.write_text("root-id\n", encoding="utf-8")
+    mtime_before = marker.stat().st_mtime_ns
+    docs = [_doc("Projects/x/kept.md", 5), _doc("Projects/x/new.md", 5), _doc("Ideas/kept.md", 5)]
+    couch = FakeCouch(docs, notes_dir=notes)
+
+    assert _run_all(monkeypatch, tmp_path, couch, "--json") == 0, "the marker is not drift"
+    assert _run_all(monkeypatch, tmp_path, couch, "--apply", "--backup-dir", str(tmp_path / "backup")) == 0, \
+        "the repair reports clean when only the marker differs"
+    assert marker.stat().st_mtime_ns == mtime_before, "--apply must not touch the marker"
+    assert nr.NOTES_ROOT_MARKER not in couch.docs
+
+
 def test_mirror_files_of_the_root_lists_only_the_files_directly_in_it(tmp_path):
     _mirror_file(tmp_path, "top.md", b"abc")
     _mirror_file(tmp_path, "Projects/x/deep.md", b"abcd")
     assert nr.mirror_files(tmp_path, nr.ROOT_PREFIX) == {"top.md": 3}
+
+
+def test_mirror_files_of_the_root_skips_the_sync_marker(tmp_path):
+    """The adoption marker sits at the top of the vault and is never synced (hidden files are not), so
+    it is not a file of the mirror."""
+    _mirror_file(tmp_path, nr.NOTES_ROOT_MARKER, b"root-id\n")
+    _mirror_file(tmp_path, "top.md", b"abc")
+    assert nr.mirror_files(tmp_path, nr.ROOT_PREFIX) == {"top.md": 3}, \
+        "the marker would otherwise be drift on every run"
+
+
+def test_the_marker_name_tracks_the_one_the_sync_writes():
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from ordo.host import notes_sync
+    assert nr.NOTES_ROOT_MARKER == notes_sync.MARKER, \
+        "a rename in one place leaves the other counting the marker as a missing file"

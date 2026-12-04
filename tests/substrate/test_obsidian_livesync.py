@@ -5,7 +5,9 @@ Guards the pieces that make the CouchDB LiveSync feature work end-to-end: CouchD
 published on no host port (every LiveSync device, the host's folder sync included, reaches it through the
 edge's /couchdb route), the folder sync runs the official LiveSync CLI pinned by digest on the host, and the two
 secrets are wizard-generated (not left blank)."""
+import os
 import re
+import signal
 import subprocess
 from pathlib import Path
 
@@ -233,7 +235,7 @@ def test_the_bundle_comes_out_of_the_pinned_image_once(tmp_path):
 
 def test_supervision_refuses_a_stand_in_folder_and_gives_up_on_a_cli_that_keeps_failing():
     class Dead:
-        def wait(self):
+        def wait(self, timeout=None):   # Popen.wait's real signature; the supervisor polls with a timeout
             return 1
 
     starts = []
@@ -246,6 +248,74 @@ def test_supervision_refuses_a_stand_in_folder_and_gives_up_on_a_cli_that_keeps_
     code = notes_sync.supervise(["cli"], Path("log"), lambda: "the folder is not the vault",
                                 spawn=lambda argv, log: starts.append(argv) or Dead(), sleep=lambda s: None)
     assert code == 1 and starts == [], "the CLI is never started on a folder that fails the check"
+
+
+class _LiveCli:
+    """A CLI that runs until it is stopped; records how it was stopped."""
+
+    def __init__(self):
+        self.stopped_gracefully = False
+        self.killed = False
+
+    def wait(self, timeout=None):
+        if self.stopped_gracefully:
+            return 0
+        if timeout is None:
+            raise AssertionError("the supervisor waits with a timeout")
+        raise subprocess.TimeoutExpired("cli", timeout)
+
+    def terminate(self):
+        self.stopped_gracefully = True
+
+    def send_signal(self, sig):  # the graceful request: Windows CTRL_BREAK_EVENT
+        self.stopped_gracefully = True
+
+    def kill(self):
+        self.killed = True
+
+
+def test_the_supervisor_checks_the_folder_while_the_cli_runs_and_ends_the_pass_on_a_stand_in(capsys):
+    """A folder swapped for an empty one mid-run (a vault restored over the live folder) must be caught
+    on the tick, not on the next start: the watcher would otherwise read it as a mass deletion and push
+    it to every device - the incident class this supervisor exists to remove."""
+    cli = _LiveCli()
+    roots = iter([None, "the notes folder /vault/notes does not exist"])
+    starts = []
+
+    def root_check():
+        return next(roots)
+
+    code = notes_sync.supervise(["cli"], Path("log"), root_check,
+                                spawn=lambda argv, log: starts.append(argv) or cli,
+                                check_interval=1, sleep=lambda s: None)
+    assert code == 1, "a stand-in found while running ends the pass, exactly as the pre-start case does"
+    assert len(starts) == 1 and cli.stopped_gracefully and not cli.killed, \
+        "the CLI is asked to close its own database, then the pass ends without restarting it"
+    assert "does not exist" in capsys.readouterr().err
+
+
+def test_a_sigterm_to_the_supervisor_stops_the_cli_and_exits_with_zero():
+    """A hard stop of the supervisor (a service stop, taskkill) must not orphan the CLI: the OS lock
+    releases with the dead process, and the next pass would otherwise start a second CLI on the same
+    database folder (runbook: one process per database folder)."""
+    class _Signaled(_LiveCli):
+        def __init__(self):
+            super().__init__()
+            self.waits = 0
+
+        def wait(self, timeout=None):
+            self.waits += 1
+            if self.waits == 2:   # the first tick passes clean; the hard stop arrives mid-wait
+                os.kill(os.getpid(), signal.SIGTERM)
+            return super().wait(timeout)
+
+    cli = _Signaled()
+
+    with pytest.raises(SystemExit) as stopped:
+        notes_sync.supervise(["cli"], Path("log"), lambda: None, spawn=lambda argv, log: cli,
+                             check_interval=1, sleep=lambda s: None)
+    assert stopped.value.code == 0, "a stop of the pass is a stop on purpose, not a failure"
+    assert cli.stopped_gracefully and not cli.killed, "the CLI is asked to close its own database before we go"
 
 
 def test_stop_gives_windows_a_console_break_not_a_hard_kill(monkeypatch):
@@ -372,7 +442,8 @@ class _Proc:
         if self.exits_when_asked:
             self.alive = False
 
-    terminate = send_signal
+    def terminate(self):  # Popen.terminate() takes no argument (the graceful request on POSIX)
+        self.send_signal("SIGTERM")
 
     def wait(self, timeout=None):
         if self.alive and timeout is not None:

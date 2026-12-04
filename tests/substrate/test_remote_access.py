@@ -182,9 +182,15 @@ def test_an_allowlist_change_recreates_oauth2_proxy():
     assert label("me@example.com") != label("me@example.com,you@example.com")
 
 
-def test_enable_refuses_a_hermes_dashboard_without_its_own_login(stack, capsys):
+def test_enable_refuses_a_hermes_dashboard_without_its_own_login(stack, capsys, monkeypatch):
     """The edge does not gate the Hermes dashboard (its desktop app cannot pass SSO); with the plugin
     on and no Google client of its own it would have no login, so enabling refuses and writes nothing."""
+    # The CLI falls back to these env vars for answers the flags do not give; drop them so a machine
+    # that has its own edge secrets exported (like the host that runs this repo) cannot leak a value
+    # into `provided` and shrink the refusal.
+    for key in ("OAUTH2_PROXY_CLIENT_ID", "OAUTH2_PROXY_CLIENT_SECRET",
+                "HERMES_DASHBOARD_OIDC_CLIENT_ID", "HERMES_DASHBOARD_OIDC_CLIENT_SECRET"):
+        monkeypatch.delenv(key, raising=False)
     flags = ENABLE_FLAGS[:ENABLE_FLAGS.index("--hermes-client-id")]
     source_before = (stack / "ordo.yaml").read_text(encoding="utf-8")
     assert cli.main(["remote", "enable", "--out", str(stack), *flags]) != 0

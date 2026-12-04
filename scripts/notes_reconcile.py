@@ -75,6 +75,11 @@ MAX_FOLDER_SCAN_REQUESTS = 5000
 # The prefix of the files that sit directly in the vault root, and how --all names them.
 ROOT_PREFIX = ""
 ROOT_LABEL = "(vault root)"
+# The host sync's adoption marker (MARKER in ordo/host/notes_sync.py): at the top of the vault on disk
+# and never in the database (hidden files are not synced). Excluded here, or it is a permanent
+# "missing" entry: --all --json reports it forever, and --apply waits out the batch timeout for a
+# document that never appears, so the repair can never report clean.
+NOTES_ROOT_MARKER = ".ordo-notes-root"
 
 
 @dataclass
@@ -108,11 +113,12 @@ def is_excluded(path: str, exclude_globs: list[str]) -> bool:
 
 
 def mirror_files(notes_dir: Path, prefix: str) -> dict[str, int]:
-    """Every file under notes_dir/prefix as vault-relative path -> size in bytes."""
+    """Every file under notes_dir/prefix as vault-relative path -> size in bytes. At the vault root the
+    sync's adoption marker is never synced, so it is not listed."""
     sizes: dict[str, int] = {}
     if prefix == ROOT_PREFIX:
         for entry in notes_dir.iterdir():
-            if entry.is_file():
+            if entry.is_file() and entry.name != NOTES_ROOT_MARKER:
                 sizes[entry.name] = entry.stat().st_size
         return sizes
     root = notes_dir.joinpath(*prefix.rstrip("/").split("/"))
