@@ -113,9 +113,29 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
   start `ordo notes-sync` checks `notes/.ordo-notes-root` against the id recorded in
   `out/notes-sync/state.json`. No marker or another id: nothing is started and nothing is sent.
   Hidden files are never synced, so the marker stays on the host.
-- **A file edited on two devices** becomes a conflict. Both versions stay in the database, each device
-  keeps its own file on disk until the conflict is resolved (in Obsidian's LiveSync conflict dialog, or
-  `livesync-cli ... resolve <path> <revision>` with the sync stopped). Nothing is overwritten.
+- **Conflicts** (a file edited on two devices, or a file edited on one device while its folder is moved
+  or the file renamed on another) leave two revisions of the file in the database. The Obsidian plugin
+  settles them in its own conflict dialog on each device. The host CLI daemon has no conflict handler and
+  never settles one, so the host's folder would stay different from the devices for good. `ordo notes-sync`
+  settles them itself (next section). Until then both versions stay in the database and each device keeps
+  its own file on disk: nothing is overwritten.
+- **Settling conflicts** is part of the supervisor, no second scheduled task. Every 5 minutes it reads
+  CouchDB for file documents with more than one live branch (one read; the daemon is left alone). A
+  conflict seen on two checks in a row (so the plugin's own settling gets its chance first) is settled:
+  the supervisor stops the CLI, runs `sync`, settles each conflict with the CLI's `resolve`, runs `sync`
+  and starts the CLI again, about a minute at most for a handful of conflicts. `resolve <path> <revision>`
+  keeps one revision and deletes the others, so the pass keeps every edit by storing it first:
+  - an edit against a deletion or a move keeps the edit: the file comes back at the path it was edited
+    at, beside the moved copy (the devices then hold both; delete whichever you do not want);
+  - two edits of one file keep CouchDB's winner at the path and store the other as
+    `<name>.conflict-<revision hash>.<ext>` in the same folder, on every device, for you to reconcile;
+  - the conflict is resolved only after every copy it needs is in the CLI's database.
+  The log lines are `settled the conflict on <path>` and `left the conflict on <path> for the next pass`
+  (in the `ordo notes-sync` log). The same pass by hand, with the CLI stopped: `COUCHDB_PASSWORD=... python -m
+  ordo.host.notes_resolve --cli <bundle>/dist/index.cjs --db <out>/notes-sync/db --settings
+  <out>/notes-sync/settings.json --vault <notes> --couchdb-url http://127.0.0.1:5984 --couchdb-user <user>
+  --database obsidian-notes`. Do not turn on the CLI's `resolveConflictsByNewerFile` setting: a deletion
+  is usually newer than an edit and would win.
 - **Restart and crash**: the CLI keeps its position and its own database in `out/notes-sync/db/`. After
   a crash or a kill it replays from there; a bulk change interrupted mid-way finishes on the next start.
 - **Stopping**: stop the scheduled task (or Ctrl+C in the foreground). Do not run a second CLI on

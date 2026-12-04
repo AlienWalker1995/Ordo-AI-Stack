@@ -17,6 +17,10 @@ that exists and is empty (a drive that did not mount, a folder swapped for a new
 whose files were all deleted. The marker file MARKER, written when the folder is first adopted and
 never synced (hidden files are not), is how the pass tells the vault from a stand-in.
 
+The CLI daemon never settles a conflict (an edit against a move of the same file, or two edits). The
+supervisor looks for conflicts every few minutes and settles them with the CLI's own `resolve` command,
+keeping every edit (ordo/host/notes_resolve.py).
+
 The CLI cannot create the database or set CouchDB up, so every pass that starts the CLI first makes
 CouchDB's settings and databases what LiveSync needs (idempotent). State, the CLI's own database and
 its log live in <out>/notes-sync/.
@@ -38,7 +42,7 @@ import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from . import deploy, parity
+from . import deploy, notes_resolve, parity
 
 TASK_NAME = "Ordo notes sync"
 COMMAND = "notes-sync"
@@ -307,10 +311,13 @@ def _spawn(argv: Sequence[str], log: Path) -> subprocess.Popen[bytes]:
 
 
 def supervise(argv: Sequence[str], log: Path, root_check: Callable[[], str | None], *,
+              resolver: notes_resolve.Resolver | None = None, check_interval: float = notes_resolve.CHECK_INTERVAL_SECONDS,
               spawn: Spawn = _spawn, sleep: Callable[[float], None] = time.sleep,
               clock: Callable[[], float] = time.monotonic) -> int:
     """Run the CLI and start it again when it exits, until it keeps failing fast. The folder is
-    checked before every start. 0 = stopped on purpose, 1 = gave up."""
+    checked before every start. Every `check_interval` the resolver looks for conflicts the daemon cannot
+    settle; when there are some, the daemon is stopped for the length of the settle pass and started again.
+    0 = stopped on purpose, 1 = gave up."""
     fast_exits = 0
     backoff = 5.0
     while True:
@@ -321,11 +328,12 @@ def supervise(argv: Sequence[str], log: Path, root_check: Callable[[], str | Non
         started = clock()
         proc = spawn(argv, log)
         try:
-            code = proc.wait()
+            code = _wait_for_exit(proc, resolver, check_interval, root_check)
         except KeyboardInterrupt:
-            proc.terminate()
-            proc.wait()
+            _stop(proc)
             return 0
+        if code is None:   # stopped by the supervisor to settle conflicts: start again at once
+            continue
         if clock() - started < FAST_EXIT_SECONDS:
             fast_exits += 1
             if fast_exits >= FAST_EXITS_BEFORE_GIVING_UP:
@@ -339,9 +347,40 @@ def supervise(argv: Sequence[str], log: Path, root_check: Callable[[], str | Non
         backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
 
 
+STOP_GRACE_SECONDS = 30
+
+
+def _stop(proc: subprocess.Popen[bytes]) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=STOP_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def _wait_for_exit(proc: subprocess.Popen[bytes], resolver: notes_resolve.Resolver | None, check_interval: float,
+                   root_check: Callable[[], str | None]) -> int | None:
+    """The CLI's exit code, or None when this stopped it to settle conflicts (the pass ran or was skipped)."""
+    if resolver is None:
+        return proc.wait()
+    while True:
+        try:
+            return proc.wait(timeout=check_interval)
+        except subprocess.TimeoutExpired:
+            pending = resolver.due()
+            if not pending:
+                continue
+            _stop(proc)
+            # the pass writes into the folder: never into a stand-in for the vault
+            if root_check() is None:
+                resolver.settle(pending)
+            return None
+
+
 def run_once(out: Path, *, pin: Pin | None = None, run: Runner = subprocess.run,
              call_factory: Callable[[Settings], Request] = _http, supervise_fn=supervise,
-             node: str | None = None) -> int:
+             node: str | None = None, check_interval: float = notes_resolve.CHECK_INTERVAL_SECONDS) -> int:
     """One pass: adopt the folder if this is the first, then run the CLI until it stops for good.
     0 = nothing to do or stopped on purpose; 1 = something stops the sync (the reason is printed)."""
     env_file, secrets_file = out / ".env", out / "secrets.env"
@@ -390,7 +429,12 @@ def run_once(out: Path, *, pin: Pin | None = None, run: Runner = subprocess.run,
         return 1
     argv = cli_argv(node, bundle, state_dir, settings.notes_dir, "daemon")
     expected = State.load(state_dir / "state.json").root_id
-    return supervise_fn(argv, state_dir / "daemon.log", lambda: check_root(settings.notes_dir, expected))
+    resolver = notes_resolve.Resolver(
+        notes_resolve.couchdb_get(settings.couchdb_url, settings.user, settings.password), settings.database,
+        notes_resolve.cli_runner(), lambda *command: cli_argv(node, bundle, state_dir, settings.notes_dir, *command),
+        log=lambda line: print(line, file=sys.stderr, flush=True))
+    return supervise_fn(argv, state_dir / "daemon.log", lambda: check_root(settings.notes_dir, expected), resolver=resolver,
+                        check_interval=check_interval)
 
 
 def adopt(state_dir: Path, bundle: Path, node: str, settings: Settings, state: State, *,

@@ -26,7 +26,7 @@ PORT=${LSR_PORT:-15984}
 BIG_MB=${LSR_BIG_MB:-1024}
 FILES=${LSR_FILES:-5000}
 native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi; }
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 WORK=${LSR_WORK:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
@@ -34,8 +34,9 @@ WORK=$(cd "$WORK" && pwd)
 COUCH_IMAGE=$(sed -n 's/^ *image: \(couchdb:[^ ]*\)$/\1/p' "$HERE/plugin.yaml" | head -1)
 CLI_PIN="$HERE/cli.json"   # the one place the CLI image and the database's tweak values are written down
 CLI_IMAGE=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).image)' "$(native "$CLI_PIN")")
-NET=lsr-net
-COUCH=lsr-couch
+P=${LSR_PREFIX:-lsr}   # prefix of every container, network and volume the proof creates
+NET=${P}-net
+COUCH=${P}-couch
 DB=obsidian-notes
 CUSER=lsradmin
 CPASS=lsr-test-pw
@@ -53,9 +54,9 @@ result() { # result <name> <PASS|FAIL> <detail>
 
 # ---------------------------------------------------------------- throwaway stack
 stack_down() {
-  docker ps -aq --filter name='^lsr-' | xargs -r docker rm -f >/dev/null 2>&1
+  docker ps -aq --filter name="^${P}-" | xargs -r docker rm -f >/dev/null 2>&1
   docker network rm "$NET" >/dev/null 2>&1
-  docker volume ls -q --filter name='^lsr-' | xargs -r docker volume rm >/dev/null 2>&1
+  docker volume ls -q --filter name="^${P}-" | xargs -r docker volume rm >/dev/null 2>&1
   for pid in $(host_pids); do taskkill //PID "$pid" //F >/dev/null 2>&1; done
 }
 
@@ -129,10 +130,10 @@ ensure_host_cli() {
   # bytes the digest names (the node_modules carry every platform's prebuilt native modules).
   [ -f "$WORK/cli/dist/index.cjs" ] && return 0
   mkdir -p "$WORK/cli"
-  docker rm -f lsr-extract >/dev/null 2>&1
-  docker create --name lsr-extract "$CLI_IMAGE" >/dev/null
-  docker cp lsr-extract:/app/. "$WORK/cli" >/dev/null
-  docker rm -f lsr-extract >/dev/null
+  docker rm -f ${P}-extract >/dev/null 2>&1
+  docker create --name ${P}-extract "$CLI_IMAGE" >/dev/null
+  docker cp ${P}-extract:/app/. "$WORK/cli" >/dev/null
+  docker rm -f ${P}-extract >/dev/null
 }
 
 write_settings() { # write_settings <name> : tweak values the way the live database has them
@@ -155,7 +156,7 @@ write_settings() { # write_settings <name> : tweak values the way the live datab
 vault_mount() { # the docker mount spec for the device's vault
   local name=$1
   case "$PLACEMENT" in
-    volume) echo "lsr-vault-$name:/vault" ;;
+    volume) echo "${P}-vault-$name:/vault" ;;
     *) echo "$(native "$(dev_vault "$name")"):/vault" ;;
   esac
 }
@@ -168,7 +169,7 @@ cli() {
     node "$(native "$WORK/cli/dist/index.cjs")" "$(native "$d/db")" --settings "$(native "$d/settings/settings.json")" \
       --vault "$(native "$d/vault")" "$@"
   else
-    MSYS_NO_PATHCONV=1 docker run --rm --network "$NET" -v "lsr-db-$name:/data" -v "$(native "$d/settings"):/s" \
+    MSYS_NO_PATHCONV=1 docker run --rm --network "$NET" -v "${P}-db-$name:/data" -v "$(native "$d/settings"):/s" \
       -v "$(vault_mount "$name")" "$CLI_IMAGE" --settings /s/settings.json --vault /vault "$@"
   fi
 }
@@ -182,7 +183,7 @@ dev_start() { # dev_start <name> [extra daemon args]
     local node_exe; node_exe=$(command -v node | xargs -I{} cygpath -w {})
     powershell.exe -NoProfile -Command "Start-Process -FilePath '$node_exe' -WindowStyle Hidden -ArgumentList '$(native "$WORK/cli/dist/index.cjs")','$(native "$d/db")','--settings','$(native "$d/settings/settings.json")','--vault','$(native "$d/vault")','daemon' -RedirectStandardOutput '$(native "$d/log")' -RedirectStandardError '$(native "$d/log.err")'" >/dev/null
   else
-    MSYS_NO_PATHCONV=1 docker run -d --name "lsr-run-$name" --network "$NET" -v "lsr-db-$name:/data" \
+    MSYS_NO_PATHCONV=1 docker run -d --name "${P}-run-$name" --network "$NET" -v "${P}-db-$name:/data" \
       -v "$(native "$d/settings"):/s" -v "$(vault_mount "$name")" "$CLI_IMAGE" \
       --settings /s/settings.json --vault /vault "$@" daemon >/dev/null
   fi
@@ -192,7 +193,7 @@ dev_start() { # dev_start <name> [extra daemon args]
 dev_log() { # print the device's log
   local name=$1
   if [ "$PLACEMENT" = host ]; then cat "$(dev_dir "$name")/log" "$(dev_dir "$name")/log.err" 2>/dev/null
-  else docker logs "lsr-run-$name" 2>&1; fi
+  else docker logs "${P}-run-$name" 2>&1; fi
 }
 
 wait_daemon_ready() {
@@ -208,7 +209,7 @@ dev_stop() { # graceful (SIGTERM / CTRL-C equivalent)
     # Windows has no SIGTERM: stop the process; the CLI's state is journaled by its database.
     dev_kill "$name"
   else
-    docker stop -t 30 "lsr-run-$name" >/dev/null 2>&1; docker rm -f "lsr-run-$name" >/dev/null 2>&1
+    docker stop -t 30 "${P}-run-$name" >/dev/null 2>&1; docker rm -f "${P}-run-$name" >/dev/null 2>&1
   fi
 }
 
@@ -229,7 +230,7 @@ dev_kill() { # SIGKILL
       i=$((i + 1)); [ "$i" -gt 20 ] && { log "daemon $name did not stop"; return 1; }; sleep 1
     done
   else
-    docker kill "lsr-run-$name" >/dev/null 2>&1; docker rm -f "lsr-run-$name" >/dev/null 2>&1
+    docker kill "${P}-run-$name" >/dev/null 2>&1; docker rm -f "${P}-run-$name" >/dev/null 2>&1
   fi
 }
 
@@ -274,8 +275,8 @@ fresh() {
   local seed=${1:-true}
   dev_kill a; dev_kill b
   if [ "$PLACEMENT" != host ]; then
-    docker rm -f lsr-run-a lsr-run-b >/dev/null 2>&1
-    docker volume rm -f lsr-db-a lsr-db-b lsr-vault-a lsr-vault-b >/dev/null 2>&1
+    docker rm -f ${P}-run-a ${P}-run-b >/dev/null 2>&1
+    docker volume rm -f ${P}-db-a ${P}-db-b ${P}-vault-a ${P}-vault-b >/dev/null 2>&1
   fi
   rm -rf "$(dev_dir a)" "$(dev_dir b)"
   db_reset
@@ -539,7 +540,7 @@ t_notes_sync_command() {
     "$(native "$WORK")" "$(native "$vault")" "$CUSER" "$DB" "$PORT" > "$out/.env"
   printf 'COUCHDB_PASSWORD=%s\nLIVESYNC_E2EE_PASSPHRASE=%s\n' "$CPASS" "$PASSPHRASE" > "$out/secrets.env"
   # the CLI that `ordo notes-sync` runs has its database in <out>/notes-sync/db, not in the device folder
-  host_pids_of() { powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { \$_.CommandLine -match 'notes-sync[/\\\\]db' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r'; }
+  host_pids_of() { powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { \$_.CommandLine -match 'notes-sync.db' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r'; }
   dev_vault() { if [ "$1" = b ]; then echo "$vault/notes"; else echo "$(dev_dir "$1")/vault"; fi; }
   (cd "$repo" && nohup python -m ordo notes-sync --out "$(native "$out")" > "$WORK/notes-sync.log" 2>&1 < /dev/null &)
   local start; start=$(now)
@@ -575,34 +576,214 @@ t_notes_sync_command() {
   fi
 }
 
-# An edit on one device against a move (or rename) of the same file on the other, made at the same moment.
-# The edit must end up on both devices, whichever side made it. Today the CLI daemon keeps the edit as a
-# conflicting revision it never settles (it has no conflict handler), so the devices stay different.
-t_edit_vs_move() {
-  local variant ok=0 total=0
-  for variant in "a b folder" "b a folder" "a b file" "b a file"; do
-    set -- $variant
-    local editor=$1 mover=$2 kind=$3
-    fresh "mkdir -p proj; for i in 1 2 3; do echo page-\$i > proj/page\$i.md; done; echo base > proj/page.md"
-    wait_converged 60 >/dev/null; sleep 10
-    total=$((total + 1))
-    if [ "$kind" = folder ]; then
-      (vexec "$editor" "echo EDITED-MARKER >> proj/page.md") & (vexec "$mover" "mv proj renamed") & wait
-    else
-      (vexec "$editor" "echo EDITED-MARKER >> proj/page.md") & (vexec "$mover" "mv proj/page.md proj/page-renamed.md") & wait
-    fi
-    local t
-    if t=$(wait_converged 180); then
-      local hits; hits=$(vexec a "grep -rl EDITED-MARKER . | wc -l")
-      if [ "$hits" -ge 1 ] && [ "$(vexec b "grep -rl EDITED-MARKER . | wc -l")" = "$hits" ]; then ok=$((ok + 1)); continue; fi
-    fi
-    log "edit-vs-move $kind (edit on $editor, move on $mover): devices differ after 180s: a has [$(vexec a "grep -rl EDITED-MARKER . | xargs echo")] b has [$(vexec b "grep -rl EDITED-MARKER . | xargs echo")]"
-  done
-  if [ "$ok" = "$total" ]; then result edit-vs-move PASS "$total variants converged with the edit on both devices"
-  else result edit-vs-move FAIL "$((total - ok)) of $total variants never converged"; fi
+# ---------------------------------------------------------------- conflicts the CLI daemon cannot settle
+# The daemon has no conflict handler: an edit against a move of the same file (or a second edit of it) leaves
+# two revisions in the database for good. `ordo notes-sync` settles them with ordo/host/notes_resolve.py,
+# keeping every edit; these tests collide two devices, run that pass on device a (the host's role) and check
+# that no edit is lost, that a and b end identical, that a fresh device fetched from the database agrees, and
+# that ordinary edits, creations and deletions still sync afterwards.
+RUNS=${LSR_RUNS:-3}
+REPO=$(cd "$HERE/../.." && pwd)
+
+# resolve_on <name>: the settle pass on a device, with that device's daemon stopped around it; the pass's output
+# is left in $WORK/resolve.out (never read through $(...): the daemon it starts would keep the pipe open).
+resolve_on() {
+  local name=$1 d; d=$(dev_dir "$name")
+  dev_kill "$name"
+  (cd "$REPO" && COUCHDB_PASSWORD="$CPASS" python -m ordo.host.notes_resolve --cli "$(native "$WORK/cli/dist/index.cjs")" \
+    --db "$(native "$d/db")" --settings "$(native "$d/settings/settings.json")" --vault "$(native "$d/vault")" \
+    --couchdb-url "http://127.0.0.1:$PORT" --couchdb-user "$CUSER" --database "$DB") >"$WORK/resolve.out" 2>&1
+  dev_start "$name"
 }
 
-ALL="bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move notes_sync_command"
+# wait_conflict <seconds>: until the database holds a document with more than one live revision.
+wait_conflict() {
+  local limit=$1 start; start=$(now)
+  while :; do
+    read -r l d c <<<"$(db_counts)"
+    [ "$c" -ge 1 ] && return 0
+    [ $(($(now) - start)) -gt "$limit" ] && return 1
+    sleep 2
+  done
+}
+
+# db_conflict_dump: the conflicted file documents (path, winning revision, whether it is a deletion, the other revisions).
+db_conflict_dump() {
+  couch GET "/$DB/_all_docs?include_docs=true&conflicts=true" | node -e '
+    let s = ""; process.stdin.on("data", c => s += c).on("end", () => {
+      for (const r of JSON.parse(s).rows) {
+        const d = r.doc || {};
+        if (d._conflicts && d._conflicts.length) console.log(d.path + " " + d._rev + (d.deleted ? " DELETED" : "") + " conflicts=" + d._conflicts.join(","));
+      }
+    });'
+}
+
+# hits <name> <text>: the number of files on a device that contain the text.
+hits() { vexec "$1" "grep -rlF -- '$2' . 2>/dev/null | wc -l"; }
+
+# db_hits <text>: the same for a fresh device fetched from the database alone.
+db_hits() {
+  rm -rf "$(dev_dir c)"; write_settings c
+  cli c fetch --force >"$WORK/fetch-c.log" 2>&1
+  (cd "$(dev_vault c)" && grep -rlF -- "$1" . 2>/dev/null | wc -l)
+}
+
+# Ordinary traffic after a settle pass: a creates, b edits what a created, b deletes a seeded file.
+traffic_after() {
+  vexec a "mkdir -p proj; echo created-after > after-a.md; echo seed-two > proj/seed2.md"
+  sleep 12
+  vexec b "echo edited-after >> after-a.md; rm -f proj/seed2.md"
+  wait_converged 120 >/dev/null || return 1
+  [ "$(vexec a "cat after-a.md | wc -l")" = 2 ] && [ "$(vexec a "test -e proj/seed2.md && echo y || echo n")" = n ]
+}
+
+# collide_run <kind> <editor> <other>: one collision, one settle pass, the checks. Prints "ok" or what failed.
+collide_run() {
+  local kind=$1 editor=$2 other=$3 problems=""
+  case "$kind" in
+    folder|folder2|file) fresh "mkdir -p proj; for i in 1 2 3; do echo page-\$i > proj/page\$i.md; done; echo base > proj/page.md" ;;
+    both|merge) fresh "mkdir -p proj; echo page-1 > proj/page1.md; printf 'one\ntwo\nthree\nfour\nfive\n' > proj/page.md" ;;
+  esac
+  wait_converged 60 >/dev/null; sleep 10
+  case "$kind" in
+    folder) (vexec "$editor" "echo EDIT-$editor >> proj/page.md") & (vexec "$other" "mv proj renamed") & wait ;;
+    folder2) (vexec "$editor" "echo FIRST-SAVE >> proj/page.md; sleep 1; echo EDIT-$editor >> proj/page.md") & (vexec "$other" "mv proj renamed") & wait ;;
+    file) (vexec "$editor" "echo EDIT-$editor >> proj/page.md") & (vexec "$other" "mv proj/page.md proj/page-renamed.md") & wait ;;
+    both) (vexec a "sed -i 's/^two$/two EDIT-a/' proj/page.md") & (vexec b "sed -i 's/^two$/two EDIT-b/' proj/page.md") & wait ;;
+    merge) (vexec a "sed -i 's/^two$/two EDIT-a/' proj/page.md") & (vexec b "sed -i 's/^four$/four EDIT-b/' proj/page.md") & wait ;;
+  esac
+  # edits to different lines are merged by the CLI itself; every other collision is left for the settle pass
+  if wait_conflict 90; then
+    sleep 15
+    db_conflict_dump | sed 's/^/    before: /' >&2
+    resolve_on a
+    sed 's/^/    pass: /' "$WORK/resolve.out" >&2
+  elif [ "$kind" != merge ]; then
+    echo "no-collision"; return
+  else
+    echo "    pass: merged by the CLI, no conflict" >&2
+  fi
+  wait_converged 180 >/dev/null || problems="$problems devices-differ"
+  [ "$(manifest a hash | md5sum)" = "$(manifest b hash | md5sum)" ] || problems="$problems a-b-differ"
+  read -r l d c <<<"$(db_counts)"
+  [ "$c" = 0 ] || problems="$problems db-conflicts=$c"
+  local marker
+  for marker in $( case "$kind" in both|merge) echo "EDIT-a EDIT-b";; *) echo "EDIT-$editor";; esac ); do
+    [ "$(hits a "$marker")" -ge 1 ] || problems="$problems $marker-missing-on-a"
+    [ "$(hits b "$marker")" -ge 1 ] || problems="$problems $marker-missing-on-b"
+    [ "$(db_hits "$marker")" -ge 1 ] || problems="$problems $marker-missing-in-db"
+  done
+  traffic_after || problems="$problems traffic-after-failed"
+  [ -z "$problems" ] && echo ok || echo "FAILED:$problems"
+}
+
+t_edit_vs_move() {
+  local variant ok=0 total=0 nocollide=0 kinds_ok="" line
+  for variant in "folder a b" "folder b a" "file a b" "file b a" "folder2 a b" "both a b" "merge a b"; do
+    set -- $variant
+    local kind=$1 editor=$2 other=$3 passed=0 runs=0 i
+    for i in $(seq 1 "$RUNS"); do
+      collide_run "$kind" "$editor" "$other" >"$WORK/run.out" 2>"$WORK/run.err"; cat "$WORK/run.err"
+      line=$(tail -n 1 "$WORK/run.out")
+      log "edit-vs-move $kind edit-on-$editor run $i: $line"
+      if [ "$line" = no-collision ]; then nocollide=$((nocollide + 1)); continue; fi
+      runs=$((runs + 1)); [ "$line" = ok ] && passed=$((passed + 1))
+    done
+    ok=$((ok + passed)); total=$((total + runs))
+    kinds_ok="$kinds_ok $kind/$editor:$passed-of-$runs"
+  done
+  if [ "$total" -gt 0 ] && [ "$ok" = "$total" ]; then
+    result edit-vs-move PASS "$total collisions settled, every edit kept, devices identical, fresh device agrees, traffic after ok [${kinds_ok# }]; $nocollide runs did not collide"
+  else
+    result edit-vs-move FAIL "$((total - ok)) of $total collisions not settled cleanly [${kinds_ok# }]; $nocollide runs did not collide"
+  fi
+}
+
+# A settle pass on a database with no conflict changes nothing and is quick.
+t_resolve_noop() {
+  fresh "mkdir -p proj; for i in 1 2 3; do echo page-\$i > proj/page\$i.md; done"
+  wait_converged 60 >/dev/null; sleep 8
+  local before_files before_db; before_files=$(manifest a hash | md5sum); before_db=$(db_counts)
+  local start; start=$(now)
+  resolve_on a
+  local out; out=$(cat "$WORK/resolve.out")
+  local took=$(($(now) - start))
+  sleep 10
+  wait_converged 60 >/dev/null
+  local after_files after_db; after_files=$(manifest a hash | md5sum); after_db=$(db_counts)
+  if [ "$before_files" = "$after_files" ] && [ "$before_db" = "$after_db" ] && echo "$out" | grep -q "0 conflict"; then
+    result resolve-noop PASS "no conflicts: nothing changed (files, db live/deleted/conflicts $after_db); the pass incl. stop and restart took ${took}s"
+  else
+    result resolve-noop FAIL "files or db changed (db $before_db -> $after_db): $out"
+  fi
+}
+
+# The product path for conflicts: device b is the host folder run by `ordo notes-sync` (host placement only), with
+# its conflict check shortened to 15 seconds. A collision between a (the CLI) and the host folder must be settled by
+# the supervisor itself: the daemon stopped for the pass, the edit kept, both devices equal, the daemon back.
+sched_run() { # sched_run <editor> <mover>, each "a" or "b" (b is the host folder); prints ok or what failed
+  local editor=$1 mover=$2 problems=""
+  stack_up   # a new CouchDB each run: the host sync leaves settings and a database a bare `fresh` does not expect
+  fresh "mkdir -p proj; for i in 1 2 3; do echo page-\$i > proj/page\$i.md; done; echo base > proj/page.md"
+  wait_converged 60 >/dev/null
+  dev_kill b
+  local out="$WORK/out" vault="$WORK/memory-vault"
+  rm -rf "$out" "$vault"; mkdir -p "$out" "$vault/notes"
+  printf 'NOTES_ENABLED=1\nDATA_PATH=%s\nMEMORY_VAULT_PATH=%s\nCOUCHDB_USER=%s\nLIVESYNC_DATABASE=%s\nCOUCHDB_HOST_PORT=%s\n' \
+    "$(native "$WORK")" "$(native "$vault")" "$CUSER" "$DB" "$PORT" > "$out/.env"
+  printf 'COUCHDB_PASSWORD=%s\nLIVESYNC_E2EE_PASSPHRASE=%s\n' "$CPASS" "$PASSPHRASE" > "$out/secrets.env"
+  HOST_NOTES="$vault/notes"
+  dev_vault() { if [ "$1" = b ]; then echo "$HOST_NOTES"; else echo "$(dev_dir "$1")/vault"; fi; }
+  (cd "$REPO" && nohup python -c "import sys; from pathlib import Path; from ordo.host import notes_sync; sys.exit(notes_sync.run_once(Path(sys.argv[1]), check_interval=15))" \
+    "$(native "$out")" > "$WORK/sched.log" 2>&1 < /dev/null &)
+  local start; start=$(now)
+  until grep -q "LiveSync active" "$out/notes-sync/daemon.log" 2>/dev/null; do
+    [ $(($(now) - start)) -gt 240 ] && { echo "FAILED: the host sync did not start"; return; }
+    sleep 3
+  done
+  wait_converged 90 >/dev/null || { echo "FAILED: host folder and a differ before the collision"; return; }
+  sleep 10
+  local started_before; started_before=$(grep -c "LiveSync active" "$out/notes-sync/daemon.log")
+  (vexec "$editor" "echo EDIT-$editor >> proj/page.md") & (vexec "$mover" "mv proj renamed") & wait
+  start=$(now)
+  until grep -q "settled the conflict" "$WORK/sched.log"; do
+    [ $(($(now) - start)) -gt 240 ] && { problems="$problems no-settle-in-240s"; break; }
+    sleep 3
+  done
+  wait_converged 180 >/dev/null || problems="$problems devices-differ"
+  [ "$(manifest a hash | md5sum)" = "$(manifest b hash | md5sum)" ] || problems="$problems a-host-differ"
+  read -r l d c <<<"$(db_counts)"
+  [ "$c" = 0 ] || problems="$problems db-conflicts=$c"
+  [ "$(hits a "EDIT-$editor")" -ge 1 ] || problems="$problems edit-missing-on-a"
+  [ "$(hits b "EDIT-$editor")" -ge 1 ] || problems="$problems edit-missing-on-host"
+  [ "$(db_hits "EDIT-$editor")" -ge 1 ] || problems="$problems edit-missing-in-db"
+  [ "$(grep -c "LiveSync active" "$out/notes-sync/daemon.log")" -gt "$started_before" ] || problems="$problems daemon-not-restarted"
+  traffic_after || problems="$problems traffic-after-failed"
+  for pid in $(powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -match 'run_once' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r'); do taskkill //PID "$pid" //F >/dev/null 2>&1; done
+  host_pids_of() { powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { \$_.CommandLine -match 'notes-sync.db' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r'; }
+  dev_kill b
+  [ -z "$problems" ] && echo ok || echo "FAILED:$problems"
+}
+
+t_scheduled_resolve() {
+  [ "$PLACEMENT" = host ] || { result scheduled-resolve PASS "skipped: host placement only"; return; }
+  local ok=0 total=0 variant i line detail=""
+  local saved_vault saved_pids; saved_vault=$(declare -f dev_vault); saved_pids=$(declare -f host_pids_of)
+  for variant in "a b" "b a"; do
+    set -- $variant
+    for i in $(seq 1 "$RUNS"); do
+      sched_run "$1" "$2" >"$WORK/sched.out" 2>"$WORK/sched.err"; cat "$WORK/sched.err"
+      line=$(tail -n 1 "$WORK/sched.out")
+      log "scheduled-resolve edit-on-$1 move-on-$2 run $i: $line"
+      total=$((total + 1)); [ "$line" = ok ] && ok=$((ok + 1)) || detail="$detail [$1/$2 run $i: $line]"
+    done
+  done
+  eval "$saved_vault"; eval "$saved_pids"   # sched_run makes device b the host folder; later tests need the plain devices back
+  if [ "$ok" = "$total" ]; then result scheduled-resolve PASS "$total collisions settled by the supervisor itself (daemon stopped, edit kept, both devices equal, daemon restarted, traffic after ok)"
+  else result scheduled-resolve FAIL "$((total - ok)) of $total failed:$detail"; fi
+}
+
+ALL="bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move resolve_noop scheduled_resolve notes_sync_command"
 
 main() {
   trap '[ "${LSR_KEEP:-0}" = 1 ] || stack_down' EXIT
@@ -614,4 +795,4 @@ main() {
   exit "$FAILS"
 }
 
-main "$@"
+[ "${BASH_SOURCE[0]}" = "$0" ] && main "$@"

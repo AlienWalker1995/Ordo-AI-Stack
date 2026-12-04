@@ -174,8 +174,9 @@ def test_cli_settings_carry_the_databases_tweaks_and_this_stacks_secrets():
 def test_the_proof_runs_the_edit_against_move_scenario_on_both_sides_and_for_files_and_folders():
     proof = (ROOT / "services" / "obsidian-livesync" / "proof.sh").read_text(encoding="utf-8")
     assert re.search(r"^ALL=.* edit_vs_move ", proof, re.M), "the proof's default run must include it"
-    for variant in ('"a b folder"', '"b a folder"', '"a b file"', '"b a file"'):
+    for variant in ('"folder a b"', '"folder b a"', '"file a b"', '"file b a"', '"both a b"'):
         assert variant in proof, f"edit_vs_move must cover {variant}"
+    assert "notes_resolve" in proof, "the proof settles the conflict with the shipped module"
 
 
 def test_a_second_pass_keeps_the_database_the_cli_chose_for_itself():
