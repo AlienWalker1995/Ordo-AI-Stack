@@ -28,6 +28,20 @@ iOS / Mac / PC  --Self-hosted LiveSync plugin-->  CouchDB  <--livesync-cli (host
 - What the folder sync does not carry: hidden files and folders (`.obsidian`, `.git`, the sync's own
   marker). Obsidian settings, themes and plugins travel between the Obsidian devices with
   **Customization sync** (see the configuration policy below).
+  **The host never pushes `.obsidian`.** The CLI selects no path that starts with a dot while its
+  `syncInternalFiles` setting is off (the CLI's own check, `isSelectedPath`; hidden-file sync is a plugin
+  feature the CLI leaves off), so `workspace.json`, `workspace-mobile.json`, `workspace.json.bak`, `cache/`,
+  `.trash/` and the host's own `app.json` (which is `{}`) are never sent to the devices, before the folder
+  is adopted or while the daemon runs. The host is a headless device for the agents; the Obsidian laptops
+  keep their settings in step with each other through the plugin's Customization sync, and the host does not
+  take part. The pin (`services/obsidian-livesync/cli.json`) states `syncInternalFiles: false` instead of
+  relying on the default, and its `syncInternalFilesIgnorePatterns` also lists the per-device files, so if
+  hidden-file sync is ever turned on for the host, `workspace*.json(.bak)`, `.obsidian/cache/` and `.trash/`
+  stay out while `app.json`, `appearance.json`, `core-plugins.json`, `community-plugins.json` and
+  `plugins/*/data.json` could be shared. The CLI supports no per-file include for hidden paths beyond that
+  regex list. The proof's `obsidian_not_synced` puts all of those files in the host folder before adoption,
+  rewrites them while the daemon runs, and no hidden path reaches the database or a device; a note beside
+  them does.
 
 ## 1. Enable it on the stack
 

@@ -766,6 +766,7 @@ product_pass_up() { # product_pass_up <file count>
   dev_kill b
   OUT="$WORK/out"; HOST_VAULT="$WORK/memory-vault/notes"
   rm -rf "$OUT" "$WORK/memory-vault"; mkdir -p "$OUT" "$HOST_VAULT"
+  [ -z "${PASS_SEED:-}" ] || (cd "$HOST_VAULT" && bash -c "$PASS_SEED")   # files the folder already holds when it is adopted
   printf 'NOTES_ENABLED=1\nEDGE_ENABLED=1\nDATA_PATH=%s\nMEMORY_VAULT_PATH=%s\nCOUCHDB_USER=%s\nLIVESYNC_DATABASE=%s\nCADDY_TAILNET_HOSTNAME=%s\n' \
     "$(native "$WORK")" "$(native "$WORK/memory-vault")" "$CUSER" "$DB" "$EDGE_HOSTNAME" > "$OUT/.env"
   printf 'COUCHDB_PASSWORD=%s\nLIVESYNC_E2EE_PASSPHRASE=%s\n' "$CPASS" "$PASSPHRASE" > "$OUT/secrets.env"
@@ -778,7 +779,7 @@ product_pass_up() { # product_pass_up <file count>
     [ $(($(now) - start)) -gt 600 ] && { echo "the host sync did not start"; return 1; }
     sleep 3
   done
-  wait_converged 120 >/dev/null || { echo "host folder and a differ"; return 1; }
+  [ -n "${PASS_SEED:-}" ] || wait_converged 120 >/dev/null || { echo "host folder and a differ"; return 1; }   # a seeded folder differs by design
 }
 
 pass_pids() {
@@ -822,6 +823,34 @@ t_empty_swap_midrun() {
   done
   if [ -z "$problems" ]; then result empty-swap-midrun PASS "the CLI was stopped, the pass ended and no deletion reached the database:$detail"
   else result empty-swap-midrun FAIL "$problems;$detail"; fi
+}
+
+# The host is a headless device for the agents: it must never push Obsidian's per-device state (workspace.json,
+# workspace-mobile.json, .trash, cache) or an empty app.json over the laptops' good ones. The CLI does not sync
+# hidden paths (syncInternalFiles is off), so a .obsidian folder in the host's notes/ is left alone, before the
+# folder is adopted and while the daemon runs. A real note beside it still syncs.
+t_obsidian_not_synced() {
+  [ "$PLACEMENT" = host ] || { result obsidian-not-synced PASS "skipped: host placement only"; return; }
+  PASS_SEED='mkdir -p .obsidian/plugins/p .obsidian/cache .trash; echo "{}" > .obsidian/app.json; echo "{\"layout\":\"host\"}" > .obsidian/workspace.json; echo "{}" > .obsidian/workspace-mobile.json; echo x > .obsidian/workspace.json.bak; echo "{}" > .obsidian/plugins/p/data.json; echo c > .obsidian/cache/c; echo gone > .trash/gone.md; echo note > before-adopt.md'
+  product_pass_up 5 > "$WORK/up.msg" || { result obsidian-not-synced FAIL "$(cat "$WORK/up.msg")"; PASS_SEED=; restore_helpers; return; }
+  PASS_SEED=
+  # while the daemon runs: the per-device files change, shared settings are rewritten, a real note is added
+  echo '{"layout":"changed"}' > "$HOST_VAULT/.obsidian/workspace.json"
+  echo '{}' > "$HOST_VAULT/.obsidian/app.json"
+  echo '{"x":1}' > "$HOST_VAULT/.obsidian/plugins/p/data.json"
+  echo "later" > "$HOST_VAULT/.obsidian/workspace-mobile.json"
+  echo note > "$HOST_VAULT/while-running.md"
+  local start; start=$(now)
+  until [ "$(vexec a "ls while-running.md before-adopt.md 2>/dev/null | wc -l")" = 2 ]; do
+    [ $(($(now) - start)) -gt 120 ] && break
+    sleep 2
+  done
+  sleep 10
+  local hidden notes; hidden=$(db_live_paths | grep -c '^\.'); notes=$(vexec a "ls while-running.md before-adopt.md 2>/dev/null | wc -l")
+  local on_a; on_a=$(vexec a "find . -path './.*' | wc -l")
+  restore_helpers
+  if [ "$hidden" = 0 ] && [ "$notes" = 2 ] && [ "$on_a" = 0 ]; then result obsidian-not-synced PASS "no .obsidian or .trash path reached the database (hidden paths in the db: $hidden), nothing hidden reached device a, the notes beside them did (before adoption and while running)"
+  else result obsidian-not-synced FAIL "hidden paths in the db: $hidden, hidden on a: $on_a, notes synced: $notes of 2: $(db_live_paths | grep '^\.' | head -5)"; fi
 }
 
 # A hard stop of the supervisor (taskkill /F, a crash) cannot run its handlers: the CLI must go with it, or the
@@ -1148,7 +1177,7 @@ t_scheduled_resolve() {
 }
 
 # notes_sync_command stays last: it replaces the helpers that find a device's process and never puts them back.
-ALL="couch_hardened_at_start edge_route bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move resolve_noop scheduled_resolve graceful_stop adopt_interrupted empty_swap_midrun supervisor_killed fetch_orphan notes_sync_command"
+ALL="couch_hardened_at_start edge_route bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move resolve_noop scheduled_resolve graceful_stop adopt_interrupted empty_swap_midrun supervisor_killed fetch_orphan obsidian_not_synced notes_sync_command"
 
 main() {
   trap '[ "${LSR_KEEP:-0}" = 1 ] || stack_down' EXIT

@@ -664,3 +664,22 @@ def test_on_posix_the_stop_request_is_terminate_with_no_argument_and_on_windows_
     monkeypatch.setattr(notes_sync, "os", types.SimpleNamespace(**{**vars(os), "name": "nt"}))
     monkeypatch.setattr(notes_sync.signal, "CTRL_BREAK_EVENT", 1, raising=False)
     assert notes_sync._ask_to_stop(Strict()) is True and calls == [("send_signal", 1)]
+
+
+def test_the_host_never_syncs_obsidians_hidden_files_and_per_device_files_stay_out_if_it_ever_did():
+    """The CLI selects no path that starts with a dot while syncInternalFiles is off, so the host never
+    pushes .obsidian (workspace.json, an empty app.json, ...) over a laptop's. The pin states that setting
+    instead of relying on the default, and keeps the per-device files in its ignore list as a second line."""
+    import re as regex
+
+    pin = notes_sync.Pin.load()
+    assert pin.tweaks["syncInternalFiles"] is False
+    patterns = [regex.compile(p.strip()) for p in pin.tweaks["syncInternalFilesIgnorePatterns"].split(", ")]
+    for per_device in (".obsidian/workspace.json", ".obsidian/workspace-mobile.json", ".obsidian/workspace.json.bak",
+                       ".obsidian/cache/x", ".trash/old.md"):
+        assert any(p.search("/" + per_device) or p.search(per_device) for p in patterns), per_device
+    for shared in (".obsidian/app.json", ".obsidian/appearance.json", ".obsidian/core-plugins.json",
+                   ".obsidian/community-plugins.json", ".obsidian/plugins/p/data.json"):
+        assert not any(p.search("/" + shared) or p.search(shared) for p in patterns), f"{shared} is not per-device"
+    rendered = notes_sync.render_cli_settings({"syncInternalFiles": True}, pin, notes_sync.settings_from_env(ENV, SECRETS))
+    assert rendered["syncInternalFiles"] is False, "a CLI default can never turn hidden-file sync on"

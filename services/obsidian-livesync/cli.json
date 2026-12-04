@@ -21,6 +21,8 @@
     "trashInsteadDelete": false,
     "liveSync": true,
     "useIndexedDBAdapter": false,
-    "isConfigured": true
+    "isConfigured": true,
+    "syncInternalFiles": false,
+    "syncInternalFilesIgnorePatterns": "\\/node_modules\\/, \\/\\.git\\/, \\/obsidian-livesync\\/, \\.obsidian\\/workspace[^/]*\\.json(\\.bak)?$, \\.obsidian\\/cache\\/, \\.trash\\/"
   }
 }
