@@ -592,6 +592,71 @@ Deno.test("an unreadable file keeps its own trip reason even when the earlier fo
         "the failed forward is recorded too, hidden behind neither the generic line nor the I/O error");
 });
 
+Deno.test("a deletion queued behind the workers stays held until its own forward starts", async () => {
+    const nowMs = { at: 1_000_000 };
+    const reportedAt = 1_000_000;
+    const started: string[] = [];
+    const slots = new Map<string, ReturnType<typeof deferred>>();
+    const guard = new DeleteGuard({
+        holdMs: HOLD_MS,
+        burstLimit: 500,
+        bulkHoldMs: BULK_HOLD_MS,
+        propagateConcurrency: 2,
+        hasSurvivor: async () => true,
+        rootIsPopulated: async () => true,
+        filePresence: async () => "absent",
+        propagate: (path) => {
+            started.push(path);
+            const slot = deferred();
+            slots.set(path, slot);
+            return slot.promise;
+        },
+        onTrip: () => {},
+        log: () => {},
+        now: () => nowMs.at,
+        schedule: () => {},
+    });
+    for (let index = 0; index < 5; index++) {
+        guard.submit(`/notes/file-${index}.md`);
+    }
+    nowMs.at += HOLD_MS;
+
+    const settled = guard.confirmDue();
+    // Let every microtask run, including the workers' first pickup of their paths.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assertEqual(started, ["/notes/file-0.md", "/notes/file-1.md"],
+        "exactly the concurrent workers take a path; the rest wait their turn");
+    // The two paths being forwarded dropped their hold with their own forward.
+    assertEqual(guard.reportedAt("/notes/file-0.md"), undefined);
+    assertEqual(guard.reportedAt("/notes/file-1.md"), undefined);
+    // The three queued paths must STILL be held: this is what put() consults to refuse writing
+    // back the version that was deleted here (#503). With the batch removed up front, an incoming
+    // unchanged note would be written to the mirror while its deletion is still about to go out.
+    assertEqual(guard.waitingCount, 3, "the queued deletions are still held, not just the in-flight ones");
+    assertEqual(guard.reportedAt("/notes/file-2.md"), reportedAt);
+    assertEqual(guard.reportedAt("/notes/file-3.md"), reportedAt);
+    assertEqual(guard.reportedAt("/notes/file-4.md"), reportedAt);
+    assertEqual(
+        guard.incomingVersionMustBeWritten("/notes/file-2.md", nowMs.at + 300_000, true), false,
+        "a queued path still refuses the version that was deleted here, whatever its time says",
+    );
+    assertEqual(guard.reportedAt("/notes/file-2.md"), reportedAt, "refusing the write does not unhold the deletion");
+
+    // Settle the pass: the two open forwards resolve, the workers take up and settle the rest.
+    slots.get("/notes/file-0.md")!.resolve();
+    slots.get("/notes/file-1.md")!.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    slots.get("/notes/file-2.md")!.resolve();
+    slots.get("/notes/file-3.md")!.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    slots.get("/notes/file-4.md")!.resolve();
+    await settled;
+
+    assertEqual(started.length, 5, "every confirmed deletion is forwarded exactly once");
+    assertEqual(guard.waitingCount, 0);
+    assertEqual(guard.isTripped, false);
+});
+
 Deno.test("only the deletions whose hold is over are confirmed", async () => {
     const { guard, state, reallyDelete } = harness();
     reallyDelete("/notes/early.md");

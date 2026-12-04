@@ -199,7 +199,6 @@ export class DeleteGuard {
 
         const confirmedAbsent: string[] = [];
         for (const path of duePaths) {
-            this.waiting.delete(path);
             let presence: FilePresence;
             try {
                 presence = await this.options.filePresence(path);
@@ -220,6 +219,7 @@ export class DeleteGuard {
                 return;
             }
             if (presence === "present") {
+                this.waiting.delete(path);
                 this.options.log(`delete guard: ${path} is present again, deletion not propagated`);
                 continue;
             }
@@ -229,12 +229,17 @@ export class DeleteGuard {
     }
 
     /**
-     * Forward confirmed deletions, propagateConcurrency at a time, in the order given. On the
-     * first failed forward no further path is taken up; the forwards already in flight settle
-     * (or fail) before the first failure is rethrown. Nothing unconfirmed reaches CouchDB either
-     * way, but a rejection observed mid-batch would trip the guard while other workers were still
-     * dispatching deletes against it, and an unreadable file's own trip reason would be replaced
-     * by the generic "confirming deletions failed" line.
+     * Forward confirmed deletions, propagateConcurrency at a time, in the order given. A path
+     * leaves `waiting` only when its own forward starts: while it is queued behind the workers,
+     * it must stay held, because that is exactly what incomingVersionMustBeWritten (and the
+     * storage peer's put(), which relies on it) consults to refuse writing back the version
+     * that was deleted here. Removing the whole batch up front would leave every queued path
+     * unprotected for the whole pass, not just its own forward. On the first failed forward no
+     * further path is taken up; the forwards already in flight settle (or fail) before the
+     * first failure is rethrown. Nothing unconfirmed reaches CouchDB either way, but a
+     * rejection observed mid-batch would trip the guard while other workers were still
+     * dispatching deletes against it, and an unreadable file's own trip reason would be
+     * replaced by the generic "confirming deletions failed" line.
      */
     private async propagateAll(paths: string[]): Promise<void> {
         let nextIndex = 0;
@@ -242,6 +247,7 @@ export class DeleteGuard {
         const worker = async () => {
             while (nextIndex < paths.length && firstFailure === undefined && !this.tripped) {
                 const path = paths[nextIndex++];
+                this.waiting.delete(path);
                 try {
                     await this.options.propagate(path);
                 } catch (error) {
@@ -327,9 +333,6 @@ export class DeleteGuard {
         }
 
         this.options.log(`delete guard: BULK confirmed, propagating ${absentPaths.length} deletions`);
-        for (const path of absentPaths) {
-            this.waiting.delete(path);
-        }
         await this.propagateAll(absentPaths);
         this.options.log(`delete guard: BULK done, ${absentPaths.length} deletions propagated`);
         // Unlinks reported while this pass ran are an ordinary batch again unless they exceed the limit.
