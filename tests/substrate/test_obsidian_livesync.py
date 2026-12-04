@@ -683,3 +683,13 @@ def test_the_host_never_syncs_obsidians_hidden_files_and_per_device_files_stay_o
         assert not any(p.search("/" + shared) or p.search(shared) for p in patterns), f"{shared} is not per-device"
     rendered = notes_sync.render_cli_settings({"syncInternalFiles": True}, pin, notes_sync.settings_from_env(ENV, SECRETS))
     assert rendered["syncInternalFiles"] is False, "a CLI default can never turn hidden-file sync on"
+
+
+def test_the_edge_refuses_replication_jobs_but_lets_the_system_database_be_created():
+    caddyfile = (ROOT / "auth" / "caddy" / "Caddyfile").read_text(encoding="utf-8")
+    block = caddyfile.split("@couchdb_replication {", 1)[1].split("handle @couchdb_replication", 1)[0]
+    assert "/couchdb/_replicator /couchdb/_replicator/*" in block
+    assert "method PUT" in block and block.index("not {") < block.index("method PUT"), "only a PUT of the database itself passes"
+    admin_line = next(text for text in caddyfile.splitlines() if text.strip().startswith("@couchdb_admin path"))
+    assert "/couchdb/_revs_limit" in admin_line and "/couchdb/*/_revs_limit" in admin_line
+    assert "_replicator" in notes_sync.COUCHDB_DATABASES, "the pass creates it, which the exception allows"

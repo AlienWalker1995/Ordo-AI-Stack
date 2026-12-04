@@ -426,8 +426,7 @@ def _ask_to_stop(proc: subprocess.Popen[bytes]) -> bool:
     return True
 
 
-class RootLost(Exception):
-    """The folder stopped being the vault while the CLI ran (the message says why)."""
+RootLost = notes_resolve.RootLost
 
 
 def _wait_for_exit(proc: subprocess.Popen[bytes], resolver: notes_resolve.Resolver | None, check_interval: float,
@@ -449,7 +448,8 @@ def _wait_for_exit(proc: subprocess.Popen[bytes], resolver: notes_resolve.Resolv
             if not pending:
                 continue
             _stop(proc)
-            # the pass writes into the folder: never into a stand-in for the vault
+            # the pass writes into the folder: never into a stand-in for the vault. The resolver's runner
+            # checks the folder before every CLI command and while it runs (RootLost ends the pass).
             if root_check() is None:
                 resolver.settle(pending)
             return None
@@ -589,7 +589,8 @@ def run_once(out: Path, *, pin: Pin | None = None, run: Runner = subprocess.run,
     expected = State.load(state_dir / "state.json").root_id
     resolver = notes_resolve.Resolver(
         notes_resolve.couchdb_get(settings.couchdb_url, settings.user, settings.password), settings.database,
-        notes_resolve.cli_runner(), lambda *command: cli_argv(node, bundle, state_dir, settings.notes_dir, *command),
+        notes_resolve.cli_runner(root_check=lambda: check_root(settings.notes_dir, expected)),
+        lambda *command: cli_argv(node, bundle, state_dir, settings.notes_dir, *command),
         log=lambda line: print(line, file=sys.stderr, flush=True))
     return supervise_fn(argv, state_dir / "daemon.log", lambda: check_root(settings.notes_dir, expected), resolver=resolver,
                         check_interval=check_interval)

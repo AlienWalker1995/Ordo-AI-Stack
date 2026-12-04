@@ -67,7 +67,9 @@ Docker Desktop, which also runs in the operator's session, so the sync has nothi
 sign-out in any case. Lock the screen or disconnect the session instead of signing out on an always-on host.
 
 Needs Node.js 22.22 or later on the host (`node --version`) and Docker (used once per CLI version, to
-copy the CLI out of its image). The first pass makes CouchDB's settings what LiveSync needs, runs
+copy the CLI out of its image). CouchDB's settings (`require_valid_user`, size limits, CORS) are not the pass's job: the container's
+entrypoint writes them into `local.d/10-ordo-livesync.ini` at every start. The first pass creates the four
+databases, runs
 `fetch` (the database's files are written into the folder; files the folder has that differ are kept
 as conflicts, never overwritten; nothing is deleted), writes the marker `notes/.ordo-notes-root`
 and starts the daemon. Verify: `out/notes-sync/daemon.log` ends with `LiveSync active`; a note

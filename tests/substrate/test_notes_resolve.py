@@ -249,3 +249,62 @@ def test_a_conflict_that_settles_after_failing_is_forgotten_and_the_next_one_sta
     assert _checks_until_settled(resolver, 3) == [], "the conflict went away: its failures are forgotten"
     docs["a.md"]["_conflicts"] = ["2-bb"]
     assert _checks_until_settled(resolver, 3) == [1], "it comes back as a new conflict, tried on its second check"
+
+
+class _FolderGoesAway(OneShotResolver):
+    def settle(self, conflicts):
+        self.order.append("settle")
+        raise nr.RootLost("the marker is missing")
+
+
+def test_a_folder_that_stops_being_the_vault_during_the_settle_pass_ends_the_pass(capsys):
+    order, procs = [], []
+
+    def spawn(argv, log):
+        order.append("start")
+        procs.append(Proc())
+        return procs[-1]
+
+    code = notes_sync.supervise(["cli"], Path("log"), lambda: None, resolver=_FolderGoesAway(order), check_interval=1,
+                                spawn=spawn, sleep=lambda s: order.append("sleep"))
+    assert code == 1 and order == ["start", "settle"], "the daemon is not started again on the stand-in"
+    assert "no longer the vault" in capsys.readouterr().err
+
+
+def test_the_resolver_runner_refuses_to_start_a_command_and_kills_a_running_one_when_the_folder_fails(monkeypatch):
+    import sys
+    import time
+
+    sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+    monkeypatch.setattr(nr, "ROOT_POLL_SECONDS", 0.05)
+    with pytest.raises(nr.RootLost, match="gone"):
+        nr.cli_runner(root_check=lambda: "gone")(sleeper)
+
+    started = time.monotonic()
+    answers = iter([None, None, None])   # fine before the command and for two polls, then the folder is gone
+    with pytest.raises(nr.RootLost, match="swapped"):
+        nr.cli_runner(root_check=lambda: next(answers, "swapped"))(sleeper)
+    assert time.monotonic() - started < 20, "the command was killed, not waited for"
+
+    done = nr.cli_runner(root_check=lambda: None)([sys.executable, "-c", "print('ok')"])
+    assert done.returncode == 0 and done.stdout.strip() == b"ok"
+
+
+def test_the_resolver_logs_and_reraises_a_lost_folder_and_never_sends_the_closing_sync():
+    calls, lines = [], []
+
+    def run(argv):
+        calls.append(argv[0])
+        if len(calls) == 3:   # the first command after the conflict's own: the closing sync is about to start
+            raise nr.RootLost("swapped for an empty folder")
+        return subprocess.CompletedProcess(argv, 0, b"edited" + bytes([10]), b"")
+
+    docs = {"a.md": {"_id": "a.md", "_rev": "3-aa", "type": "plain", "path": "a.md", "_conflicts": ["3-bb"]}}
+    couch = FakeCouch(docs, {("a.md", "3-bb"): {"_rev": "3-bb"}})
+    resolver = nr.Resolver(couch, "notes", run, lambda *c: list(c), log=lines.append)
+    resolver.due()
+    pending = resolver.due()
+    with pytest.raises(nr.RootLost):
+        resolver.settle(pending)
+    assert calls[-1] != "sync" or len(calls) <= 3, "nothing after the failed check"
+    assert any("no longer the vault" in line for line in lines)

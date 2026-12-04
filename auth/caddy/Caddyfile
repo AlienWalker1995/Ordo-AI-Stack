@@ -256,8 +256,21 @@
     # from a stranger: Docker Desktop shows Caddy every published-port connection as coming from the
     # bridge gateway. CouchDB's settings are written by its own entrypoint at start instead, and nothing
     # LiveSync does (data, _session, _changes, _local, _bulk_docs, _all_docs of one database) is here.
-    @couchdb_admin path /couchdb/_utils /couchdb/_utils/* /couchdb/_node /couchdb/_node/* /couchdb/_config /couchdb/_config/* /couchdb/_all_dbs /couchdb/_dbs_info /couchdb/_membership /couchdb/_cluster_setup /couchdb/_replicate /couchdb/_scheduler /couchdb/_scheduler/* /couchdb/_active_tasks /couchdb/_restart /couchdb/_reload_query_servers
+    @couchdb_admin path /couchdb/_utils /couchdb/_utils/* /couchdb/_node /couchdb/_node/* /couchdb/_config /couchdb/_config/* /couchdb/_all_dbs /couchdb/_dbs_info /couchdb/_membership /couchdb/_cluster_setup /couchdb/_replicate /couchdb/_scheduler /couchdb/_scheduler/* /couchdb/_active_tasks /couchdb/_restart /couchdb/_reload_query_servers /couchdb/_revs_limit /couchdb/*/_revs_limit
     handle @couchdb_admin {
+        respond "Forbidden" 403
+    }
+    # /_replicator is the replication-job database: a document written there makes CouchDB copy a database to
+    # any URL the document names. Only the creation of the database itself (PUT /_replicator, which `ordo
+    # notes-sync` does for the system databases) passes; any document under it, and every other method, is refused.
+    @couchdb_replication {
+        path /couchdb/_replicator /couchdb/_replicator/*
+        not {
+            method PUT
+            path /couchdb/_replicator
+        }
+    }
+    handle @couchdb_replication {
         respond "Forbidden" 403
     }
     # Defense in depth: CouchDB refuses anonymous requests itself (require_valid_user, written into its config

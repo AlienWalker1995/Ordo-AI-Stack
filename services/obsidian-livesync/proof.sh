@@ -639,12 +639,18 @@ t_edge_route() {
   authed=$(echo "$data_codes" | awk '{print ($1 == 200 && $2 == 200 && $3 == 200 && $4 == 201) ? 200 : "bad"}')
   # without the edge CA the host must refuse the connection: the certificate is really checked
   local untrusted; untrusted=$(curl -sS --ssl-no-revoke -o /dev/null -w '%{http_code}' "$base/_up" 2>/dev/null || true)
+  # replication jobs: a document in /_replicator would copy a database to any URL; creating the database stays possible
+  local repl_job repl_put
+  repl_job=$("${code_of[@]}" -u "$CURL_AUTH" -X POST "$base/_replicator" -H 'Content-Type: application/json'     -d '{"source":"http://example.invalid/a","target":"http://example.invalid/b"}')
+  repl_put=$("${code_of[@]}" -u "$CURL_AUTH" -X PUT "$base/_replicator/job1" -H 'Content-Type: application/json' -d '{}')
+  local repl_create; repl_create=$("${code_of[@]}" -u "$CURL_AUTH" -X PUT "$base/_replicator")
+  local revs; revs=$("${code_of[@]}" -u "$CURL_AUTH" "$base/$DB/_revs_limit")
   local admin_ok=1 code
-  for code in $admin_codes $cfg; do [ "$code" = 403 ] || admin_ok=0; done
-  if [ "$up" = 200 ] && { [ "$anon" = 401 ] || [ "$anon" = 403 ]; } && [ "$fauxton" = 403 ] && [ "$authed" = 200 ] && [ "$admin_ok" = 1 ] && [ "$untrusted" = 000 ] && [ "$anon_db" = 401 ] && [ "$preflight" = 0 ]; then
-    result edge-route PASS "no Authorization header $anon_db, edge answered the preflight itself: $preflight (0 = no), _up $up, anonymous _all_dbs $anon, Fauxton $fauxton, admin API with the admin login refused (codes$admin_codes, _config PUT $cfg), device data paths reachable ($data_codes), no CA $untrusted"
+  for code in $admin_codes $cfg $repl_job $repl_put $revs; do [ "$code" = 403 ] || admin_ok=0; done
+  if [ "$up" = 200 ] && { [ "$anon" = 401 ] || [ "$anon" = 403 ]; } && [ "$fauxton" = 403 ] && [ "$authed" = 200 ] && [ "$admin_ok" = 1 ] && [ "$repl_create" != 403 ] && [ "$untrusted" = 000 ] && [ "$anon_db" = 401 ] && [ "$preflight" = 0 ]; then
+    result edge-route PASS "no Authorization header $anon_db, edge answered the preflight itself: $preflight (0 = no), _up $up, anonymous _all_dbs $anon, Fauxton $fauxton, admin API with the admin login refused (codes$admin_codes, _config PUT $cfg, POST /_replicator $repl_job, PUT /_replicator/job1 $repl_put, _revs_limit $revs; creating /_replicator itself: $repl_create), device data paths reachable ($data_codes), no CA $untrusted"
   else
-    result edge-route FAIL "no Authorization $anon_db, preflight $preflight, _up $up, anonymous $anon, Fauxton $fauxton, admin codes$admin_codes cfg $cfg, data codes $data_codes, no CA $untrusted"
+    result edge-route FAIL "no Authorization $anon_db, preflight $preflight, _up $up, anonymous $anon, Fauxton $fauxton, admin codes$admin_codes cfg $cfg repl $repl_job/$repl_put/$repl_create revs $revs, data codes $data_codes, no CA $untrusted"
   fi
 }
 
@@ -1138,6 +1144,33 @@ sched_run() { # sched_run <editor> <mover>, each "a" or "b" (b is the host folde
   sleep 10
   local started_before; started_before=$(grep -c "LiveSync active" "$out/notes-sync/daemon.log")
   (vexec "$editor" "echo EDIT-$editor >> proj/page.md") & (vexec "$mover" "mv proj renamed") & wait
+  if [ -n "${SWAP_AFTER:-}" ]; then   # the folder fails its check while the settle pass runs
+    run_once_pids() { powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -match 'run_once' -and \$_.Name -match 'python' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r'; }
+    start=$(now)
+    until grep -q "settling [0-9]* conflict" "$WORK/sched.log"; do
+      [ $(($(now) - start)) -gt 240 ] && { echo "FAILED: no settle pass started"; return; }
+      sleep 0.2
+    done
+    sleep "$SWAP_AFTER"
+    read -r l_before d_before c_before <<<"$(db_counts)"
+    find "$HOST_NOTES" -mindepth 1 -delete
+    start=$(now)
+    until grep -q "no longer the vault" "$WORK/sched.log"; do
+      [ $(($(now) - start)) -gt 90 ] && { problems="$problems pass-not-aborted-in-90s"; break; }
+      sleep 1
+    done
+    sleep 20   # anything a closing sync would send has been sent by now
+    read -r l_after d_after c_after <<<"$(db_counts)"
+    [ "$d_after" = "$d_before" ] || problems="$problems deleted-$d_before-to-$d_after"
+    [ "$l_after" = "$l_before" ] || problems="$problems live-$l_before-to-$l_after"
+    [ -z "$(run_once_pids)" ] || problems="$problems pass-still-running"
+    [ -z "$(host_pids_of b)" ] || problems="$problems cli-still-running"
+    grep -q "settled the conflict" "$WORK/sched.log" && problems="$problems closing-sync-ran"
+    for pid in $(run_once_pids); do taskkill //PID "$pid" //F >/dev/null 2>&1; done
+    dev_kill b
+    [ -z "$problems" ] && echo "ok (db live $l_before->$l_after deleted $d_before->$d_after)" || echo "FAILED:$problems"
+    return
+  fi
   start=$(now)
   until grep -q "settled the conflict" "$WORK/sched.log"; do
     [ $(($(now) - start)) -gt 240 ] && { problems="$problems no-settle-in-240s"; break; }
@@ -1156,6 +1189,24 @@ sched_run() { # sched_run <editor> <mover>, each "a" or "b" (b is the host folde
   host_pids_of() { powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { \$_.CommandLine -match 'notes-sync.db' } | ForEach-Object { \$_.ProcessId }" | tr -d '\r'; }
   dev_kill b
   [ -z "$problems" ] && echo ok || echo "FAILED:$problems"
+}
+
+# The folder is emptied while the settle pass (the daemon stopped, `sync`, the per-conflict commands, the closing
+# `sync`) is running: the pass must end, and the closing sync must not read the empty folder as every file deleted.
+t_settle_swap() {
+  [ "$PLACEMENT" = host ] || { result settle-swap PASS "skipped: host placement only"; return; }
+  local saved_vault saved_pids line detail="" ok=0 total=0 delay
+  saved_vault=$(declare -f dev_vault); saved_pids=$(declare -f host_pids_of)
+  for delay in 0 2; do
+    SWAP_AFTER=$delay sched_run a b >"$WORK/sched.out" 2>"$WORK/sched.err"; cat "$WORK/sched.err"
+    line=$(tail -n 1 "$WORK/sched.out"); total=$((total + 1))
+    log "settle-swap, folder emptied ${delay}s after the pass started: $line"
+    case "$line" in ok*) ok=$((ok + 1)) ;; esac
+    detail="$detail [+${delay}s: $line]"
+    eval "$saved_vault"; eval "$saved_pids"
+  done
+  if [ "$ok" = "$total" ]; then result settle-swap PASS "the pass aborted and no deletion reached the database:$detail"
+  else result settle-swap FAIL "$detail"; fi
 }
 
 t_scheduled_resolve() {
@@ -1177,7 +1228,7 @@ t_scheduled_resolve() {
 }
 
 # notes_sync_command stays last: it replaces the helpers that find a device's process and never puts them back.
-ALL="couch_hardened_at_start edge_route bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move resolve_noop scheduled_resolve graceful_stop adopt_interrupted empty_swap_midrun supervisor_killed fetch_orphan obsidian_not_synced notes_sync_command"
+ALL="couch_hardened_at_start edge_route bulk_create_and_move bulk_delete large_files offline_convergence local_write_seen delete_keeps_root adopt_existing_folder marker_not_synced root_vanishes_running root_bad_at_start kill9_bulk conflict edit_vs_move resolve_noop scheduled_resolve settle_swap graceful_stop adopt_interrupted empty_swap_midrun supervisor_killed fetch_orphan obsidian_not_synced notes_sync_command"
 
 main() {
   trap '[ "${LSR_KEEP:-0}" = 1 ] || stack_down' EXIT
