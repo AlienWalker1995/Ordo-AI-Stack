@@ -58,6 +58,12 @@ export interface DeleteGuardOptions {
     /** How long a bulk must stay quiet (no new unlink reported) before it is examined. */
     bulkHoldMs: number;
     /**
+     * How many confirmed deletions are forwarded at the same time. Forwarding one costs seconds
+     * (a database round trip per note), so one after the other a folder of a few hundred notes
+     * takes half an hour and holds up everything reported after it.
+     */
+    propagateConcurrency: number;
+    /**
      * True when at least one file under the storage root that is not in `reported` still answers.
      * May throw: that trips the guard.
      */
@@ -191,23 +197,75 @@ export class DeleteGuard {
             return;
         }
 
+        const confirmedAbsent: string[] = [];
         for (const path of duePaths) {
-            if (this.tripped) {
-                return;
-            }
-            this.waiting.delete(path);
             let presence: FilePresence;
             try {
                 presence = await this.options.filePresence(path);
             } catch (error) {
-                this.trip(`${path} cannot be checked (${describe(error)})`);
+                // What was confirmed before the unreadable file is real: forward it, then stop.
+                // A failing forward does not replace this trip reason: the unreadable file is what
+                // stops the batch, and losing its name from the TRIPPED line loses the diagnosis.
+                let forwardFailure: unknown;
+                try {
+                    await this.propagateAll(confirmedAbsent);
+                } catch (caught) {
+                    forwardFailure = caught;
+                }
+                const reason = `${path} cannot be checked (${describe(error)})`;
+                this.trip(forwardFailure === undefined
+                    ? reason
+                    : `${reason}, and forwarding the confirmed deletions also failed (${describe(forwardFailure)})`);
                 return;
             }
             if (presence === "present") {
+                this.waiting.delete(path);
                 this.options.log(`delete guard: ${path} is present again, deletion not propagated`);
                 continue;
             }
-            await this.options.propagate(path);
+            confirmedAbsent.push(path);
+        }
+        await this.propagateAll(confirmedAbsent);
+    }
+
+    /**
+     * Forward confirmed deletions, propagateConcurrency at a time, in the order given. A path
+     * leaves `waiting` only when its own forward starts: while it is queued behind the workers,
+     * it must stay held, because that is exactly what incomingVersionMustBeWritten (and the
+     * storage peer's put(), which relies on it) consults to refuse writing back the version
+     * that was deleted here. Removing the whole batch up front would leave every queued path
+     * unprotected for the whole pass, not just its own forward. Staying in `waiting` also
+     * CLAIMS a path: a forward that starts while the hold is gone (another pass took it up, or
+     * an edited version arrived elsewhere and cancelled the deletion) is not repeated. On the
+     * first failed forward no further path is taken up; the forwards already in flight settle
+     * (or fail) before the first failure is rethrown. Nothing unconfirmed reaches CouchDB either
+     * way, but a rejection observed mid-batch would trip the guard while other workers were
+     * still dispatching deletes against it, and an unreadable file's own trip reason would be
+     * replaced by the generic "confirming deletions failed" line.
+     */
+    private async propagateAll(paths: string[]): Promise<void> {
+        let nextIndex = 0;
+        let firstFailure: unknown;
+        const worker = async () => {
+            while (nextIndex < paths.length && firstFailure === undefined && !this.tripped) {
+                const path = paths[nextIndex++];
+                if (!this.waiting.has(path)) {
+                    continue;
+                }
+                this.waiting.delete(path);
+                try {
+                    await this.options.propagate(path);
+                } catch (error) {
+                    if (firstFailure === undefined) {
+                        firstFailure = error;
+                    }
+                }
+            }
+        };
+        const workerCount = Math.max(1, Math.min(this.options.propagateConcurrency, paths.length));
+        await Promise.allSettled(Array.from({ length: workerCount }, () => worker()));
+        if (firstFailure !== undefined) {
+            throw firstFailure;
         }
     }
 
@@ -280,13 +338,8 @@ export class DeleteGuard {
         }
 
         this.options.log(`delete guard: BULK confirmed, propagating ${absentPaths.length} deletions`);
-        for (const path of absentPaths) {
-            if (this.tripped) {
-                return;
-            }
-            this.waiting.delete(path);
-            await this.options.propagate(path);
-        }
+        await this.propagateAll(absentPaths);
+        this.options.log(`delete guard: BULK done, ${absentPaths.length} deletions propagated`);
         // Unlinks reported while this pass ran are an ordinary batch again unless they exceed the limit.
         this.bulk = this.waiting.size > this.options.burstLimit;
         if (this.bulk) {
@@ -373,6 +426,7 @@ export function positiveIntegerFromEnv(name: string, defaultValue: number, minim
 export const DEFAULT_HOLD_MS = 30_000;
 export const DEFAULT_BURST_LIMIT = 500;
 export const DEFAULT_BULK_HOLD_MS = 300_000;
+export const DEFAULT_PROPAGATE_CONCURRENCY = 8;
 /** A bulk that never goes quiet is examined after this many bulk holds from its start. */
 export const BULK_MAX_HOLDS = 3;
 
@@ -416,6 +470,7 @@ export function createStorageDeleteGuard(wiring: {
         holdMs: positiveIntegerFromEnv("LSB_DELETE_HOLD_MS", DEFAULT_HOLD_MS, 1000),
         burstLimit: positiveIntegerFromEnv("LSB_DELETE_BURST_LIMIT", DEFAULT_BURST_LIMIT, 1),
         bulkHoldMs: positiveIntegerFromEnv("LSB_DELETE_BULK_HOLD_MS", DEFAULT_BULK_HOLD_MS, 1000),
+        propagateConcurrency: positiveIntegerFromEnv("LSB_DELETE_CONCURRENCY", DEFAULT_PROPAGATE_CONCURRENCY, 1),
         hasSurvivor: (reported) => anySurvivorUnder(wiring.storageRoot, reported),
         rootIsPopulated: async () => {
             for await (const _entry of Deno.readDir(wiring.storageRoot)) {
