@@ -31,18 +31,21 @@ STALE_AFTER_INTERVALS = 4
 USER_AGENT = "ordo-endpoint-probe"
 
 
-def staleness_allowance(interval: float, timeout: float, probes: int) -> float:
+def staleness_allowance(interval: float, timeout: float, checks: int) -> float:
     """Seconds a finished round may sit unreplaced before its answers read as stale.
 
     Beyond the missed-interval allowance (a dead or stuck probe thread), the survival time of the
     round's OLDEST answer: it is stamped at the start of the last FINISHED round and is only
     replaced when the FOLLOWING round has probed every endpoint. In the mass-outage case this
     feature exists for (every listed endpoint down, each check waiting out the timeout) that is two
-    rounds of `probes` endpoints at the timeout apiece; less than that and a merely slow round
-    reads as stale, blanking every `ordo_probe_up` series and resetting ProbeDown's `for:` timer
-    exactly during the outage it pages for.
+    rounds of checks at the timeout apiece; less than that and a merely slow round reads as stale,
+    blanking every `ordo_probe_up` series and resetting ProbeDown's `for:` timer exactly during
+    the outage it pages for. Sized on `checks`: the stored answers' own count plus the newest
+    list's length. That is two full rounds in steady state, and widens correctly while a longer
+    round is in flight because a grown list was loaded (and its length recorded) when that round
+    started.
     """
-    return interval * STALE_AFTER_INTERVALS + 2 * probes * timeout
+    return interval * STALE_AFTER_INTERVALS + checks * timeout
 
 
 def _url_answers(url: str, timeout: float) -> bool:
@@ -65,10 +68,29 @@ def _tcp_accepts(address: tuple[str, int], timeout: float) -> bool:
 
 
 def check(spec: ProbeSpec, timeout: float) -> bool:
-    """One probe of one endpoint."""
-    if spec.kind == "tcp":
-        return _tcp_accepts(spec.tcp_address(), timeout)
-    return _url_answers(spec.target, timeout)
+    """One probe of one endpoint, bounded by `timeout` plus the hand-off to a worker thread.
+
+    The socket-level timeouts are per OPERATION, not per check: ``create_connection`` applies
+    `timeout` to every resolved address of a name and ``urlopen`` to every socket operation (and
+    stdlib DNS resolution is unbounded), so one check can take several times its budget - a name
+    with two black-holed A records took 2.0x on 2026-12-05. Run the check in a worker thread with
+    a hard deadline instead: overrun reads as down, the same as a timeout, instead of stretching
+    the whole round past the margin staleness_allowance leaves it.
+    """
+    outcome: dict[str, bool] = {}
+
+    def run() -> None:
+        if spec.kind == "tcp":
+            outcome["up"] = _tcp_accepts(spec.tcp_address(), timeout)
+        else:
+            outcome["up"] = _url_answers(spec.target, timeout)
+
+    worker = threading.Thread(target=run, daemon=True, name=f"endpoint-probe-{spec.name}")
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        return False    # missed the deadline: down; the straggler finishes on its own
+    return bool(outcome.get("up"))
 
 
 class EndpointProbes:
@@ -85,6 +107,10 @@ class EndpointProbes:
         # The last round: {probe name: (when probed, up)}. None until a round has read the source,
         # and again after a round that could not read it.
         self._answers: dict[str, tuple[float, bool]] | None = None
+        # Length of the most recently LOADED list (set at load, before its checks run): the stored
+        # answers are served until the next round publishes, so their staleness must be sized on
+        # this newer length when the operator grew the list mid-round. 0 before the first load.
+        self._list_size: int = 0
 
     def refresh(self) -> None:
         """One round: read the list, probe every endpoint, record the answers. Called by the probe
@@ -96,6 +122,8 @@ class EndpointProbes:
             with self._lock:
                 self._answers = None
             return
+        with self._lock:
+            self._list_size = len(specs)    # known at load, before the slow checks: size staleness on it
         answers = {spec.name: (self._clock(), self._check(spec, self.timeout)) for spec in specs}
         with self._lock:
             self._answers = answers
@@ -104,10 +132,12 @@ class EndpointProbes:
         """{probe name: up} from the last round. None when there is no usable round: none has run
         yet, the source could not be read, or an answer is stale."""
         with self._lock:
-            answers = self._answers
+            answers, list_size = self._answers, self._list_size
         if answers is None:
             return None
-        allowance = staleness_allowance(self.interval, self.timeout, len(answers))
+        # Sized on this round's checks plus the newest loaded list length: while a longer in
+        # flight round is still running, the stored answers are served until it publishes.
+        allowance = staleness_allowance(self.interval, self.timeout, len(answers) + list_size)
         oldest_allowed = self._clock() - allowance
         if any(probed_at < oldest_allowed for probed_at, _up in answers.values()):
             return None

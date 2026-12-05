@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -108,6 +109,22 @@ def test_a_tcp_probe_is_up_when_the_connection_is_accepted(http_port):
     assert endpoint_probes.check(ProbeSpec("a", "tcp", f"127.0.0.1:{_closed_port()}"), 2.0) is False
 
 
+def test_a_check_that_overruns_its_budget_reads_down_at_the_deadline(monkeypatch):
+    # The socket-level timeouts are per operation, not per check: create_connection applies the
+    # timeout to EVERY resolved address (a name with two black-holed A records took 2.0x on
+    # 2026-12-05), urlopen's to every socket operation, and stdlib DNS resolution has none. Left
+    # unbounded, five such endpoints stretch a round past the margin staleness_allowance leaves
+    # it, blanking every series mid-outage. The hard deadline keeps one slow check within its
+    # budget: overrun reads as down, the same as a timeout.
+    def slow(_address, _timeout):
+        time.sleep(2.5 * _timeout)
+        return True
+    monkeypatch.setattr(endpoint_probes, "_tcp_accepts", slow)
+    started = time.monotonic()
+    assert endpoint_probes.check(ProbeSpec("a", "tcp", "192.0.2.10:2049"), 0.4) is False
+    assert time.monotonic() - started < 2 * 0.4
+
+
 # --- the background prober ------------------------------------------------------------------------
 
 class _Clock:
@@ -152,9 +169,9 @@ def test_stale_answers_are_unknown_not_still_up():
     clock = _Clock()
     probes = _prober(parse_probes([URL_PROBE]), {"media-server": True}, clock=clock)
     probes.refresh()
-    # One probe: past the missed-interval allowance plus two rounds of its timeout, with no fresh
-    # round since.
-    clock.now += endpoint_probes.staleness_allowance(30.0, endpoint_probes.PROBE_TIMEOUT_SECONDS, 1) + 1
+    # One probe: past the missed-interval allowance plus what two rounds of its checks carry,
+    # with no fresh round since.
+    clock.now += endpoint_probes.staleness_allowance(30.0, endpoint_probes.PROBE_TIMEOUT_SECONDS, 2) + 1
     assert probes.readings() is None
 
 
@@ -180,6 +197,44 @@ def test_a_mass_outage_keeps_the_previous_round_readable():
     # The oldest stored answer (t=0) is 257.7 s old here: far past four intervals, and past one
     # whole round of timeouts too.
     assert probes.readings() == {name: False for name in names}
+
+
+def test_a_grown_list_stays_readable_while_the_longer_round_runs():
+    # The operator grows the list mid-outage (digging into the incident): the in flight round is
+    # far longer than the stored round's count predicts, and the stored answers are served until
+    # it publishes. The prober learns the new length when the round LOADS the list — before its
+    # slow checks run — and sizes the allowance on that newer list.
+    clock = _Clock()
+    grown = parse_probes([TCP_PROBE] + [
+        {"name": f"extra-{i}", "tcp": f"198.51.100.{i + 1}:2049"} for i in range(11)])
+    holder = {"specs": parse_probes([TCP_PROBE])}
+    gate = threading.Event()
+    calls = {"n": 0}
+
+    def slow(_spec, _timeout):
+        clock.now += 9.9    # stamped at the start of the check, like the real path
+        calls["n"] += 1
+        if calls["n"] == 12:
+            gate.wait(timeout=5)    # hold the grown round open, just before it publishes
+        return False
+
+    probes = EndpointProbes(lambda: list(holder["specs"]), interval=30.0, timeout=10.0,
+                            check=slow, clock=clock)
+    probes.refresh()                     # one check: stamped at 0, published at 9.9
+    clock.now += 30.0                    # the inter-round sleep; the operator grows the list now
+    holder["specs"] = grown
+    round_thread = threading.Thread(target=probes.refresh, daemon=True)     # the grown round
+    round_thread.start()
+    for _ in range(5000):                # until all twelve of its checks have run ...
+        if calls["n"] >= 12:
+            break                        # ... its publish (and the fresh answers) is still ahead
+        time.sleep(0.001)
+    # The stored answer is now at its survival peak, right before the grown round's publish
+    # replaces it: past what the stored round's own count carries (140 s); only sizing on the
+    # grown list keeps it readable.
+    assert probes.readings() == {"storage-nfs": False}
+    gate.set()
+    round_thread.join(timeout=5)
 
 
 def test_an_unreadable_source_leaves_no_readings_and_does_not_raise():
