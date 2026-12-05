@@ -17,7 +17,7 @@ model-gateway, alertmanager ─┘  (monitoring/prometheus)                └�
 | `monitoring/prometheus/rules/ordo-alerts.yml` | the alert rules, each with the live observation behind its threshold |
 | `monitoring/prometheus/tests/ordo-alerts.test.yml` | `promtool test rules` cases: each alert replayed against series that must, or must not, fire it |
 | `monitoring/alertmanager/alertmanager.yml` | routing, grouping, inhibition, the two receivers |
-| `ordo/control/metrics.py` | ops-controller's `GET /metrics`: GPU lease, containers, disks, the edge certificate |
+| `ordo/control/metrics.py` | ops-controller's `GET /metrics`: GPU lease, containers, disks, the edge certificate, the endpoint probes |
 | `scripts/ci/check-monitoring-config.sh` | promtool + amtool from the pinned images; CI's `monitoring-config` job runs it |
 
 ## 1. Set the two delivery secrets (one-time)
@@ -85,10 +85,11 @@ what was observed.
 | `GpuResidentEvictedLong` | warning | a resident has been evicted for 2 hours (longest observed render: 54 min) |
 | `InferenceEngineGpuDown` | critical | the GPU chat backend is unscrapable for 10 min and not evicted for a lease |
 | `TargetDown` | warning | any other scrape target is down for 15 min |
+| `ProbeDown` | critical | an endpoint listed under `probes:` in `ordo.yaml` has not answered for 5 min (section 5) |
 | `GpuTemperatureHigh` | warning / critical | a GPU at 80 C for 5 min / 88 C for 2 min (observed max: 65 C) |
 | `GpuPowerAboveLimit` | warning | a GPU's 5-min average draw is over 1.05x its enforced power limit for 5 min |
 | `TlsCertExpiring` | warning / critical | the edge certificate expires in under 14 / 3 days |
-| `MetricsCollectorFailing` | warning | ops-controller cannot read one of its sources (docker, a disk, the certificate) for 15 min |
+| `MetricsCollectorFailing` | warning | ops-controller cannot read one of its sources (docker, a disk, the certificate, the probe list) for 15 min |
 | `AlertRuleEvaluationFailing` | warning | a rule failed to evaluate in the last 15 min |
 
 Routing: one Discord message per alert name (grouped), repeated every 4 hours while critical and
@@ -105,3 +106,37 @@ same alert on the same target (the 95% disk alert replaces the 85% one).
   host's render labels them with their content digest (`ordo/render/bind_configs.py`), so an edited
   rule recreates prometheus (and `alertmanager.yml` alertmanager). A dashboard model switch never
   recreates a service for an edit the host has not applied.
+
+## 5. Probe an endpoint outside the stack
+
+The container alerts cover Ordo's own services. To hear about something else (a service in another
+compose project, the storage host it mounts, a public URL), list it under `probes:` in `ordo.yaml`:
+
+```yaml
+probes:
+  - name: media-server
+    url: https://media.example.com/health   # an HTTP GET; any status under 400 is up
+  - name: storage-nfs
+    tcp: 192.0.2.10:2049                    # a TCP connect; an accepted connection is up
+```
+
+ops-controller probes each endpoint every 30 seconds (10 second timeout) and reports
+`ordo_probe_up{probe="<name>"}`; `ProbeDown` fires when one has failed for 5 minutes. The list is
+read on every round, so an edit needs no restart, and a malformed entry fails the load naming it.
+
+The probes run from ops-controller, inside the stack's network, on purpose: an endpoint the host
+reaches but the containers do not is down for every service that depends on it. When `ProbeDown`
+fires, compare the two views:
+
+```bash
+curl -sS -m 10 -o /dev/null -w '%{http_code}\n' <url>                    # from the host
+docker exec ordo-ops-controller-1 python -c "import socket; socket.create_connection(('<host>', <port>), 5)"
+docker network ls --format '{{.Name}}' | xargs docker network inspect --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}'
+```
+
+Reachable from the host only means a route inside the Docker VM: a Docker network whose subnet
+covers the endpoint's address takes its traffic. Remove that network, and keep the engine's
+`default-address-pools` clear of the LAN's range so a new network cannot land there.
+
+A probe proves the endpoint answers, not that it is healthy behind the port. For a service whose
+health endpoint stays green while its storage hangs, probe the storage too.

@@ -270,6 +270,26 @@ groups:
           summary: "Alert rule group {{ $labels.rule_group }} fails to evaluate"
           description: A rule that cannot evaluate cannot fire. Check Prometheus's rules page.
 
+  - name: ordo-probes
+    rules:
+      # The endpoints the operator lists under `probes:` in ordo.yaml (a service outside the stack,
+      # the storage it reads from), probed by ops-controller every 30 seconds from inside the stack's
+      # network. Incident 2026-12-04: a leftover test network took the route to the storage host
+      # inside the Docker VM, every container's network mount hung for 5 hours, and each service's
+      # own health endpoint kept answering 200, so nothing alerted. Five minutes keeps a restart of
+      # the probed service (a minute or two) out. An unreadable probe list is MetricsCollectorFailing.
+      - alert: ProbeDown
+        expr: ordo_probe_up == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.probe }} does not answer"
+          description: >-
+            ops-controller's probe of {{ $labels.probe }} (ordo.yaml `probes:`) has failed for 5
+            minutes. The probe runs inside the stack's network: check the endpoint from the host and
+            from a container (docs/runbooks/alerting.md).
+
   - name: ordo-tls
     rules:
       # The edge's Tailscale-issued certificate (auth/caddy/certs/tailnet.crt). It expired silently on

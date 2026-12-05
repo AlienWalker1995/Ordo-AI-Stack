@@ -10,6 +10,7 @@ from typing import Any
 import yaml
 
 from .hardware import GPU, HardwareProfile
+from .probes import parse_probes
 
 # `site:` flows verbatim into the rendered .env, so each key must be a usable env var name.
 _SITE_KEY = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -163,6 +164,9 @@ class Source:
     # logs and a confirmed, rate-limited restart of their containers (ordo/control/managed.py).
     # Empty (the default) means none. Ordo's own project can never be listed.
     managed_projects: list[str] = dataclasses.field(default_factory=list)
+    # Endpoints outside the stack that ops-controller probes and the ProbeDown alert watches
+    # (ordo/render/probes.py): each entry is {name, url} or {name, tcp}. Empty (the default) means none.
+    probes: list[dict[str, Any]] = dataclasses.field(default_factory=list)
 
     @classmethod
     def load(cls, path: str | Path) -> Source:
@@ -183,6 +187,7 @@ class Source:
             site=data.get("site") or {},
             cost=data.get("cost") or {},
             managed_projects=data.get("managed_projects") or [],
+            probes=data.get("probes") or [],
         )
         s.validate()
         return s
@@ -202,6 +207,7 @@ class Source:
                 raise ValueError(f"site: {key} {_RETIRED_SITE_KEYS[key]}")
         secret_backend(self.site)
         _validate_managed_projects(self.managed_projects)
+        parse_probes(self.probes)
         if isinstance(self.hardware, dict):
             _reject_unknown_keys("hardware", self.hardware, [f.name for f in dataclasses.fields(HardwareProfile)])
             for i, gpu in enumerate(self.hardware.get("gpus") or []):

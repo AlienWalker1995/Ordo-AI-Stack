@@ -132,6 +132,10 @@ def cmd_serve(args: argparse.Namespace) -> int:  # pragma: no cover - binds a so
     if cp.chat_probe.configured:
         threading.Thread(target=cp.chat_probe.run_forever, daemon=True, name="chat-probe").start()
 
+    # The operator's endpoint probes (the source's `probes:`), for /metrics. Their own thread: a dead
+    # endpoint waits out its timeout and must never delay a scrape or the lease clock.
+    threading.Thread(target=cp.endpoint_probes.run_forever, daemon=True, name="endpoint-probes").start()
+
     # An idle ComfyUI holding a lot of RAM is restarted between leases (ordo/control/comfyui_reclaim.py).
     # Its own thread: docker stats and the restart must never delay the lease clock.
     def _comfyui_reclaim_loop() -> None:
