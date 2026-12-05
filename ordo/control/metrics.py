@@ -97,6 +97,10 @@ class Inputs:
     # (not reported) or when the engine list could not be read (`engines_failed`).
     engines: Sequence[EngineSample] | None = None
     engines_failed: bool = False
+    # The operator's endpoint probes (ordo/control/endpoint_probes.py): {probe name: up}. None when
+    # not wired (not reported) or when there is no usable round of answers (`probes_failed`).
+    probes: Mapping[str, bool] | None = None
+    probes_failed: bool = False
 
 
 def _escape(value: Any) -> str:
@@ -239,6 +243,14 @@ def _engines(w: _Writer, samples: Iterable[EngineSample]) -> None:
                 w.add(f"ordo_engine_{name}", "gauge", _ENGINE_GAUGE_HELP[name], sample.labels, sample.gauges[name])
 
 
+def _probes(w: _Writer, probes: Mapping[str, bool]) -> None:
+    """`ordo_probe_up`: one series per endpoint the operator listed under the source's `probes:`."""
+    w.declare("ordo_probe_up", "gauge",
+              "1 when the operator's endpoint answered ops-controller's last probe, 0 when it did not.")
+    for name in sorted(probes):
+        w.add("ordo_probe_up", "gauge", "", {"probe": name}, 1 if probes[name] else 0)
+
+
 def render(inputs: Inputs) -> str:
     """The exposition text for one scrape."""
     w = _Writer()
@@ -280,6 +292,10 @@ def render(inputs: Inputs) -> str:
         collectors["engines"] = inputs.engines is not None
     if inputs.engines is not None:
         _engines(w, inputs.engines)
+    if inputs.probes is not None or inputs.probes_failed:
+        collectors["probes"] = inputs.probes is not None
+    if inputs.probes is not None:
+        _probes(w, inputs.probes)
     for collector in sorted(collectors):
         w.add("ordo_metrics_collector_ok", "gauge",
               "1 when this scrape could read the collector's source, 0 when it could not.",
@@ -310,8 +326,11 @@ class MetricsCollector:
                  tls_cert_files: Mapping[str, str],
                  chat_up: Callable[[], bool | None] | None = None,
                  netns_repair_stats: Callable[[], Mapping[str, int]] | None = None,
-                 engines: EngineCollector | None = None):
+                 engines: EngineCollector | None = None,
+                 probe_readings: Callable[[], Mapping[str, bool] | None] | None = None):
         self.scheduler = scheduler
+        # The cached endpoint probe answers (endpoint_probes.py); never probed inline.
+        self.probe_readings = probe_readings
         self.engines = engines
         self.netns_repair_stats = netns_repair_stats
         self.broker = broker
@@ -412,13 +431,15 @@ class MetricsCollector:
             except Exception as e:  # noqa: BLE001 - the engine list could not be read: a failed collector
                 logger.warning("metrics: cannot read the model engines: %s", e)
                 engines_failed = True
+        probes = self.probe_readings() if self.probe_readings else None
         return render(Inputs(
             scheduler=self.scheduler.status() if self.scheduler else None,
             containers=containers, restarts=restarts, immutable_changes=immutable_changes,
             disks=disks, tls_certs=certs,
             gpu_chat_up=self.chat_up() if self.chat_up else None,
             netns_repair=self.netns_repair_stats() if self.netns_repair_stats else None,
-            engines=engine_samples, engines_failed=engines_failed))
+            engines=engine_samples, engines_failed=engines_failed,
+            probes=probes, probes_failed=self.probe_readings is not None and probes is None))
 
 
 def immutable_changes_loop(collector: MetricsCollector) -> None:

@@ -411,3 +411,28 @@ tests:
       - eval_time: 5m
         alertname: ImmutableFilesModified
         exp_alerts: []
+
+  # Endpoint probes: one that stops answering fires after 5 minutes, naming the probe; one that
+  # answers, and one that blips for 3 minutes (a restart of the probed service), never fires.
+  - interval: 1m
+    input_series:
+      - series: 'ordo_probe_up{probe="storage-nfs"}'
+        values: '1x4 0x20'
+      - series: 'ordo_probe_up{probe="media-server"}'
+        values: '1x24'
+      - series: 'ordo_probe_up{probe="notes"}'
+        values: '1x4 0x2 1x17'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ProbeDown
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: ProbeDown
+        exp_alerts:
+          - exp_labels: {severity: critical, probe: storage-nfs}
+            exp_annotations:
+              summary: storage-nfs does not answer
+              description: >-
+                ops-controller's probe of storage-nfs (ordo.yaml `probes:`) has failed for 5
+                minutes. The probe runs inside the stack's network: check the endpoint from the host and
+                from a container (docs/runbooks/alerting.md).

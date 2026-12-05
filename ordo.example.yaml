@@ -112,3 +112,16 @@ overrides: {}
 # caller's principal. Nothing else (no stop, start, exec, compose) and never Ordo's own project.
 # List compose project names, e.g. [media-stack, game-server]. Empty: none.
 managed_projects: []
+
+# Endpoints OUTSIDE the stack to be alerted about when they stop answering: a service in another
+# compose project, the storage host it mounts, a public URL. ops-controller probes each every 30
+# seconds from inside the stack's network and reports ordo_probe_up{probe="<name>"}; the ProbeDown
+# alert fires after 5 minutes of failures (docs/runbooks/alerting.md). Read on every round, so an
+# edit needs no restart. Each entry: a name (lowercase letters, digits, hyphens) and one of
+#   url: an HTTP GET, up on any status under 400
+#   tcp: host:port, up when the connection is accepted
+probes: []
+  # - name: media-server
+  #   url: https://media.example.com/health
+  # - name: storage-nfs
+  #   tcp: 192.0.2.10:2049

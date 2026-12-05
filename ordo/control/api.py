@@ -60,6 +60,7 @@ from ..render import substrate
 from ..render.catalog import Catalog
 from ..render.config import Source
 from ..render.plugins import PluginRegistry
+from ..render.probes import parse_probes
 from ..secret_env import read_secret
 from . import diagnostics, gpus, routes
 from . import metrics as prom
@@ -71,6 +72,7 @@ from .chat_probe import ChatHealthProbe
 from .comfyui import ModelDownloads, NodeRequirements
 from .comfyui_reclaim import ComfyUIReclaim
 from .doctor import DriftReport
+from .endpoint_probes import EndpointProbes
 from .engine_metrics import EngineCollector
 from .gpus import LeaseJobs
 from .lifecycle import LeaseGuard, Lifecycle
@@ -167,10 +169,14 @@ class ControlPlane:
                    if broker else None)
         # The GPU chat service's liveness, refreshed by its own thread (serve.py), read from memory.
         self.chat_probe = ChatHealthProbe(chat_health_url)
+        # The operator's endpoint probes (the source's `probes:`), refreshed by their own thread
+        # (serve.py) and read from memory. The list is re-read every round.
+        self.endpoint_probes = EndpointProbes(lambda: parse_probes(Source.load(self.source.path).probes))
         self.metrics = prom.MetricsCollector(scheduler, broker, disk_paths or {}, tls_cert_files or {},
                                              chat_up=self.chat_probe.up,
                                              netns_repair_stats=self.netns_repair.stats if self.netns_repair else None,
-                                             engines=engines)
+                                             engines=engines,
+                                             probe_readings=self.endpoint_probes.readings)
         # ComfyUI's files. Their locations are read from this module's settings when used, so a test
         # can repoint them after construction.
         # HF_TOKEN is the file secret the render delivers to ops-controller (compose.py
