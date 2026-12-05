@@ -152,8 +152,34 @@ def test_stale_answers_are_unknown_not_still_up():
     clock = _Clock()
     probes = _prober(parse_probes([URL_PROBE]), {"media-server": True}, clock=clock)
     probes.refresh()
-    clock.now += 30.0 * endpoint_probes.STALE_AFTER_INTERVALS + 1
+    # One probe: past the missed-interval allowance plus two rounds of its timeout, with no fresh
+    # round since.
+    clock.now += endpoint_probes.staleness_allowance(30.0, endpoint_probes.PROBE_TIMEOUT_SECONDS, 1) + 1
     assert probes.readings() is None
+
+
+def test_a_mass_outage_keeps_the_previous_round_readable():
+    # Twelve endpoints all down at once (the storage host going away takes every probe aimed at it
+    # with it): each check waits out ~the timeout, so a round takes ~2 minutes. Until the FOLLOWING
+    # round has finished, the previous answers are still the freshest data there is; losing them
+    # would blank every ordo_probe_up series and reset ProbeDown's `for: 5m` timer exactly during
+    # the outage it pages for.
+    clock = _Clock()
+    names = [f"storage-{i}" for i in range(12)]
+    specs = parse_probes([{"name": name, "tcp": f"192.0.2.{i + 1}:2049"} for i, name in enumerate(names)])
+
+    def dead(_spec, _timeout):
+        clock.now += 9.9    # the answer was stamped at the start of the check, like the real path
+        return False
+
+    probes = EndpointProbes(lambda: list(specs), interval=30.0, timeout=10.0, check=dead, clock=clock)
+    probes.refresh()                     # round 0: stamps span 0 .. 108.9, published at 118.8
+    clock.now += 30.0                    # the inter-round sleep; round 1 starts at 148.8
+    for _ in range(11):                  # eleven of round 1's twelve checks have run ...
+        dead(None, None)                 # ... the twelfth (and its publish) is still ahead
+    # The oldest stored answer (t=0) is 257.7 s old here: far past four intervals, and past one
+    # whole round of timeouts too.
+    assert probes.readings() == {name: False for name in names}
 
 
 def test_an_unreadable_source_leaves_no_readings_and_does_not_raise():

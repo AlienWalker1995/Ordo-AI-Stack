@@ -21,12 +21,28 @@ from ..render.probes import ProbeSpec
 
 PROBE_INTERVAL_SECONDS = 30.0
 PROBE_TIMEOUT_SECONDS = 10.0
-# An answer older than this many intervals is unknown, not "still up": the probe thread died or is
-# stuck. The series is then left out and the `probes` collector is reported as failed.
+# How many intervals without a fresh round mean the probe thread died or is stuck: the last
+# answers are then unknown, not "still up". The series are left out and the `probes` collector is
+# reported as failed. On top of these intervals a finished round stays readable while the FOLLOWING
+# round is still running (see staleness_allowance): with many dead endpoints that takes minutes.
 STALE_AFTER_INTERVALS = 4
 # Sent with every URL probe. urllib's default ("Python-urllib/3.x") is refused with a 403 by CDN
 # bot filters (observed on a Cloudflare-fronted endpoint, 2026-12-04), which would read as down.
 USER_AGENT = "ordo-endpoint-probe"
+
+
+def staleness_allowance(interval: float, timeout: float, probes: int) -> float:
+    """Seconds a finished round may sit unreplaced before its answers read as stale.
+
+    Beyond the missed-interval allowance (a dead or stuck probe thread), the survival time of the
+    round's OLDEST answer: it is stamped at the start of the last FINISHED round and is only
+    replaced when the FOLLOWING round has probed every endpoint. In the mass-outage case this
+    feature exists for (every listed endpoint down, each check waiting out the timeout) that is two
+    rounds of `probes` endpoints at the timeout apiece; less than that and a merely slow round
+    reads as stale, blanking every `ordo_probe_up` series and resetting ProbeDown's `for:` timer
+    exactly during the outage it pages for.
+    """
+    return interval * STALE_AFTER_INTERVALS + 2 * probes * timeout
 
 
 def _url_answers(url: str, timeout: float) -> bool:
@@ -91,7 +107,8 @@ class EndpointProbes:
             answers = self._answers
         if answers is None:
             return None
-        oldest_allowed = self._clock() - self.interval * STALE_AFTER_INTERVALS
+        allowance = staleness_allowance(self.interval, self.timeout, len(answers))
+        oldest_allowed = self._clock() - allowance
         if any(probed_at < oldest_allowed for probed_at, _up in answers.values()):
             return None
         return {name: up for name, (_probed_at, up) in answers.items()}
