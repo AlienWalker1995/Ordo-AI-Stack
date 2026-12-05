@@ -171,6 +171,9 @@ def test_render_agent_has_user_env_and_healthcheck(tmp_path):
     assert "gateway_state.json" in probe
     # Guard the specific regression: a bare root `test -f` on the state file is not a liveness probe.
     assert not probe.strip().startswith("test -f")
+    # The boot hooks ran 158 s before the dashboard answered on 2026-12-05. A start period shorter than
+    # the boot marks the agent unhealthy mid-boot, and the deploy's closing doctor then fails the deploy.
+    assert agent["healthcheck"]["start_period"] == "300s"
 
 
 def test_service_healthy_depends_targets_all_have_healthchecks(tmp_path):

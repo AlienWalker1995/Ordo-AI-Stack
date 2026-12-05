@@ -251,7 +251,7 @@ def _format_cpus(cpus: float | None) -> str:
 
 
 # How long `ordo doctor` waits for containers still inside their healthcheck start period (an apply
-# ends with doctor right after recreating services). The longest declared start period is 240 s.
+# ends with doctor right after recreating services). The agent declares a 300 s start period.
 CONTAINER_SETTLE_SECONDS = 300
 CONTAINER_SETTLE_POLL_SECONDS = 10
 

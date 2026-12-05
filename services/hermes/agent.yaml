@@ -241,9 +241,14 @@ secret_files: [DISCORD_BOT_TOKEN, GITHUB_BACKUP_PAT, CLAUDE_CODE_OAUTH_TOKEN, HE
 # its home, so a permission flip trips the healthcheck within ~90s. The cron leg is guarded on the
 # directory existing so a fresh install does not report unhealthy. With the dashboard on, its own
 # status endpoint must answer too (`$$`: the variable is the container's, not compose's).
+#
+# start_period covers the boot, not the steady state: the boot hooks run for minutes before the
+# dashboard answers (158 s on 2026-12-05, while a deploy recreated the engines beside it). With 90 s
+# the agent turned `unhealthy` mid-boot and the deploy's closing `ordo doctor` failed a good deploy.
+# A probe that passes ends the start period at once, so a fast boot is healthy as early as before.
 healthcheck:
   test: ["CMD-SHELL", "/command/s6-setuidgid hermes test -r /opt/data/gateway_state.json && /command/s6-setuidgid hermes test -w /opt/data && { [ ! -d /opt/data/cron ] || /command/s6-setuidgid hermes test -w /opt/data/cron; } && { [ \"$$HERMES_DASHBOARD\" != 1 ] || curl -sf http://localhost:9119/api/status >/dev/null; }"]
-  start_period: 90s
+  start_period: 300s
   interval: 30s
   timeout: 10s
   retries: 3
