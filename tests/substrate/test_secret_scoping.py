@@ -50,7 +50,7 @@ FILE_SPEC: dict[str, set[str]] = {
                       "THROUGHPUT_RECORD_TOKEN", "OAUTH2_PROXY_CLIENT_ID", "OAUTH2_PROXY_CLIENT_SECRET"}
                      | LANGFUSE_PAIR,
     "model-gateway-keys": {"LITELLM_MASTER_KEY", "LITELLM_KEY_HERMES", "LITELLM_KEY_EDGE",
-                           "LITELLM_KEY_EVALS", "LITELLM_KEY_OPEN_WEBUI"},
+                           "LITELLM_KEY_EVALS", "LITELLM_KEY_OPEN_WEBUI", "LITELLM_KEY_COMFYUI"},
     "litellm-db": {"LITELLM_DB_PASSWORD"},
     # + HF_TOKEN: /models/download runs here (the RW mount of the ComfyUI model store) and gated
     # Hugging Face repos need it; ordo/control/comfyui.py sends it to the hub hop only.
@@ -79,7 +79,10 @@ FILE_SPEC: dict[str, set[str]] = {
 ENV_SPEC: dict[str, set[str]] = {
     "agent": {"LITELLM_KEY_HERMES", "OPS_CONTROLLER_TOKEN_HERMES", "HERMES_API_SERVER_KEY",
               "HERMES_DASHBOARD_OIDC_CLIENT_ID"} | LANGFUSE_PAIR,
-    "comfyui": {"OPS_CONTROLLER_TOKEN", "LITELLM_MASTER_KEY", "HF_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN"},
+    # ComfyUI runs third-party custom nodes: a chat-only virtual key, never the master key or an
+    # ops-controller token. The two download tokens stay in the environment for boot.sh and
+    # ComfyUI-Manager, which read them by name.
+    "comfyui": {"LITELLM_KEY_COMFYUI", "HF_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN"},
     "open-webui": {"LITELLM_KEY_OPEN_WEBUI"},
     "couchdb": {"COUCHDB_PASSWORD"},
     "oauth2-proxy": {"OAUTH2_PROXY_CLIENT_ID"},
@@ -167,7 +170,8 @@ def test_the_ops_token_reaches_only_its_callers(rendered):
     holders = by_file | {n for n, svc in compose["services"].items()
                          if "OPS_CONTROLLER_TOKEN" in _delivered(svc, {"OPS_CONTROLLER_TOKEN"})}
     # Not the agent: it holds the hermes principal's scoped token (audit SEC-1, 2026-10-30).
-    assert holders == {"ops-controller", "dashboard", "comfyui", "comfyui-gate",
+    # Not comfyui either: it runs third-party custom nodes and calls no ops-controller route.
+    assert holders == {"ops-controller", "dashboard", "comfyui-gate",
                        "mcp-comfyui", "mcp-orchestration", "evals"}
 
 

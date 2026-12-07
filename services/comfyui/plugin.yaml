@@ -21,6 +21,12 @@ env:
 secrets:
   - HF_TOKEN
   - GITHUB_PERSONAL_ACCESS_TOKEN
+  - LITELLM_KEY_COMFYUI    # its own virtual key (chat only, no MCP)
+# ComfyUI runs third-party custom nodes, so it holds a key that can only call the chat model,
+# never the gateway's master key, and no ops-controller token (nothing in it calls ops-controller).
+litellm_key:
+  models: [local-chat]
+  mcp_servers: []
 # Both only unlock gated model/node downloads; ComfyUI runs without them.
 optional_secrets: [HF_TOKEN, GITHUB_PERSONAL_ACCESS_TOKEN]
 # compose service(s) — compose.py renders these from data (no hardcoded if-blocks)
@@ -137,9 +143,8 @@ services:
       # `torch._C._cuda_init()`, crash-looping ComfyUI on boot. Default to V1's value; operator-
       # overridable via ${PYTORCH_CUDA_ALLOC_CONF}.
       PYTORCH_CUDA_ALLOC_CONF: ${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True,pinned_use_cuda_host_register:True}
-      OPS_CONTROLLER_URL: http://ops-controller:9000
-      OPS_CONTROLLER_TOKEN: ${OPS_CONTROLLER_TOKEN:-}
-      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
+      # Read by the Ordo node packs that call the gateway (llm_refine.py).
+      MODEL_GATEWAY_KEY: ${LITELLM_KEY_COMFYUI}
       HF_TOKEN: ${HF_TOKEN:-}
       GITHUB_TOKEN: ${GITHUB_PERSONAL_ACCESS_TOKEN:-}
     # Read at start: an edit recreates the service on the next `ordo apply` (ordo/render/bind_configs.py).
