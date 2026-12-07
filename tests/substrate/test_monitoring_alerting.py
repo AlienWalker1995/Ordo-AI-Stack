@@ -248,6 +248,6 @@ def test_malformed_hardening_fields_are_refused():
 def test_a_service_that_is_not_hardened_renders_no_lockdown_keys():
     """The profile is opt-in per service: nothing changes for a service that has not declared it."""
     service = _render(["html-video"]).compose_dict()["services"]["html-video"]
-    assert "cap_drop" not in service
+    assert "cap_drop" not in service and "pids_limit" not in service  # no lockdown keys at all
     limits = service.get("deploy", {}).get("resources", {}).get("limits") or {}
     assert "pids" not in limits  # its ceilings come from its own manifest, not the lockdown
