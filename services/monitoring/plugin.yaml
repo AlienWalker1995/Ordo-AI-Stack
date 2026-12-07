@@ -25,6 +25,11 @@ optional_secrets:
 # evaluates the alert rules Alertmanager delivers. Config assets under monitoring/.
 services:
   - name: gpu-exporter
+    # Locked down (plugins.py `hardened`). Ceilings sized from the live service on 2026-12-06:
+    # 16 MiB, 13 processes.
+    hardened: true
+    pids_limit: 128
+    resources: {memory: 128m}
     # nvidia_gpu_exporter wraps nvidia-smi — the right tool for consumer GPUs on WSL2 (DCGM
     # does not work there). Sees ALL GPUs (no CUDA pin) so it can report on every card.
     image: utkuozdemir/nvidia_gpu_exporter@sha256:50e9be96ce3f67a75d7fd3834f2372d295c3dfcf044a36c9235e19ea7f008e58
@@ -53,6 +58,11 @@ services:
       retries: 3
       start_period: 30s
   - name: prometheus
+    # Locked down (plugins.py `hardened`). Ceilings sized from the live service on 2026-12-06:
+    # 73 MiB, 26 processes.
+    hardened: true
+    pids_limit: 256
+    resources: {memory: 1g}
     image: prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -78,6 +88,11 @@ services:
       retries: 3
       start_period: 20s
   - name: alertmanager
+    # Locked down (plugins.py `hardened`). Ceilings sized from the live service on 2026-12-06:
+    # 28 MiB, 24 processes.
+    hardened: true
+    pids_limit: 256
+    resources: {memory: 256m}
     image: prom/alertmanager:v0.34.2@sha256:39d8bb3966c694a124428a3a88fbcffd40bd069129ecd47c059f8a3f17c55f3b
     command:
       - --config.file=/etc/alertmanager/alertmanager.yml
@@ -100,6 +115,11 @@ services:
       retries: 3
       start_period: 20s
   - name: grafana
+    # Locked down (plugins.py `hardened`). Ceilings sized from the live service on 2026-12-06:
+    # 314 MiB, 322 processes.
+    hardened: true
+    pids_limit: 1024
+    resources: {memory: 1g}
     image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
     # The stack network for Caddy and Prometheus; the private `logs` network for Loki.
     networks: [stack, logs]
@@ -134,6 +154,11 @@ services:
       start_period: 30s
   # ---- Central logs: every container on the host, 7 days, searchable in Grafana ----
   - name: loki
+    # Locked down (plugins.py `hardened`). Ceilings sized from the live service on 2026-12-06:
+    # 184 MiB, 54 processes.
+    hardened: true
+    pids_limit: 512
+    resources: {memory: 2g}
     image: grafana/loki:3.7.9@sha256:0db216b630ae1f348a1584c67f3cead8b4c1fc839169a39501db664744158e28
     # Every container's stdout/stderr, and any secret that ever leaked into one, is readable through
     # Loki's API without a token (auth_enabled: false), and its admin API can push and delete. So it
@@ -161,6 +186,11 @@ services:
       retries: 5
       start_period: 60s
   - name: docker-socket-proxy
+    # Locked down (plugins.py `hardened`). Ceilings sized from the live service on 2026-12-06:
+    # 36 MiB, 53 processes.
+    hardened: true
+    pids_limit: 256
+    resources: {memory: 128m}
     # The Docker API Alloy reads logs through, reduced to exactly what it calls. Every other request
     # is answered 403, including `/containers/{id}/archive` (a file read inside any container, which
     # an "all of /containers" grant would allow), `/export`, `/images`, `/info` and every write.
@@ -191,6 +221,14 @@ services:
       retries: 3
       start_period: 10s
   - name: alloy
+    # Locked down (plugins.py `hardened`). Ceilings sized from the live service on 2026-12-06:
+    # 124 MiB, 54 processes.
+    hardened: true
+    pids_limit: 512
+    resources: {memory: 1g}
+    # Alloy runs as root, and its state directory (the image's, and the alloy-data volume) is
+    # owned by the image's alloy user: writing there as root is exactly what DAC_OVERRIDE allows.
+    cap_add: [DAC_OVERRIDE]
     # Ships every container's stdout/stderr to Loki (monitoring/alloy/config.alloy). Its own UI and
     # API stay on loopback: nothing outside the container needs them.
     image: grafana/alloy:v1.21.2@sha256:89a5a320168387336b9ac3c850609c3ba7757eadd4ae5f1d819deb35e9854b18

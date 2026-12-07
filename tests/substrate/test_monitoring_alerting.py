@@ -178,3 +178,76 @@ def test_no_delivery_url_is_written_into_the_public_config():
             for config in configs:
                 assert not {"url", "webhook_url"} & set(config), f"{receiver['name']}: a URL value in the file"
     assert "https://" not in ALERTMANAGER_TEXT and "http://" not in ALERTMANAGER_TEXT
+
+
+# --------------------------------------------------------------------------- #
+# The lockdown: every monitoring service is `hardened`.
+# --------------------------------------------------------------------------- #
+
+MONITORING_SERVICES = ["gpu-exporter", "prometheus", "alertmanager", "grafana", "loki",
+                       "docker-socket-proxy", "alloy"]
+
+
+@pytest.mark.parametrize("name", MONITORING_SERVICES)
+def test_every_monitoring_service_is_locked_down(monitored, name):
+    """No capability, no privilege gain, and a ceiling on processes and memory."""
+    _, doc = monitored
+    service = doc["services"][name]
+    assert service["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in service["security_opt"]
+    assert service["deploy"]["resources"]["limits"]["pids"] > 0
+    assert service["deploy"]["resources"]["limits"]["memory"]
+
+
+def test_only_alloy_keeps_a_capability_and_only_the_one_it_needs(monitored):
+    """Alloy runs as root over a state directory its image's own user owns."""
+    _, doc = monitored
+    kept = {name: doc["services"][name]["cap_add"] for name in MONITORING_SERVICES
+            if doc["services"][name].get("cap_add")}
+    assert kept == {"alloy": ["DAC_OVERRIDE"]}
+
+
+def test_a_hardened_gpu_service_keeps_its_device_reservation(monitored):
+    _, doc = monitored
+    resources = doc["services"]["gpu-exporter"]["deploy"]["resources"]
+    assert resources["reservations"]["devices"] and resources["limits"]["memory"]
+
+
+def _service(**fields):
+    from ordo.render.plugins import PluginService
+    return PluginService.from_dict({"name": "svc", "image": "example/image@sha256:" + "0" * 64, **fields})
+
+
+def test_a_hardened_service_must_state_its_ceilings():
+    with pytest.raises(ValueError, match="must declare pids_limit and resources.memory"):
+        _service(hardened=True)
+    with pytest.raises(ValueError, match="must declare resources.memory"):
+        _service(hardened=True, pids_limit=64)
+    with pytest.raises(ValueError, match="must declare pids_limit"):
+        _service(hardened=True, resources={"memory": "64m"})
+    service = _service(hardened=True, pids_limit=64, resources={"memory": "64m"})
+    assert service.hardened and service.pids_limit == 64
+
+
+def test_a_capability_is_only_added_back_to_a_hardened_service():
+    with pytest.raises(ValueError, match="cap_add is only for a `hardened: true` service"):
+        _service(cap_add=["NET_ADMIN"])
+    assert _service(hardened=True, pids_limit=64, resources={"memory": "64m"},
+                    cap_add=["NET_ADMIN"]).cap_add == ("NET_ADMIN",)
+
+
+def test_malformed_hardening_fields_are_refused():
+    with pytest.raises(ValueError, match="hardened must be true or false"):
+        _service(hardened="yes")
+    with pytest.raises(ValueError, match="pids_limit must be a positive whole number"):
+        _service(pids_limit=-1)
+    with pytest.raises(ValueError, match="pids_limit must be a positive whole number"):
+        _service(pids_limit="many")
+
+
+def test_a_service_that_is_not_hardened_renders_no_lockdown_keys():
+    """The profile is opt-in per service: nothing changes for a service that has not declared it."""
+    service = _render(["html-video"]).compose_dict()["services"]["html-video"]
+    assert "cap_drop" not in service and "pids_limit" not in service  # no lockdown keys at all
+    limits = service.get("deploy", {}).get("resources", {}).get("limits") or {}
+    assert "pids" not in limits  # its ceilings come from its own manifest, not the lockdown

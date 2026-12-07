@@ -87,6 +87,9 @@ SUBSTRATE_IMAGES: tuple[str, ...] = ("model-gateway", "ops-controller", "gpu-gat
 # --metrics turns on llama-server's native Prometheus endpoint at /metrics:8080 (token rates,
 # queue depth). Always-on — it's cheap, and the monitoring plugin's prometheus scrapes it.
 LLAMACPP_METRICS_ARG = "--metrics"
+# The compose `security_opt` entry that stops a process gaining privileges through setuid binaries
+# or file capabilities.
+NO_NEW_PRIVILEGES = "no-new-privileges:true"
 
 # LiteLLM's Postgres (virtual keys + spend; models/MCP stay in config.yaml). Pinned by digest.
 POSTGRES_IMAGE = "postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685"
@@ -624,7 +627,7 @@ def _mcp_service(server: dict[str, Any], *, net: str, mcp_net: str) -> dict[str,
         "restart": "unless-stopped",
         "init": True,
         "networks": [mcp_net] if server["network"] == "internal" else [mcp_net, net],
-        "security_opt": ["no-new-privileges:true"],
+        "security_opt": [NO_NEW_PRIVILEGES],
         "deploy": {"resources": {"limits": {"cpus": "1", "memory": "2g"}}},
         "labels": {
             "ordo.mcp": "true",
@@ -751,13 +754,27 @@ def _plugin_service(ps: PluginService, plugin: Plugin, *, net: str,
         s["entrypoint"] = list(ps.entrypoint)
     if ps.security_opt:
         s["security_opt"] = list(ps.security_opt)
+    if ps.hardened:
+        # The standard lockdown (plugins.py PluginService.hardened), in this one place.
+        s["cap_drop"] = ["ALL"]
+        if ps.cap_add:
+            s["cap_add"] = list(ps.cap_add)
+        if NO_NEW_PRIVILEGES not in s.get("security_opt", []):
+            s["security_opt"] = [*s.get("security_opt", []), NO_NEW_PRIVILEGES]
     if ps.ulimits:
         s["ulimits"] = dict(ps.ulimits)
-    if ps.resources:
+    if ps.pids_limit or ps.resources:
         # MERGE, never replace: a GPU service already carries deploy.resources.reservations from
         # the pin above, and overwriting `deploy` here would silently drop its device reservation.
+        limits: dict[str, Any] = dict(ps.resources)
+        if ps.pids_limit:
+            # A top-level `pids_limit` beside a `deploy.resources.limits` block fails compose
+            # validation ("can't set distinct values on 'pids_limit' and
+            # 'deploy.resources.limits.pids'"), so the ceiling lives under limits with everything
+            # else it sits beside — one source of truth.
+            limits["pids"] = ps.pids_limit
         resources = s.setdefault("deploy", {}).setdefault("resources", {})
-        resources["limits"] = dict(ps.resources)
+        resources["limits"] = limits
     _add_secret_files(s, ps.secret_files)
     bind_configs.add_labels(ps.name, s, ps.config_mounts)
     if ps.serves is not None:   # after the GPU wiring above, so the stamped device is the real one
