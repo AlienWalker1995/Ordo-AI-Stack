@@ -120,6 +120,7 @@ class ControlPlane:
         disk_paths: dict[str, str] | None = None,
         tls_cert_files: dict[str, str] | None = None,
         chat_health_url: str | None = None,
+        meminfo_path: str | None = None,
     ):
         # The source and out/, and what this process renders them with. `model_volume_files` lists
         # the file names in the models volume (None: it could not be listed); None = no volume to
@@ -176,7 +177,9 @@ class ControlPlane:
                                              chat_up=self.chat_probe.up,
                                              netns_repair_stats=self.netns_repair.stats if self.netns_repair else None,
                                              engines=engines,
-                                             probe_readings=self.endpoint_probes.readings)
+                                             probe_readings=self.endpoint_probes.readings,
+                                             meminfo_path=meminfo_path,
+                                             managed_projects=lambda: Source.load(self.source.path).managed_projects)
         # ComfyUI's files. Their locations are read from this module's settings when used, so a test
         # can repoint them after construction.
         # HF_TOKEN is the file secret the render delivers to ops-controller (compose.py

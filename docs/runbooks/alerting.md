@@ -85,6 +85,9 @@ what was observed.
 | `GpuResidentEvictedLong` | warning | a resident has been evicted for 2 hours (longest observed render: 54 min) |
 | `InferenceEngineGpuDown` | critical | the GPU chat backend is unscrapable for 10 min and not evicted for a lease |
 | `TargetDown` | warning | any other scrape target is down for 15 min |
+| `ManagedContainerUnhealthy` | warning | a container of a project listed under `managed_projects:` in `ordo.yaml` has been unhealthy for 10 min |
+| `ManagedContainerExitedWithError` | critical | a container of a managed project exited with a non-zero code, for 5 min |
+| `MemoryAvailableLow` | warning / critical | under 10% of the machine's memory available for 5 min / under 5% for 2 min |
 | `ProbeDown` | critical | an endpoint listed under `probes:` in `ordo.yaml` has not answered for 5 min (section 5) |
 | `GpuTemperatureHigh` | warning / critical | a GPU at 80 C for 5 min / 88 C for 2 min (observed max: 65 C) |
 | `GpuPowerAboveLimit` | warning | a GPU's 5-min average draw is over 1.05x its enforced power limit for 5 min |

@@ -110,6 +110,8 @@ overrides: {}
 # logs and a confirmed restart of their containers (at most 3 restarts per container per hour; a
 # container that could use the GPU the scheduler leases is refused). Every call is audited under the
 # caller's principal. Nothing else (no stop, start, exec, compose) and never Ordo's own project.
+# Their containers are also monitored: ManagedContainerUnhealthy and ManagedContainerExitedWithError
+# page on them (docs/runbooks/alerting.md).
 # List compose project names, e.g. [media-stack, game-server]. Empty: none.
 managed_projects: []
 

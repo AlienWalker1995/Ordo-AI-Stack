@@ -52,6 +52,58 @@ groups:
             The {{ $labels.mount }} disk passed 95%. Databases and the Docker VM fail writes when it
             fills; free space now.
 
+  - name: ordo-memory
+    rules:
+      # The memory of the machine the containers run on (the Docker VM on Docker Desktop), as the
+      # kernel's MemAvailable. Observed 2026-12-05: one leaking process took 82 GB, the VM stopped
+      # answering for 35 minutes, and nothing paged. Warning leaves time to find the process;
+      # critical is the point where the VM starts to swap hard.
+      - alert: MemoryAvailableLow
+        expr: 100 * ordo_memory_available_bytes / ordo_memory_total_bytes < 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | printf \"%.1f\" }}% of memory is available"
+          description: >-
+            Less than 10% of the machine's memory has been available for 5 minutes. Find what grew
+            (`docker stats --no-stream`, then `top` inside the largest container) before it runs out.
+      - alert: MemoryAvailableLow
+        expr: 100 * ordo_memory_available_bytes / ordo_memory_total_bytes < 5
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value | printf \"%.1f\" }}% of memory is available"
+          description: >-
+            Less than 5% of the machine's memory is available. The Docker VM stops answering when
+            it runs out; stop the process that grew now (`docker stats --no-stream`).
+
+  # The other compose projects the operator listed under `managed_projects:` in ordo.yaml. The
+  # same states the stack's own containers page on, read from the same Docker daemon.
+  - name: ordo-managed-projects
+    rules:
+      - alert: ManagedContainerUnhealthy
+        expr: ordo_managed_container_unhealthy == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.container }} ({{ $labels.project }}) healthcheck is failing"
+          description: >-
+            {{ $labels.container }} in project {{ $labels.project }} has reported unhealthy for 10
+            minutes. Read `docker logs {{ $labels.container }}`.
+      - alert: ManagedContainerExitedWithError
+        expr: ordo_managed_container_exited_with_error == 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.container }} ({{ $labels.project }}) has exited with an error"
+          description: >-
+            {{ $labels.container }} in project {{ $labels.project }} stopped with a non-zero exit
+            code 5 minutes ago and is not running. Read `docker logs {{ $labels.container }}`.
+
   - name: ordo-containers
     rules:
       # Docker's RestartCount of the service's current container. Two restarts in 5 minutes, held
