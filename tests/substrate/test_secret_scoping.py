@@ -80,8 +80,8 @@ ENV_SPEC: dict[str, set[str]] = {
     "agent": {"LITELLM_KEY_HERMES", "OPS_CONTROLLER_TOKEN_HERMES", "HERMES_API_SERVER_KEY",
               "HERMES_DASHBOARD_OIDC_CLIENT_ID"} | LANGFUSE_PAIR,
     # ComfyUI runs third-party custom nodes: a chat-only virtual key, never the master key or an
-    # ops-controller token. The two download tokens stay in the environment for boot.sh and
-    # ComfyUI-Manager, which read them by name.
+    # ops-controller token. The two download tokens stay in the environment for the ComfyUI app
+    # and ComfyUI-Manager, which read them by name.
     "comfyui": {"LITELLM_KEY_COMFYUI", "HF_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN"},
     "open-webui": {"LITELLM_KEY_OPEN_WEBUI"},
     "couchdb": {"COUCHDB_PASSWORD"},
