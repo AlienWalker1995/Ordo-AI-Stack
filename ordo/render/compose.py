@@ -87,6 +87,9 @@ SUBSTRATE_IMAGES: tuple[str, ...] = ("model-gateway", "ops-controller", "gpu-gat
 # --metrics turns on llama-server's native Prometheus endpoint at /metrics:8080 (token rates,
 # queue depth). Always-on — it's cheap, and the monitoring plugin's prometheus scrapes it.
 LLAMACPP_METRICS_ARG = "--metrics"
+# The compose `security_opt` entry that stops a process gaining privileges through setuid binaries
+# or file capabilities.
+NO_NEW_PRIVILEGES = "no-new-privileges:true"
 
 # LiteLLM's Postgres (virtual keys + spend; models/MCP stay in config.yaml). Pinned by digest.
 POSTGRES_IMAGE = "postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685"
@@ -624,7 +627,7 @@ def _mcp_service(server: dict[str, Any], *, net: str, mcp_net: str) -> dict[str,
         "restart": "unless-stopped",
         "init": True,
         "networks": [mcp_net] if server["network"] == "internal" else [mcp_net, net],
-        "security_opt": ["no-new-privileges:true"],
+        "security_opt": [NO_NEW_PRIVILEGES],
         "deploy": {"resources": {"limits": {"cpus": "1", "memory": "2g"}}},
         "labels": {
             "ordo.mcp": "true",
@@ -751,6 +754,15 @@ def _plugin_service(ps: PluginService, plugin: Plugin, *, net: str,
         s["entrypoint"] = list(ps.entrypoint)
     if ps.security_opt:
         s["security_opt"] = list(ps.security_opt)
+    if ps.pids_limit:
+        s["pids_limit"] = ps.pids_limit
+    if ps.hardened:
+        # The standard lockdown (plugins.py PluginService.hardened), in this one place.
+        s["cap_drop"] = ["ALL"]
+        if ps.cap_add:
+            s["cap_add"] = list(ps.cap_add)
+        if NO_NEW_PRIVILEGES not in s.get("security_opt", []):
+            s["security_opt"] = [*s.get("security_opt", []), NO_NEW_PRIVILEGES]
     if ps.ulimits:
         s["ulimits"] = dict(ps.ulimits)
     if ps.resources:

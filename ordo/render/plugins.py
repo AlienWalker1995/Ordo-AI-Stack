@@ -191,6 +191,15 @@ class PluginService:
     # renderer; a plugin service declares it here so an ordinary service can opt into the same
     # hardening without a per-plugin if-block in compose.py.
     security_opt: list[str] = dataclasses.field(default_factory=list)
+    # `hardened: true` is the standard lockdown, rendered in one place (compose.py): every Linux
+    # capability dropped, no-new-privileges, a process ceiling and a memory ceiling. A hardened
+    # service must declare `pids_limit` and `resources.memory`, sized from what it was measured
+    # using, so the ceilings are a decision and not a default. `cap_add` names the capabilities a
+    # hardened service still needs, each with the reason in a comment beside it; it is refused on
+    # a service that is not hardened, where every default capability is already present.
+    hardened: bool = False
+    cap_add: tuple[str, ...] = ()
+    pids_limit: int = 0
     # compose `ulimits` - passed through verbatim (e.g. {"nofile": {"soft": 262144, "hard": 262144}}).
     # ClickHouse needs a raised file-descriptor ceiling; docker's default (1024) makes it log
     # "Too many open files" under load.
@@ -260,6 +269,7 @@ class PluginService:
             group_add=tuple(str(g) for g in (d.get("group_add", []) or [])),
             entrypoint=[str(e) for e in (d.get("entrypoint", []) or [])],
             security_opt=[str(o) for o in (d.get("security_opt", []) or [])],
+            **_hardening(name, d),
             ulimits=dict(d.get("ulimits", {}) or {}),
             resources={str(k): str(v) for k, v in (d.get("resources", {}) or {}).items()},
             restart=_restart_policy(name, d.get("restart", "")),
@@ -307,6 +317,29 @@ def parse_derived_env(where: str, d: Mapping[str, Any]) -> tuple[str, ...]:
 # The compose restart policies a plugin service may declare. `always` is left out on purpose: it
 # restarts a one-shot that exited cleanly, which is exactly the loop `on-failure` exists to avoid.
 _RESTART_POLICIES = frozenset({"no", "on-failure", "unless-stopped"})
+
+
+def _hardening(service: str, d: dict[str, Any]) -> dict[str, Any]:
+    """The `hardened`, `cap_add` and `pids_limit` fields of a service manifest, validated."""
+    hardened = d.get("hardened", False)
+    if not isinstance(hardened, bool):
+        raise ValueError(f"service '{service}': hardened must be true or false (got {hardened!r})")
+    cap_add = tuple(str(c) for c in (d.get("cap_add", []) or []))
+    raw_pids = d.get("pids_limit", 0) or 0
+    if isinstance(raw_pids, bool) or not isinstance(raw_pids, int) or raw_pids < 0:
+        raise ValueError(f"service '{service}': pids_limit must be a positive whole number (got {raw_pids!r})")
+    if not hardened:
+        if cap_add:
+            raise ValueError(f"service '{service}': cap_add is only for a `hardened: true` service "
+                             f"(a service that is not hardened already holds the default capabilities)")
+        return {"hardened": False, "cap_add": (), "pids_limit": raw_pids}
+    missing = [what for what, present in (
+        ("pids_limit", raw_pids > 0),
+        ("resources.memory", bool((d.get("resources", {}) or {}).get("memory"))),
+    ) if not present]
+    if missing:
+        raise ValueError(f"service '{service}': a `hardened: true` service must declare {' and '.join(missing)}")
+    return {"hardened": True, "cap_add": cap_add, "pids_limit": raw_pids}
 
 
 def _restart_policy(service: str, raw: Any) -> str:

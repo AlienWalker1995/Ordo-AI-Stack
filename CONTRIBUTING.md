@@ -32,7 +32,7 @@ Every UI serves at its origin **root** behind a plain SSO reverse_proxy (`import
 ## Security review checklist (every PR)
 
 - [ ] No secrets introduced in code or compose (check `git diff` for tokens)
-- [ ] New services: non-root user, `cap_drop`, `security_opt`, log rotation, resource limits
+- [ ] New services: non-root user, `hardened: true` in the manifest (capabilities dropped, no-new-privileges, process and memory ceilings), log rotation
 - [ ] New endpoints: auth required for mutating operations
 - [ ] New MCP servers: `kind: mcp` manifest with an explicit `network:` and only the `env:` / `secrets:` the server needs; granted to the keys that should see it
 - [ ] No new host port exposures without justification
