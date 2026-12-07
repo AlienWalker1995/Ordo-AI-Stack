@@ -754,8 +754,6 @@ def _plugin_service(ps: PluginService, plugin: Plugin, *, net: str,
         s["entrypoint"] = list(ps.entrypoint)
     if ps.security_opt:
         s["security_opt"] = list(ps.security_opt)
-    if ps.pids_limit:
-        s["pids_limit"] = ps.pids_limit
     if ps.hardened:
         # The standard lockdown (plugins.py PluginService.hardened), in this one place.
         s["cap_drop"] = ["ALL"]
@@ -765,11 +763,18 @@ def _plugin_service(ps: PluginService, plugin: Plugin, *, net: str,
             s["security_opt"] = [*s.get("security_opt", []), NO_NEW_PRIVILEGES]
     if ps.ulimits:
         s["ulimits"] = dict(ps.ulimits)
-    if ps.resources:
+    if ps.pids_limit or ps.resources:
         # MERGE, never replace: a GPU service already carries deploy.resources.reservations from
         # the pin above, and overwriting `deploy` here would silently drop its device reservation.
+        limits: dict[str, Any] = dict(ps.resources)
+        if ps.pids_limit:
+            # A top-level `pids_limit` beside a `deploy.resources.limits` block fails compose
+            # validation ("can't set distinct values on 'pids_limit' and
+            # 'deploy.resources.limits.pids'"), so the ceiling lives under limits with everything
+            # else it sits beside — one source of truth.
+            limits["pids"] = ps.pids_limit
         resources = s.setdefault("deploy", {}).setdefault("resources", {})
-        resources["limits"] = dict(ps.resources)
+        resources["limits"] = limits
     _add_secret_files(s, ps.secret_files)
     bind_configs.add_labels(ps.name, s, ps.config_mounts)
     if ps.serves is not None:   # after the GPU wiring above, so the stamped device is the real one

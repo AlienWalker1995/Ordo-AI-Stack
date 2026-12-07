@@ -195,7 +195,7 @@ def test_every_monitoring_service_is_locked_down(monitored, name):
     service = doc["services"][name]
     assert service["cap_drop"] == ["ALL"]
     assert "no-new-privileges:true" in service["security_opt"]
-    assert service["pids_limit"] > 0
+    assert service["deploy"]["resources"]["limits"]["pids"] > 0
     assert service["deploy"]["resources"]["limits"]["memory"]
 
 
