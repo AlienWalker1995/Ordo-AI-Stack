@@ -67,6 +67,8 @@ def cmd_serve(args: argparse.Namespace) -> int:  # pragma: no cover - binds a so
                       model_volume_files=lambda: volume_files(DockerRunner(), args.project),
                       disk_paths={DOCKER_DISK: "/", HOST_DISK: str(args.out)},
                       tls_cert_files={"edge": edge_cert} if edge_cert else {},
+                      # The memory of the machine the containers run on (metrics.py MemoryUsage).
+                      meminfo_path="/proc/meminfo",
                       # The GPU chat service's liveness, whichever engine runs it (metrics.py).
                       chat_health_url="http://inference-engine-gpu:8080/health" if hw.has_gpu else None)
 

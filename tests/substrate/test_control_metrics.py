@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -134,7 +135,8 @@ def test_every_ordo_series_the_rules_read_is_exported():
     exported = set(re.findall(r"^# TYPE (ordo_\w+)", metrics.render(metrics.Inputs(
         scheduler=_leased_scheduler().status(), containers=[], restarts={}, immutable_changes={},
         disks={"docker": metrics.DiskUsage(1, 1, 1)}, tls_certs={"edge": 1.0}, gpu_chat_up=True,
-        netns_repair={"repaired": 0, "failed": 0, "orphans": 0}, probes={"a": True})),
+        netns_repair={"repaired": 0, "failed": 0, "orphans": 0}, probes={"a": True},
+        memory=metrics.MemoryUsage(2, 1), managed={"media": []})),
         re.MULTILINE))
     rules = yaml.safe_load(RULES.read_text(encoding="utf-8"))
     used = {name for group in rules["groups"] for rule in group["rules"]
@@ -460,3 +462,96 @@ def test_metrics_exports_the_cached_chat_up_without_probing():
     assert _samples(_collector_text(lambda: False))[("ordo_gpu_chat_up", ())] == 0
     assert ("ordo_gpu_chat_up", ()) not in _samples(_collector_text(lambda: None))
     assert ("ordo_gpu_chat_up", ()) not in _samples(_collector_text(None))
+
+
+# --- memory ---------------------------------------------------------------------------------------
+
+MEMINFO = "MemTotal:       107123456 kB\nMemFree:          812345 kB\nMemAvailable:    9012345 kB\nBuffers: 1 kB\n"
+
+
+def test_memory_is_read_from_meminfo_in_bytes(tmp_path):
+    path = tmp_path / "meminfo"
+    path.write_text(MEMINFO, encoding="ascii")
+    samples = _samples(metrics.MetricsCollector(None, None, {}, {}, meminfo_path=str(path)).text())
+    assert samples[("ordo_memory_total_bytes", ())] == 107123456 * 1024
+    assert samples[("ordo_memory_available_bytes", ())] == 9012345 * 1024
+    assert samples[("ordo_metrics_collector_ok", (("collector", "memory"),))] == 1
+
+
+def test_unreadable_memory_is_a_failed_collector_never_a_zero(tmp_path):
+    missing_field = tmp_path / "meminfo"
+    missing_field.write_text("MemTotal: 5 kB\n", encoding="ascii")
+    for path in (missing_field, tmp_path / "absent"):
+        samples = _samples(metrics.MetricsCollector(None, None, {}, {}, meminfo_path=str(path)).text())
+        assert samples[("ordo_metrics_collector_ok", (("collector", "memory"),))] == 0
+        assert not [name for name, _ in samples if name.startswith("ordo_memory_")]
+
+
+def test_memory_is_not_reported_when_not_wired():
+    samples = _samples(metrics.MetricsCollector(None, None, {}, {}).text())
+    assert not [key for key in samples if "memory" in str(key)]
+
+
+# --- managed projects ------------------------------------------------------------------------------
+
+def _managed_backend() -> MockBackend:
+    backend = MockBackend()
+    backend.foreign = {"media": {
+        "player": ({"name": "player", "service": "player", "state": "running", "health": "unhealthy",
+                    "status": "Up 3 hours (unhealthy)", "image": "x"}, {}),
+        "indexer": ({"name": "indexer", "service": "indexer", "state": "exited", "health": None,
+                     "status": "Exited (137) 2 minutes ago", "image": "x"}, {}),
+        "job": ({"name": "job", "service": "job", "state": "exited", "health": None,
+                 "status": "Exited (0) 1 hour ago", "image": "x"}, {}),
+    }}
+    return backend
+
+
+def _managed_text(backend: MockBackend, listed) -> str:
+    # The collector reads the broker's backend only; no scheduler is needed for these series.
+    broker = SimpleNamespace(backend=backend)
+    return metrics.MetricsCollector(None, broker, {}, {}, managed_projects=listed).text()
+
+
+def test_a_managed_projects_containers_are_exported_by_project_and_container():
+    samples = _samples(_managed_text(_managed_backend(), lambda: ["media"]))
+
+    def value(name: str, container: str) -> float:
+        return samples[(name, (("container", container), ("project", "media")))]
+
+    assert value("ordo_managed_container_running", "player") == 1
+    assert value("ordo_managed_container_unhealthy", "player") == 1
+    assert value("ordo_managed_container_running", "indexer") == 0
+    assert value("ordo_managed_container_exited_with_error", "indexer") == 1
+    assert value("ordo_managed_container_exited_with_error", "job") == 0   # a finished job exits 0
+    assert samples[("ordo_metrics_collector_ok", (("collector", "managed_media"),))] == 1
+
+
+def test_an_unreadable_project_fails_its_own_collector_and_hides_no_other():
+    backend = _managed_backend()
+    read = backend.foreign_containers
+
+    def foreign_containers(project: str):
+        if project == "broken":
+            raise RuntimeError("docker did not answer")
+        return read(project)
+
+    backend.foreign_containers = foreign_containers
+    samples = _samples(_managed_text(backend, lambda: ["broken", "media"]))
+    assert samples[("ordo_metrics_collector_ok", (("collector", "managed_broken"),))] == 0
+    assert samples[("ordo_metrics_collector_ok", (("collector", "managed_media"),))] == 1
+    assert ("ordo_managed_container_running", (("container", "player"), ("project", "media"))) in samples
+
+
+def test_an_unreadable_project_list_is_a_failed_collector():
+    def listed():
+        raise ValueError("the source does not parse")
+
+    samples = _samples(_managed_text(_managed_backend(), listed))
+    assert samples[("ordo_metrics_collector_ok", (("collector", "managed_projects"),))] == 0
+    assert not [name for name, _ in samples if name.startswith("ordo_managed_container_")]
+
+
+def test_no_managed_project_reports_nothing():
+    samples = _samples(_managed_text(_managed_backend(), lambda: []))
+    assert not [key for key in samples if "managed" in str(key)]

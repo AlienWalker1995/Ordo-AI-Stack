@@ -151,8 +151,15 @@ services:
       # A named volume, never a 9p bind: Loki fsyncs its chunks and mmaps its index. The image
       # creates /loki as its own user (10001), so a fresh volume is writable.
       - loki-data:/loki
-    # No healthcheck: the image is distroless (no shell, no wget), so nothing in it can run one.
-    # ops-controller's container metrics still alert when it exits or restarts.
+    # The image is distroless (no shell, no wget); the loki binary carries its own check
+    # (`-health` asks the configured port for /ready). Readiness drops for a few seconds at a
+    # time on a healthy instance (seen 2026-12-06), so only five misses in a row count.
+    healthcheck:
+      test: ["CMD", "/usr/bin/loki", "-config.file=/etc/loki/loki.yaml", "-health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
   - name: docker-socket-proxy
     # The Docker API Alloy reads logs through, reduced to exactly what it calls. Every other request
     # is answered 403, including `/containers/{id}/archive` (a file read inside any container, which

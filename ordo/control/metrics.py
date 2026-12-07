@@ -76,6 +76,28 @@ class DiskUsage:
 
 
 @dataclasses.dataclass(frozen=True)
+class MemoryUsage:
+    """The memory of the machine the containers run on (the Docker VM on Docker Desktop), in bytes.
+    `available` is the kernel's MemAvailable: what a new workload can use without swapping, page
+    cache it can reclaim included."""
+    total: int
+    available: int
+
+    @classmethod
+    def read(cls, path: str) -> MemoryUsage:
+        """Parse /proc/meminfo ("MemTotal:  107123456 kB"). ValueError when a field is missing."""
+        fields: dict[str, int] = {}
+        with open(path, encoding="ascii") as f:
+            for line in f:
+                name, _, rest = line.partition(":")
+                if name in ("MemTotal", "MemAvailable"):
+                    fields[name] = int(rest.split()[0]) * 1024
+        if len(fields) != 2:
+            raise ValueError(f"{path} has no MemTotal and MemAvailable")
+        return cls(total=fields["MemTotal"], available=fields["MemAvailable"])
+
+
+@dataclasses.dataclass(frozen=True)
 class Inputs:
     """Everything one scrape reports. None for a source that could not be read: its collector is
     reported as failed (`ordo_metrics_collector_ok 0`) and its series are left out, never zeroed,
@@ -101,6 +123,14 @@ class Inputs:
     # not wired (not reported) or when there is no usable round of answers (`probes_failed`).
     probes: Mapping[str, bool] | None = None
     probes_failed: bool = False
+    # The machine's memory; None when not wired (not reported) or unreadable (`memory_failed`).
+    memory: MemoryUsage | None = None
+    memory_failed: bool = False
+    # The containers of the other compose projects the operator listed under `managed_projects:`:
+    # {project: its foreign_containers() rows, or None when that project could not be read}. None
+    # when not wired (not reported) or when the list itself could not be read (`managed_failed`).
+    managed: Mapping[str, Sequence[Mapping[str, Any]] | None] | None = None
+    managed_failed: bool = False
 
 
 def _escape(value: Any) -> str:
@@ -172,6 +202,34 @@ def _containers(w: _Writer, rows: Iterable[Mapping[str, Any]]) -> None:
         w.add("ordo_container_running", "gauge", "", labels, 1 if row.get("state") == "running" else 0)
         w.add("ordo_container_unhealthy", "gauge", "", labels, 1 if row.get("health") == "unhealthy" else 0)
         w.add("ordo_container_exited_with_error", "gauge", "", labels, 1 if _exited_with_error(row) else 0)
+
+
+def _managed_containers(w: _Writer, projects: Mapping[str, Sequence[Mapping[str, Any]]]) -> None:
+    """`ordo_managed_container_*`: the same three states as `ordo_container_*`, for the containers
+    of the other compose projects the operator listed under `managed_projects:`. Separate names,
+    labelled by project and container, so the stack's own rules and their `service` joins are
+    untouched."""
+    w.declare("ordo_managed_container_running", "gauge",
+              "1 while a managed project's container is running.")
+    w.declare("ordo_managed_container_unhealthy", "gauge",
+              "1 while a managed project's container healthcheck reports unhealthy.")
+    w.declare("ordo_managed_container_exited_with_error", "gauge",
+              "1 while a managed project's container is stopped with a non-zero exit code.")
+    for project in sorted(projects):
+        for row in sorted(projects[project], key=lambda r: str(r.get("name") or "")):
+            labels = {"project": project, "container": row.get("name") or ""}
+            w.add("ordo_managed_container_running", "gauge", "", labels, 1 if row.get("state") == "running" else 0)
+            w.add("ordo_managed_container_unhealthy", "gauge", "", labels,
+                  1 if row.get("health") == "unhealthy" else 0)
+            w.add("ordo_managed_container_exited_with_error", "gauge", "", labels,
+                  1 if _exited_with_error(row) else 0)
+
+
+def _memory(w: _Writer, memory: MemoryUsage) -> None:
+    w.add("ordo_memory_total_bytes", "gauge",
+          "Memory of the machine the containers run on (the Docker VM on Docker Desktop).", {}, memory.total)
+    w.add("ordo_memory_available_bytes", "gauge",
+          "Memory a new workload can use without swapping (the kernel's MemAvailable).", {}, memory.available)
 
 
 def _exited_with_error(row: Mapping[str, Any]) -> bool:
@@ -296,6 +354,18 @@ def render(inputs: Inputs) -> str:
         collectors["probes"] = inputs.probes is not None
     if inputs.probes is not None:
         _probes(w, inputs.probes)
+    if inputs.memory is not None or inputs.memory_failed:
+        collectors["memory"] = inputs.memory is not None
+    if inputs.memory is not None:
+        _memory(w, inputs.memory)
+    if inputs.managed_failed:
+        collectors["managed_projects"] = False
+    if inputs.managed is not None:
+        readable = {project: rows for project, rows in inputs.managed.items() if rows is not None}
+        for project in inputs.managed:
+            collectors[f"managed_{project}"] = project in readable
+        if readable:
+            _managed_containers(w, readable)
     for collector in sorted(collectors):
         w.add("ordo_metrics_collector_ok", "gauge",
               "1 when this scrape could read the collector's source, 0 when it could not.",
@@ -327,8 +397,14 @@ class MetricsCollector:
                  chat_up: Callable[[], bool | None] | None = None,
                  netns_repair_stats: Callable[[], Mapping[str, int]] | None = None,
                  engines: EngineCollector | None = None,
-                 probe_readings: Callable[[], Mapping[str, bool] | None] | None = None):
+                 probe_readings: Callable[[], Mapping[str, bool] | None] | None = None,
+                 meminfo_path: str | None = None,
+                 managed_projects: Callable[[], Sequence[str]] | None = None):
         self.scheduler = scheduler
+        # /proc/meminfo of the machine the containers run on; None = memory is not reported.
+        self.meminfo_path = meminfo_path
+        # The source's `managed_projects:` list, re-read every scrape; None = not reported.
+        self.managed_projects = managed_projects
         # The cached endpoint probe answers (endpoint_probes.py); never probed inline.
         self.probe_readings = probe_readings
         self.engines = engines
@@ -432,6 +508,13 @@ class MetricsCollector:
                 logger.warning("metrics: cannot read the model engines: %s", e)
                 engines_failed = True
         probes = self.probe_readings() if self.probe_readings else None
+        memory = None
+        if self.meminfo_path:
+            try:
+                memory = MemoryUsage.read(self.meminfo_path)
+            except (OSError, ValueError) as e:
+                logger.warning("metrics: cannot read the memory from %s: %s", self.meminfo_path, e)
+        managed, managed_failed = self._read_managed()
         return render(Inputs(
             scheduler=self.scheduler.status() if self.scheduler else None,
             containers=containers, restarts=restarts, immutable_changes=immutable_changes,
@@ -439,7 +522,28 @@ class MetricsCollector:
             gpu_chat_up=self.chat_up() if self.chat_up else None,
             netns_repair=self.netns_repair_stats() if self.netns_repair_stats else None,
             engines=engine_samples, engines_failed=engines_failed,
-            probes=probes, probes_failed=self.probe_readings is not None and probes is None))
+            probes=probes, probes_failed=self.probe_readings is not None and probes is None,
+            memory=memory, memory_failed=bool(self.meminfo_path) and memory is None,
+            managed=managed, managed_failed=managed_failed))
+
+    def _read_managed(self) -> tuple[dict[str, Sequence[Mapping[str, Any]] | None] | None, bool]:
+        """({project: its container rows, or None when unreadable}, whether the list itself could
+        not be read). One unreadable project does not hide the others."""
+        if not self.broker or self.managed_projects is None:
+            return None, False
+        try:
+            listed = list(self.managed_projects())
+        except Exception as e:  # noqa: BLE001 - an unreadable source is a failed collector, not a 500
+            logger.warning("metrics: cannot read managed_projects from the source: %s", e)
+            return None, True
+        managed: dict[str, Sequence[Mapping[str, Any]] | None] = {}
+        for project in listed:
+            try:
+                managed[project] = self.broker.backend.foreign_containers(project)
+            except Exception as e:  # noqa: BLE001 - same
+                logger.warning("metrics: cannot list the containers of project %s: %s", project, e)
+                managed[project] = None
+        return managed, False
 
 
 def immutable_changes_loop(collector: MetricsCollector) -> None:

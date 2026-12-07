@@ -436,3 +436,78 @@ tests:
                 ops-controller's probe of storage-nfs (ordo.yaml `probes:`) has failed for 5
                 minutes. The probe runs inside the stack's network: check the endpoint from the host and
                 from a container (docs/runbooks/alerting.md).
+
+  # Memory: 12% available never fires; under 10% warns after 5 minutes; under 5% is critical
+  # after 2 minutes, with the warning still firing beside it.
+  - interval: 1m
+    input_series:
+      - series: 'ordo_memory_total_bytes'
+        values: '100x40'
+      - series: 'ordo_memory_available_bytes'
+        values: '12x9 8x14 3x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: MemoryAvailableLow
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: MemoryAvailableLow
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: 8.0% of memory is available
+              description: >-
+                Less than 10% of the machine's memory has been available for 5 minutes. Find what grew
+                (`docker stats --no-stream`, then `top` inside the largest container) before it runs out.
+      - eval_time: 27m
+        alertname: MemoryAvailableLow
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: 3.0% of memory is available
+              description: >-
+                Less than 10% of the machine's memory has been available for 5 minutes. Find what grew
+                (`docker stats --no-stream`, then `top` inside the largest container) before it runs out.
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: 3.0% of memory is available
+              description: >-
+                Less than 5% of the machine's memory is available. The Docker VM stops answering when
+                it runs out; stop the process that grew now (`docker stats --no-stream`).
+
+  # A managed project's containers: unhealthy for 10 minutes warns, a non-zero exit held 5 minutes
+  # is critical, and a healthy running one never fires.
+  - interval: 1m
+    input_series:
+      - series: 'ordo_managed_container_unhealthy{project="media", container="player"}'
+        values: '0x4 1x20'
+      - series: 'ordo_managed_container_unhealthy{project="media", container="indexer"}'
+        values: '0x24'
+      - series: 'ordo_managed_container_exited_with_error{project="media", container="indexer"}'
+        values: '0x9 1x15'
+      - series: 'ordo_managed_container_exited_with_error{project="media", container="player"}'
+        values: '0x24'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: ManagedContainerUnhealthy
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: ManagedContainerUnhealthy
+        exp_alerts:
+          - exp_labels: {severity: warning, project: media, container: player}
+            exp_annotations:
+              summary: player (media) healthcheck is failing
+              description: >-
+                player in project media has reported unhealthy for 10
+                minutes. Read `docker logs player`.
+      - eval_time: 13m
+        alertname: ManagedContainerExitedWithError
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: ManagedContainerExitedWithError
+        exp_alerts:
+          - exp_labels: {severity: critical, project: media, container: indexer}
+            exp_annotations:
+              summary: indexer (media) has exited with an error
+              description: >-
+                indexer in project media stopped with a non-zero exit
+                code 5 minutes ago and is not running. Read `docker logs indexer`.
