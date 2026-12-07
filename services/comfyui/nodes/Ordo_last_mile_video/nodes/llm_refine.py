@@ -56,8 +56,8 @@ class OrdoLLMRefine:
                     "tooltip": "Model name/alias the gateway routes to. Default 'local-chat' is a stable alias — the underlying local model can be swapped (currently Qwen 3.6) without editing this widget.",
                 }),
                 "api_key": ("STRING", {
-                    "default": "local",
-                    "tooltip": "Bearer token for the gateway. On this stack the LITELLM_MASTER_KEY is 'local'. Set to empty to inherit from OPENAI_API_KEY env if present.",
+                    "default": "",
+                    "tooltip": "Bearer token for the gateway. Empty (or the old default 'local') = the container's own gateway key (MODEL_GATEWAY_KEY env).",
                 }),
                 "glossary": ("STRING", {
                     "multiline": True,
@@ -89,7 +89,7 @@ class OrdoLLMRefine:
                 }),
                 "ops_controller_token": ("STRING", {
                     "default": "",
-                    "tooltip": "Bearer token for ops-controller. Empty = read from OPS_CONTROLLER_TOKEN env in the comfyui container.",
+                    "tooltip": "RETIRED no-op, kept so saved workflows still load. Nothing here calls ops-controller.",
                 }),
                 "temperature": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05}),
                 "max_tokens": ("INT", {"default": 16384, "min": 256, "max": 32768, "step": 256,
@@ -118,13 +118,10 @@ class OrdoLLMRefine:
     # ------------------------------------------------------------------ helpers
 
     def _call_llm(self, endpoint, model, system, user, temperature, max_tokens, timeout, api_key=""):
-        api_key = (
-            (api_key or "").strip()
-            or os.environ.get("OPENAI_API_KEY")
-            or os.environ.get("MODEL_GATEWAY_KEY")
-            or os.environ.get("LITELLM_MASTER_KEY")
-            or "local"  # matches the default LITELLM_MASTER_KEY on this stack
-        )
+        api_key = (api_key or "").strip()
+        if api_key == "local":  # the widget's old default, saved in existing workflows: never a real key
+            api_key = ""
+        api_key = api_key or os.environ.get("MODEL_GATEWAY_KEY") or os.environ.get("OPENAI_API_KEY") or ""
         payload = {
             "model": model,
             "messages": [
@@ -260,7 +257,7 @@ class OrdoLLMRefine:
     def refine(self, word_timings,
                endpoint="http://model-gateway:11435/v1/chat/completions",
                model="local-chat",
-               api_key="local",
+               api_key="",
                glossary="Solstryker\nTargaryen\nWesteros\nValyria\n",
                style_notes="Use a colon after structural markers like 'Year 8:' or 'Chapter 3:'.\nCapitalize House names ('House Black').",
                wake_llamacpp=True,

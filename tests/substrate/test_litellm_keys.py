@@ -89,6 +89,9 @@ def test_full_render_declares_hermes_and_open_webui_keys(tmp_path):
     # announced first fallback was superseded by the revert of the GPU pin's 503 hook.
     assert by_env["LITELLM_KEY_HERMES"]["models"] == ["local-chat", "local-chat-gpu", "local-embed", "local-chat-cpu"]
     assert by_env["LITELLM_KEY_OPEN_WEBUI"]["mcp_servers"] == []
+    # ComfyUI runs third-party custom nodes that can read this key: chat only, no embeddings, no MCP.
+    assert by_env["LITELLM_KEY_COMFYUI"]["models"] == ["local-chat"]
+    assert by_env["LITELLM_KEY_COMFYUI"]["mcp_servers"] == []
     for env in by_env:
         assert env in rc.required_secrets
     rc.write(tmp_path)
