@@ -3,7 +3,7 @@
 # Ordo stack boot hook for the Hermes image (installed as /etc/cont-init.d/50-ordo).
 #
 # s6-overlay runs this as root after upstream's 01-hermes-setup (UID remap, brain-volume ownership,
-# config seeding) and before the CMD (`hermes gateway` / `hermes dashboard`). It applies this
+# config seeding) and before the CMD (`hermes gateway`). It applies this
 # stack's configuration through Hermes's own CLI and touches nothing Hermes ships. The image sets
 # S6_BEHAVIOUR_IF_STAGE2_FAILS=2, so a failure here stops the container instead of starting an
 # unconfigured gateway.
@@ -38,6 +38,22 @@ ordo_secret_file_env DISCORD_BOT_TOKEN GITHUB_BACKUP_PAT HERMES_DASHBOARD_OIDC_C
 [ -z "${DISCORD_BOT_TOKEN:-}" ] || publish_env DISCORD_BOT_TOKEN "$DISCORD_BOT_TOKEN"
 [ -z "${GITHUB_BACKUP_PAT:-}" ] || publish_env GITHUB_BACKUP_PAT "$GITHUB_BACKUP_PAT"
 [ -z "${HERMES_DASHBOARD_OIDC_CLIENT_SECRET:-}" ] || publish_env HERMES_DASHBOARD_OIDC_CLIENT_SECRET "$HERMES_DASHBOARD_OIDC_CLIENT_SECRET"
+
+# The Webapp (the web UI and the backend every Hermes desktop app connects to) is served by the
+# gateway itself when webapp.enabled is set; upstream deprecated the separate `hermes dashboard`
+# service in 1.0. On with the hermes-dashboard plugin (ORDO_HERMES_WEBAPP_PUBLIC_URL is then the
+# edge's https://hermes.<tailnet> address), bound on the project network on the port Caddy
+# proxies, which engages Hermes's sign-in gate. Off otherwise: an address left over from a plugin
+# that was switched off must not keep a listener on the network.
+if [ -n "${ORDO_HERMES_WEBAPP_PUBLIC_URL:-}" ]; then
+    hermes_config webapp.enabled true
+    hermes_config webapp.host 0.0.0.0
+    hermes_config webapp.port "${ORDO_HERMES_WEBAPP_PORT:?ORDO_HERMES_WEBAPP_PORT is missing: services/hermes/agent.yaml sets it}"
+    hermes_config webapp.public_url "$ORDO_HERMES_WEBAPP_PUBLIC_URL"
+    echo "[ordo] Hermes Webapp on 0.0.0.0:${ORDO_HERMES_WEBAPP_PORT} (project network only) as ${ORDO_HERMES_WEBAPP_PUBLIC_URL}"
+else
+    hermes_config_unset webapp
+fi
 
 # Hermes API server. Upstream always runs it (cron fires go through it) and, when the container
 # brings no key, generates one into $HERMES_HOME/.env. The stack exposes it on the project network

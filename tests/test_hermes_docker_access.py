@@ -75,17 +75,20 @@ def test_hermes_user_can_use_the_docker_socket(gateway: str):
         f"the hermes user cannot use /var/run/docker.sock: {r.stderr.strip()!r}")
 
 
-def test_the_dashboard_runs_beside_the_gateways(gateway: str):
-    """With the dashboard enabled it is the s6 `dashboard` service in this container: up, answering,
-    and reporting the gateway as running (what the desktop apps show)."""
+def test_the_gateway_serves_the_webapp(gateway: str):
+    """With the Webapp enabled the gateway itself serves it: answering, behind sign-in, reporting
+    the gateway as running (what the desktop apps show), with upstream's deprecated s6 `dashboard`
+    service down."""
     env = dict(e.split("=", 1) for e in _inspect(gateway)["Config"]["Env"])
-    if env.get("HERMES_DASHBOARD") != "1":
+    if not env.get("ORDO_HERMES_WEBAPP_PUBLIC_URL"):
         pytest.skip("the hermes-dashboard plugin is not enabled in this stack")
     r = _docker_exec(gateway, "/command/s6-svstat", "-u", "/run/service/dashboard")
-    assert r.stdout.strip() == "true", f"the s6 dashboard service is not up: {r.stdout or r.stderr!r}"
-    r = _docker_exec(gateway, "curl", "-fsS", "http://localhost:9119/api/status")
-    assert r.returncode == 0, f"the dashboard does not answer: {r.stderr!r}"
-    assert json.loads(r.stdout)["gateway_running"] is True, "the dashboard reports the gateway stopped"
+    assert r.stdout.strip() == "false", f"the deprecated s6 dashboard service is up: {r.stdout or r.stderr!r}"
+    r = _docker_exec(gateway, "curl", "-fsS", f"http://localhost:{env['ORDO_HERMES_WEBAPP_PORT']}/api/status")
+    assert r.returncode == 0, f"the Webapp does not answer: {r.stderr!r}"
+    status = json.loads(r.stdout)
+    assert status["gateway_running"] is True, "the Webapp reports the gateway stopped"
+    assert status["auth_required"] is True, "the Webapp is on the project network without sign-in"
 
 
 def test_hermes_can_reach_ops_controller(gateway: str):

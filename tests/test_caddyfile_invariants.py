@@ -306,11 +306,11 @@ def test_only_the_hermes_site_skips_the_sso_gate_and_its_own_login_is_configured
              if f"import self_authenticating_service {upstream}" in _site_block(caddyfile_text, port)]
     assert users == ["8447"], f"only Hermes may skip the SSO gate, found {users}"
 
-    # The dashboard runs in the agent container (upstream's s6 `dashboard` service).
+    # The gateway in the agent container serves the Webapp.
     agent = yaml.safe_load((REPO_ROOT / "services" / "hermes" / "agent.yaml").read_text(encoding="utf-8"))
     env = agent["environment"]
     assert env["HERMES_DASHBOARD_OIDC_ISSUER"] == "https://accounts.google.com"
-    assert env["HERMES_DASHBOARD_PUBLIC_URL"] == "${HERMES_DASHBOARD_ENABLED:+https://hermes.${CADDY_TAILNET_DOMAIN}}"
+    assert env["ORDO_HERMES_WEBAPP_PUBLIC_URL"] == "${HERMES_DASHBOARD_ENABLED:+https://hermes.${CADDY_TAILNET_DOMAIN}}"
     assert env["HERMES_DASHBOARD_OIDC_CLIENT_ID"] == "${HERMES_DASHBOARD_OIDC_CLIENT_ID:-}"
     assert "HERMES_DASHBOARD_OIDC_CLIENT_SECRET" in agent["secret_files"]
     plugin = yaml.safe_load((REPO_ROOT / "services" / "hermes-dashboard" / "plugin.yaml").read_text(encoding="utf-8"))
