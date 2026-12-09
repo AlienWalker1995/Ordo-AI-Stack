@@ -669,3 +669,14 @@ def test_the_swap_gives_the_volume_root_the_snapshot_root_mode(tmp_path, volume)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert volume.stat().st_mode & 0o7777 == 0o700
     assert _contents(volume) == {"restored.txt": b"r"}
+
+
+def test_a_volume_snapshot_is_not_copied_into_the_container_log():
+    """The helper's stdout is the archive: with a log driver on, Docker writes it to its own disk too."""
+    seen = {}
+    docker = backup.Docker.__new__(backup.Docker)
+    docker._stream_out = lambda argv, dest, what: seen.setdefault("argv", list(argv))
+    docker.snapshot_volume("ordo_data", io.BytesIO())
+    argv = seen["argv"]
+    assert argv[argv.index("--log-driver") + 1] == "none"
+    assert argv.index("--log-driver") < argv.index(backup.HELPER_IMAGE)
