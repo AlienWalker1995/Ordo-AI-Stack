@@ -484,7 +484,10 @@ class Docker:  # pragma: no cover - shells to docker; exercised end to end (see 
         return returncode, text
 
     def snapshot_volume(self, docker_volume: str, dest: IO[bytes]) -> None:
-        self._stream_out(["docker", "run", "--rm", "--user", "0", "--network", "none",
+        # --log-driver none: the helper's stdout IS the archive. Left on, Docker's default json-file
+        # driver also writes every byte of it, JSON-escaped (about four times the size), into the
+        # container's log on the Docker data disk, and a large volume fills that disk.
+        self._stream_out(["docker", "run", "--rm", "--log-driver", "none", "--user", "0", "--network", "none",
                           "-v", f"{docker_volume}:{VOLUME_MOUNT}:ro", "--entrypoint", "tar", HELPER_IMAGE,
                           "-czf", "-", "-C", VOLUME_MOUNT, "."], dest, f"snapshot of {docker_volume}")
 
