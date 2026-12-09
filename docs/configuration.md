@@ -41,7 +41,7 @@ See [hermes-agent.md](hermes-agent.md) for the full setup flow.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `HERMES_DASHBOARD_PORT` | `9119` | Internal port the Hermes dashboard listens on inside the `agent` container (`ordo-net` only, no host publish; Caddy reverse-proxies it at `${CADDY_TAILNET_HOSTNAME}:8447/`, served at the origin root) |
+| `ORDO_HERMES_WEBAPP_PORT` | `9119` | Internal port the gateway serves the Hermes Webapp on inside the `agent` container (`ordo-net` only, no host publish; Caddy reverse-proxies it at `${CADDY_TAILNET_HOSTNAME}:8447/`, served at the origin root) |
 | `DISCORD_BOT_TOKEN` | *(empty)* | Discord bot token. Set it in the secret store (`ordo secrets set DISCORD_BOT_TOKEN --from-stdin`); the agent reads it from `/run/secrets/discord_bot_token`. Never in `.env`. |
 | `DISCORD_ALLOWED_USERS` | *(empty)* | Comma-separated Discord user IDs authorized to DM / invoke the bot. Required for Discord use. |
 | `DISCORD_ALLOWED_CHANNELS` | *(empty)* | Comma-separated channel IDs where the bot may respond. Optional. |

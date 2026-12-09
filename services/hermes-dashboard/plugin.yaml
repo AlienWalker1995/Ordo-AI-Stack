@@ -1,17 +1,15 @@
-# Plugin manifest (data-only) - the Hermes dashboard: the web UI and the backend every Hermes desktop
+# Plugin manifest (data-only) - the Hermes Webapp: the web UI and the backend every Hermes desktop
 # app connects to, served at its origin root on the edge port :8447. Hermes-specific, so opt-in;
 # enable it only when the chosen agent is Hermes. Distinct from the V2-native core `dashboard`.
 #
-# It renders NO container of its own. The dashboard runs inside the agent container as upstream's s6
-# `dashboard` service, next to the s6-supervised gateways: this plugin's `env:` puts
-# HERMES_DASHBOARD_ENABLED=1 in the rendered .env and services/hermes/agent.yaml turns that into
-# HERMES_DASHBOARD=1 plus its bind and Google login settings. One runtime: desktop sessions have the
-# gateway's tools, and the dashboard's gateway controls act on the real gateways through s6.
-# (Until 2026-10 it was a separate `hermes-dashboard` container in Caddy's network namespace with a
-# copied subset of the agent's runtime; desktop sessions lost tools there and its gateway status
-# and controls pointed at a gateway that was not in that container.)
+# It renders NO container of its own. The agent's gateway serves the Webapp on its own listener:
+# this plugin's `env:` puts HERMES_DASHBOARD_ENABLED=1 in the rendered .env, services/hermes/agent.yaml
+# turns that into the Webapp's address and Google login settings, and the agent's boot hook writes
+# Hermes's `webapp:` config from them (and switches it off when this plugin is off). One process: desktop sessions have the gateway's tools.
+# (The plugin id and the HERMES_DASHBOARD_* names predate the Webapp: until Hermes 1.0 this was
+# upstream's separate `hermes dashboard` service, which 1.0 deprecated.)
 id: hermes-dashboard
-name: Hermes dashboard (web UI and desktop apps)
+name: Hermes Webapp (web UI and desktop apps)
 description: The Hermes agent's web UI and desktop-app backend, served at its origin root on :8447.
 requires:
   nvidia: false
@@ -22,7 +20,7 @@ provides: [hermes-dashboard]
 # Caddyfile `:<port>` site (proxying `upstream`) and the tailnet sidecar to it.
 edge_site: {port: 8447, upstream: "agent:9119"}
 # HARD dependency on the edge (Caddy + the tailnet name): the agent publishes no host port, so the
-# edge is the only way to reach the dashboard, and its public URL
+# edge is the only way to reach the Webapp, and its public URL
 # (https://hermes.<CADDY_TAILNET_DOMAIN>) is the edge's tailnet name. Declaring it means the dep gate
 # drops this plugin with a clear note when the edge is off, and the wizard's _deps_closure auto-adds
 # `edge` when an operator enables this one.

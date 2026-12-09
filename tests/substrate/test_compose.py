@@ -537,18 +537,30 @@ def test_hermes_dashboard_is_dropped_when_the_edge_is_disabled(tmp_path):
     assert "HERMES_DASHBOARD_ENABLED" not in _dotenv(tmp_path)
 
 
-def test_hermes_dashboard_runs_inside_the_agent_when_the_edge_is_on(tmp_path):
-    """The dashboard (web UI and desktop apps) is upstream's s6 service inside the agent container,
-    so its sessions have the gateway's runtime and its gateway controls reach the real gateways.
-    There is no separate container for it, and Caddy proxies :8447 to agent:9119."""
+def test_hermes_webapp_is_served_by_the_agents_gateway_when_the_edge_is_on(tmp_path):
+    """The Webapp (web UI and desktop apps) is served by the gateway inside the agent container, so
+    its sessions have the gateway's runtime. There is no separate container for it, upstream's
+    deprecated s6 `dashboard` service is not switched on, and Caddy proxies :8447 to agent:9119."""
     c = _render_with_plugins(["edge", "hermes-dashboard"], tmp_path)
     assert "hermes-dashboard" not in c["services"]
     assert _dotenv(tmp_path)["HERMES_DASHBOARD_ENABLED"] == "1"
     env = c["services"]["agent"]["environment"]
-    assert env["HERMES_DASHBOARD"] == "${HERMES_DASHBOARD_ENABLED:+1}"
-    assert env["HERMES_DASHBOARD_HOST"] == "0.0.0.0" and env["HERMES_DASHBOARD_PORT"] == "9119"
+    assert "HERMES_DASHBOARD" not in env, "HERMES_DASHBOARD=1 starts upstream's deprecated dashboard service"
+    assert env["ORDO_HERMES_WEBAPP_PUBLIC_URL"] == "${HERMES_DASHBOARD_ENABLED:+https://hermes.${CADDY_TAILNET_DOMAIN}}"
+    assert env["ORDO_HERMES_WEBAPP_PORT"] == "9119"
     assert env["HERMES_DASHBOARD_OIDC_CLIENT_SECRET_FILE"] == "/run/secrets/hermes_dashboard_oidc_client_secret"
-    assert "9119/api/status" in c["services"]["agent"]["healthcheck"]["test"][1]
+    probe = c["services"]["agent"]["healthcheck"]["test"][1]
+    assert "$$ORDO_HERMES_WEBAPP_PUBLIC_URL" in probe and "localhost:$$ORDO_HERMES_WEBAPP_PORT/api/status" in probe
+
+
+def test_the_boot_hook_turns_the_webapp_address_into_hermes_config():
+    """The agent's boot hook is what makes the gateway serve the Webapp: it writes Hermes's `webapp:`
+    block from the two values the manifest passes, and switches it off when the plugin is off."""
+    hook = (ROOT / "services" / "hermes" / "ordo-init.sh").read_text(encoding="utf-8")
+    for line in ("hermes_config webapp.enabled true", "hermes_config webapp.host 0.0.0.0",
+                 'hermes_config webapp.public_url "$ORDO_HERMES_WEBAPP_PUBLIC_URL"', "hermes_config webapp.enabled false"):
+        assert line in hook, f"services/hermes/ordo-init.sh no longer runs: {line}"
+    assert 'hermes_config webapp.port "${ORDO_HERMES_WEBAPP_PORT:?' in hook
 
 
 # ── netns members are lifecycle-coupled to the namespace owner ───────────────────

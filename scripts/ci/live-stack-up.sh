@@ -8,10 +8,10 @@
 #
 # What comes up, and why each is needed by tests/test_secrets_isolation.py and
 # tests/test_hermes_docker_access.py:
-#   agent            the Hermes gateway and its s6 dashboard service: docker socket, root group,
+#   agent            the Hermes gateway, which also serves the Webapp: docker socket, root group,
 #                    file secrets, ops-controller env
 #   ops-controller   the agent must reach it at http://ops-controller:9000/health
-#   caddy            the edge, which proxies the dashboard at :8447
+#   caddy            the edge, which proxies the Webapp at :8447
 # Everything goes through the operator's own commands (`ordo init`, `ordo remote enable`,
 # `ordo up`), so the containers are the ones a fresh install renders. The edge needs Google OAuth
 # values and a TLS certificate to start; both are placeholders here, since nothing signs in.
@@ -19,7 +19,10 @@ set -euo pipefail
 
 OUT=out
 PROJECT=ordo
-WAIT_SECONDS=${WAIT_SECONDS:-180}
+# The agent is healthy once its gateway serves the Webapp's /api/status, which answers 503 until the
+# gateway has finished starting. The wait covers the agent's own healthcheck start_period (300 s,
+# services/hermes/agent.yaml) plus two probe intervals.
+WAIT_SECONDS=${WAIT_SECONDS:-360}
 
 if docker ps --filter "label=com.docker.compose.project=${PROJECT}" --format '{{.Names}}' | grep -q .; then
   echo "refusing: compose project '${PROJECT}' already has containers on this daemon" >&2

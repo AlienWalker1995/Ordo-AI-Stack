@@ -150,18 +150,17 @@
 
 # ---- :8447 — Hermes ----
 # The one UI that is NOT behind oauth2-proxy: Hermes authenticates itself, because its
-# desktop app cannot pass a browser SSO gate. The dashboard runs Hermes's self-hosted OIDC
+# desktop app cannot pass a browser SSO gate. Its Webapp runs Hermes's self-hosted OIDC
 # provider against the same Google identity (services/hermes-dashboard/plugin.yaml), and the
 # Google OAuth app's test-user list is who may sign in. Browser and desktop sign in the
 # same way; the desktop uses Hermes's native (RFC 8252) flow and Bearer tokens.
 #
-# Served at its origin root, Host and Origin passed through untouched: the dashboard's
-# HERMES_DASHBOARD_PUBLIC_URL (https://hermes.<tailnet>) is the host it trusts and the
-# origin it allows.
+# Served at its origin root, Host and Origin passed through untouched: the Webapp's
+# public URL (https://hermes.<tailnet>, Hermes's webapp.public_url) is the host it trusts
+# and the origin it allows.
 #
-# The dashboard runs inside the agent container (upstream's s6 `dashboard` service, next to
-# the gateways; services/hermes/agent.yaml), bound on the project network with its login
-# gate engaged.
+# The gateway inside the agent container serves the Webapp on its own listener
+# (services/hermes/agent.yaml), bound on the project network with its login gate engaged.
 :8447 {
     import self_authenticating_service agent:9119
 }

@@ -155,22 +155,21 @@ environment:
   DISCORD_AUTO_THREAD: ${DISCORD_AUTO_THREAD:-true}
   DISCORD_REACTIONS: ${DISCORD_REACTIONS:-true}
   TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
-  # ── Hermes dashboard (the web UI and every Hermes desktop app) ──
-  # Runs IN this container as upstream's s6 `dashboard` service, next to the s6-supervised
-  # `gateway-<profile>` services, when the hermes-dashboard plugin is enabled (its manifest puts
-  # HERMES_DASHBOARD_ENABLED=1 in the rendered .env). Same runtime as the gateway, so a session
-  # started or resumed from the desktop app has every tool it has on Discord, and the dashboard's
-  # gateway start/stop/restart reach the real gateways through s6 (from a separate container they
-  # would have started a second gateway there). Caddy publishes it at :8447 (http://agent:9119).
-  # Bound on 0.0.0.0 inside the container, which engages Hermes's login gate: Google sign-in via its
-  # bundled OIDC provider. Setup: docs/runbooks/auth.md.
-  HERMES_DASHBOARD: ${HERMES_DASHBOARD_ENABLED:+1}
-  HERMES_DASHBOARD_HOST: 0.0.0.0
-  HERMES_DASHBOARD_PORT: "9119"
-  HERMES_DASHBOARD_OIDC_ISSUER: https://accounts.google.com
-  # The host it trusts, the origin it allows and the base of its OAuth callback
+  # ── Hermes Webapp (the web UI and every Hermes desktop app) ──
+  # Served by the gateway itself, on its own listener, when the hermes-dashboard plugin is enabled
+  # (its manifest puts HERMES_DASHBOARD_ENABLED=1 in the rendered .env). Upstream deprecated the
+  # separate `hermes dashboard` service in 1.0; the gateway's Webapp replaces it. One process, so a
+  # session started or resumed from the desktop app has every tool it has on Discord. The boot hook
+  # (ordo-init.sh) turns these two values into Hermes's own `webapp:` config (enabled, host
+  # 0.0.0.0, port, public_url); with the plugin off the URL is empty and the hook sets enabled: false.
+  # Caddy publishes it at :8447 (http://agent:9119). Bound on 0.0.0.0 inside the container, which
+  # engages Hermes's login gate: Google sign-in via its bundled OIDC provider (the
+  # HERMES_DASHBOARD_OIDC_* names are upstream's, shared by the Webapp). Setup: docs/runbooks/auth.md.
+  # The URL is the host it trusts, the origin it allows and the base of its OAuth callback
   # (<public_url>/auth/callback, the redirect URI registered on the Google client).
-  HERMES_DASHBOARD_PUBLIC_URL: ${HERMES_DASHBOARD_ENABLED:+https://hermes.${CADDY_TAILNET_DOMAIN}}
+  ORDO_HERMES_WEBAPP_PUBLIC_URL: ${HERMES_DASHBOARD_ENABLED:+https://hermes.${CADDY_TAILNET_DOMAIN}}
+  ORDO_HERMES_WEBAPP_PORT: "9119"
+  HERMES_DASHBOARD_OIDC_ISSUER: https://accounts.google.com
   # Declared by the hermes-dashboard plugin's `secrets:` (it names the operator's Google project);
   # the client secret is the HERMES_DASHBOARD_OIDC_CLIENT_SECRET file secret below.
   HERMES_DASHBOARD_OIDC_CLIENT_ID: ${HERMES_DASHBOARD_OIDC_CLIENT_ID:-}
@@ -239,15 +238,15 @@ secret_files: [DISCORD_BOT_TOKEN, GITHUB_BACKUP_PAT, CLAUDE_CODE_OAUTH_TOKEN, HE
 # `healthy`) came from a check that ran as root, tested only existence, and touched nothing the
 # gateway needs. These probes assert that the unprivileged user can still READ its state and WRITE
 # its home, so a permission flip trips the healthcheck within ~90s. The cron leg is guarded on the
-# directory existing so a fresh install does not report unhealthy. With the dashboard on, its own
+# directory existing so a fresh install does not report unhealthy. With the Webapp on, its
 # status endpoint must answer too (`$$`: the variable is the container's, not compose's).
 #
 # start_period covers the boot, not the steady state: the boot hooks run for minutes before the
-# dashboard answers (158 s on 2026-12-05, while a deploy recreated the engines beside it). With 90 s
+# Webapp answers (158 s on 2026-12-05, while a deploy recreated the engines beside it). With 90 s
 # the agent turned `unhealthy` mid-boot and the deploy's closing `ordo doctor` failed a good deploy.
 # A probe that passes ends the start period at once, so a fast boot is healthy as early as before.
 healthcheck:
-  test: ["CMD-SHELL", "/command/s6-setuidgid hermes test -r /opt/data/gateway_state.json && /command/s6-setuidgid hermes test -w /opt/data && { [ ! -d /opt/data/cron ] || /command/s6-setuidgid hermes test -w /opt/data/cron; } && { [ \"$$HERMES_DASHBOARD\" != 1 ] || curl -sf http://localhost:9119/api/status >/dev/null; }"]
+  test: ["CMD-SHELL", "/command/s6-setuidgid hermes test -r /opt/data/gateway_state.json && /command/s6-setuidgid hermes test -w /opt/data && { [ ! -d /opt/data/cron ] || /command/s6-setuidgid hermes test -w /opt/data/cron; } && { [ -z \"$$ORDO_HERMES_WEBAPP_PUBLIC_URL\" ] || curl -sf http://localhost:$$ORDO_HERMES_WEBAPP_PORT/api/status >/dev/null; }"]
   start_period: 300s
   interval: 30s
   timeout: 10s

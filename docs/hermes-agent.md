@@ -2,7 +2,7 @@
 
 Hermes is the stack's assistant-agent layer and the default agent. The stack models an agent as a **data manifest** ([`../services/hermes/agent.yaml`](../services/hermes/agent.yaml)) that the renderer wires into a single `agent` compose service; the agent contract (chat via model-gateway, tools via the model-gateway `/mcp` endpoint, GPU via the ops-controller `/jobs` scheduler, `.env` read-only) is in [`agents.md`](agents.md). The image builds from `services/hermes/` via `ordo build agent` and is selected by `agent: hermes` in `ordo.yaml`.
 
-[Hermes Agent](https://github.com/NousResearch/hermes-agent) is the stack's assistant-agent layer. It runs as one compose service, `agent`, that comes up with the rest of the stack. Inside it, upstream's s6 supervisor runs the gateways (`gateway-<profile>`: Discord / Telegram messaging, cron) and, with the `hermes-dashboard` plugin on, the dashboard: the web UI and the backend every Hermes desktop app connects to (port 9119, published by Caddy at `https://${CADDY_TAILNET_HOSTNAME}:8447/` with Hermes's own Google OIDC sign-in, served at its origin root).
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) is the stack's assistant-agent layer. It runs as one compose service, `agent`, that comes up with the rest of the stack. Inside it, upstream's s6 supervisor runs the gateways (`gateway-<profile>`: Discord / Telegram messaging, cron). With the `hermes-dashboard` plugin on, the gateway itself also serves the Webapp on its own listener: the web UI and the backend every Hermes desktop app connects to (port 9119, published by Caddy at `https://${CADDY_TAILNET_HOSTNAME}:8447/` with Hermes's own Google OIDC sign-in, served at its origin root).
 
 ## Running
 
@@ -177,15 +177,16 @@ environment, tokens included. Sign out with the same `docker exec` and `codex lo
 
 ## Desktop app and Chat tab sessions
 
-The dashboard runs the agent sessions of its Chat tab and of every Hermes desktop app, and it runs
-in the `agent` container (upstream's s6 `dashboard` service, `HERMES_DASHBOARD=1` from the
-`hermes-dashboard` plugin). So:
+The gateway's Webapp runs the agent sessions of its Chat tab and of every Hermes desktop app. The
+gateway in the `agent` container serves it on its own listener when the `hermes-dashboard` plugin is
+on (the boot hook sets Hermes's `webapp:` config; upstream's separate `hermes dashboard` service was
+deprecated in Hermes 1.0 and is no longer started). So:
 
 - A session has the same tools from the desktop app as from Discord: the Docker socket, `/c/dev`,
   `/workspace/data`, Claude Code and Codex.
 - The desktop app's gateway controls (status, start, stop, restart, per-profile gateways, logs) act on
   the real gateways through s6. Restarting a gateway from there is safe; `ordo recreate agent` restarts
-  the whole container, dashboard included, so check Hermes is idle first.
+  the whole container, Webapp included, so check Hermes is idle first.
 - Sign-in: Google, through Hermes's bundled OIDC provider (setup: [runbooks/auth.md](runbooks/auth.md)).
   Only `/api/status` answers without signing in. The stack dashboard's Hermes card probes it through Caddy (`edge_check`), so the card goes red when the site does.
 
@@ -221,12 +222,12 @@ Upstream migrates `config.yaml` on the first boot of a new release and logs each
 
 ```bash
 docker compose -p ordo logs agent | tail -50
-docker exec ordo-agent-1 /command/s6-svstat /run/service/dashboard /run/service/gateway-default
+docker exec ordo-agent-1 /command/s6-svstat /run/service/gateway-default
 ```
 
 **Web UI returns 502 / connection refused at `:8447`:**
-- Check the dashboard service is up and answering: `docker exec ordo-agent-1 /command/s6-svstat /run/service/dashboard` and `docker exec ordo-agent-1 curl -s localhost:9119/api/status`.
-- Check `HERMES_DASHBOARD=1` in the agent: `docker exec ordo-agent-1 printenv HERMES_DASHBOARD` (empty means the `hermes-dashboard` plugin is off).
+- Check the gateway is serving the Webapp: `docker exec ordo-agent-1 curl -s localhost:9119/api/status`.
+- Check the Webapp is configured: `docker exec ordo-agent-1 printenv ORDO_HERMES_WEBAPP_PUBLIC_URL` (empty means the `hermes-dashboard` plugin is off) and `docker exec --user hermes ordo-agent-1 hermes config get webapp.enabled` (the boot hook sets it to `true`).
 - Check Caddy logs for routing errors on the `:8447` site block: `docker compose -p ordo logs caddy | grep -i hermes`.
 
 **Discord bot shows online but doesn't reply:**
