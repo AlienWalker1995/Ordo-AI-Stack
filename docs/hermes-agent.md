@@ -2,7 +2,7 @@
 
 Hermes is the stack's assistant-agent layer and the default agent. The stack models an agent as a **data manifest** ([`../services/hermes/agent.yaml`](../services/hermes/agent.yaml)) that the renderer wires into a single `agent` compose service; the agent contract (chat via model-gateway, tools via the model-gateway `/mcp` endpoint, GPU via the ops-controller `/jobs` scheduler, `.env` read-only) is in [`agents.md`](agents.md). The image builds from `services/hermes/` via `ordo build agent` and is selected by `agent: hermes` in `ordo.yaml`.
 
-[Hermes Agent](https://github.com/NousResearch/hermes-agent) is the stack's assistant-agent layer. It runs as one compose service, `agent`, that comes up with the rest of the stack. Inside it, upstream's s6 supervisor runs the gateways (`gateway-<profile>`: Discord / Telegram messaging, cron) and, with the `hermes-dashboard` plugin on, the dashboard: the web UI and the backend every Hermes desktop app connects to (port 9119, published by Caddy at `https://${CADDY_TAILNET_HOSTNAME}:8447/` with Hermes's own Google OIDC sign-in, served at its origin root).
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) is the stack's assistant-agent layer. It runs as one compose service, `agent`, that comes up with the rest of the stack. Inside it, upstream's s6 supervisor runs the gateways (`gateway-<profile>`: Discord / Telegram messaging, cron). With the `hermes-dashboard` plugin on, the gateway itself also serves the Webapp on its own listener: the web UI and the backend every Hermes desktop app connects to (port 9119, published by Caddy at `https://${CADDY_TAILNET_HOSTNAME}:8447/` with Hermes's own Google OIDC sign-in, served at its origin root).
 
 ## Running
 
