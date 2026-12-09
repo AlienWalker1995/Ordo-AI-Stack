@@ -19,7 +19,10 @@ set -euo pipefail
 
 OUT=out
 PROJECT=ordo
-WAIT_SECONDS=${WAIT_SECONDS:-180}
+# The agent is healthy once its gateway serves the Webapp's /api/status, which answers 503 until the
+# gateway has finished starting. The wait covers the agent's own healthcheck start_period (300 s,
+# services/hermes/agent.yaml) plus two probe intervals.
+WAIT_SECONDS=${WAIT_SECONDS:-360}
 
 if docker ps --filter "label=com.docker.compose.project=${PROJECT}" --format '{{.Names}}' | grep -q .; then
   echo "refusing: compose project '${PROJECT}' already has containers on this daemon" >&2
