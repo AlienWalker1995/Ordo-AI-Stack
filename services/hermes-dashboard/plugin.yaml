@@ -5,7 +5,7 @@
 # It renders NO container of its own. The agent's gateway serves the Webapp on its own listener:
 # this plugin's `env:` puts HERMES_DASHBOARD_ENABLED=1 in the rendered .env, services/hermes/agent.yaml
 # turns that into the Webapp's address and Google login settings, and the agent's boot hook writes
-# Hermes's `webapp:` config from them. One process: desktop sessions have the gateway's tools.
+# Hermes's `webapp:` config from them (and switches it off when this plugin is off). One process: desktop sessions have the gateway's tools.
 # (The plugin id and the HERMES_DASHBOARD_* names predate the Webapp: until Hermes 1.0 this was
 # upstream's separate `hermes dashboard` service, which 1.0 deprecated.)
 id: hermes-dashboard

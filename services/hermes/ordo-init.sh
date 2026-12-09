@@ -43,8 +43,10 @@ ordo_secret_file_env DISCORD_BOT_TOKEN GITHUB_BACKUP_PAT HERMES_DASHBOARD_OIDC_C
 # gateway itself when webapp.enabled is set; upstream deprecated the separate `hermes dashboard`
 # service in 1.0. On with the hermes-dashboard plugin (ORDO_HERMES_WEBAPP_PUBLIC_URL is then the
 # edge's https://hermes.<tailnet> address), bound on the project network on the port Caddy
-# proxies, which engages Hermes's sign-in gate. Off otherwise: an address left over from a plugin
-# that was switched off must not keep a listener on the network.
+# proxies, which engages Hermes's sign-in gate. Off otherwise, written explicitly: an address left
+# over from a plugin that was switched off must not keep a listener on the network. (Not
+# hermes_config_unset: `config get webapp` answers from Hermes's defaults on a home that never had
+# the block, so the unset that follows fails there and stops the boot.)
 if [ -n "${ORDO_HERMES_WEBAPP_PUBLIC_URL:-}" ]; then
     hermes_config webapp.enabled true
     hermes_config webapp.host 0.0.0.0
@@ -52,7 +54,7 @@ if [ -n "${ORDO_HERMES_WEBAPP_PUBLIC_URL:-}" ]; then
     hermes_config webapp.public_url "$ORDO_HERMES_WEBAPP_PUBLIC_URL"
     echo "[ordo] Hermes Webapp on 0.0.0.0:${ORDO_HERMES_WEBAPP_PORT} (project network only) as ${ORDO_HERMES_WEBAPP_PUBLIC_URL}"
 else
-    hermes_config_unset webapp
+    hermes_config webapp.enabled false
 fi
 
 # Hermes API server. Upstream always runs it (cron fires go through it) and, when the container

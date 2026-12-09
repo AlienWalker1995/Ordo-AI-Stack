@@ -197,9 +197,9 @@ def test_formerly_divergent_ports_serve_at_root(caddyfile_text: str) -> None:
     """8447/8449/8450 each proxy at root via their site snippet with no adapter — no
     handle_path, no `redir /` bounce to a subpath.
 
-    :8447 (Hermes) uses (self_authenticating_service): the dashboard runs its own Google
+    :8447 (Hermes) uses (self_authenticating_service): the Webapp runs its own Google
     OIDC login so its desktop app can connect (see the test below), and its upstream is the
-    agent, which runs the dashboard as an s6 service next to the gateways.
+    agent, whose gateway serves the Webapp.
 
     :8449 is the LiteLLM admin UI (at /ui/; swagger at /). It needs a port root because
     the :443 `/llm/*` route strips its prefix and the admin UI / swagger HTML then request

@@ -555,10 +555,10 @@ def test_hermes_webapp_is_served_by_the_agents_gateway_when_the_edge_is_on(tmp_p
 
 def test_the_boot_hook_turns_the_webapp_address_into_hermes_config():
     """The agent's boot hook is what makes the gateway serve the Webapp: it writes Hermes's `webapp:`
-    block from the two values the manifest passes, and removes the block when the plugin is off."""
+    block from the two values the manifest passes, and switches it off when the plugin is off."""
     hook = (ROOT / "services" / "hermes" / "ordo-init.sh").read_text(encoding="utf-8")
     for line in ("hermes_config webapp.enabled true", "hermes_config webapp.host 0.0.0.0",
-                 'hermes_config webapp.public_url "$ORDO_HERMES_WEBAPP_PUBLIC_URL"', "hermes_config_unset webapp"):
+                 'hermes_config webapp.public_url "$ORDO_HERMES_WEBAPP_PUBLIC_URL"', "hermes_config webapp.enabled false"):
         assert line in hook, f"services/hermes/ordo-init.sh no longer runs: {line}"
     assert 'hermes_config webapp.port "${ORDO_HERMES_WEBAPP_PORT:?' in hook
 

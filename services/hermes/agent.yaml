@@ -161,7 +161,7 @@ environment:
   # separate `hermes dashboard` service in 1.0; the gateway's Webapp replaces it. One process, so a
   # session started or resumed from the desktop app has every tool it has on Discord. The boot hook
   # (ordo-init.sh) turns these two values into Hermes's own `webapp:` config (enabled, host
-  # 0.0.0.0, port, public_url); with the plugin off the URL is empty and the hook removes the block.
+  # 0.0.0.0, port, public_url); with the plugin off the URL is empty and the hook sets enabled: false.
   # Caddy publishes it at :8447 (http://agent:9119). Bound on 0.0.0.0 inside the container, which
   # engages Hermes's login gate: Google sign-in via its bundled OIDC provider (the
   # HERMES_DASHBOARD_OIDC_* names are upstream's, shared by the Webapp). Setup: docs/runbooks/auth.md.
