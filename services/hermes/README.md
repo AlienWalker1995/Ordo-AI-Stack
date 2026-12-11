@@ -7,9 +7,23 @@ UI and the desktop apps' backend).
 
 It is upstream's published `nousresearch/hermes-agent` image (pinned by digest) plus this stack's
 layer: a boot hook (`ordo-init.sh`, run by upstream's s6 boot) that configures Hermes through its own
-CLI, the `ops-router` plugin, the ComfyUI skill notes and the seed `SOUL.md`. Hermes itself is never
+CLI, the `ops-router` and `vision-preview` plugins, the ComfyUI skill notes and the seed `SOUL.md`. Hermes itself is never
 modified. It builds from this co-located context `services/hermes/`; project buildable image, so
 `ordo preflight` reports a missing one as "build first".
+
+## Image previews in the Webapp (`vision-preview`)
+
+The Webapp reads files only under the Hermes home (`/opt/data`). When the agent runs
+`vision_analyze` on a file elsewhere in the container, such as a mounted project, the chat cannot
+load that path. The `vision-preview` plugin copies the image to
+`<Hermes home>/cache/vision-previews/` (named by content hash, newest 200 kept) and adds the copy
+to the tool result as `image_path`, which the Webapp reads first. It leaves URLs, files that are
+not images, files over 25 MB and the multimodal result of a vision-capable main model alone, and
+it does not widen what the Webapp may read. Chats from before it was enabled keep their broken
+preview.
+
+The boot hook enables it once in the default home. A profile is its own home and keeps its own
+plugin list: enable it there with `HERMES_HOME=/opt/data/profiles/<name> hermes plugins enable vision-preview`.
 
 ## Build
 ```

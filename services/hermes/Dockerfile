@@ -67,6 +67,11 @@ COPY ops_client.py /opt/hermes/plugins/ops-router/ops_client.py
 # bundled backends so it is discovered the same way; the boot hook selects it once.
 COPY plugins/image_gen/comfyui/ /opt/hermes/plugins/image_gen/comfyui/
 
+# The vision-preview plugin: the Webapp reads files only under the Hermes home, so an image the
+# agent analysed elsewhere in the container (a mounted project) showed as "Couldn't load". The
+# plugin keeps a copy in the home's cache and names it in the vision_analyze result.
+COPY plugins/vision-preview/ /opt/hermes/plugins/vision-preview/
+
 # Repo-owned skill: upstream's optional ComfyUI skill plus this stack's deployment notes
 # (skill-overlays/comfyui/ordo-deployment.md), spliced into SKILL.md ahead of the upstream quick
 # start, which otherwise tells the agent to install and launch its own ComfyUI. The notes tell it
@@ -151,6 +156,6 @@ LABEL ordo.immutable-paths="/opt/hermes"
 COPY secret-env.sh /opt/ordo/secret-env.sh
 COPY ordo-init.sh /etc/cont-init.d/50-ordo
 RUN chmod -R a+rX,go-w /opt/ordo /opt/ordo-skills /opt/ordo-seed /opt/hermes/plugins/ops-router \
-    /opt/hermes/plugins/image_gen/comfyui /opt/claude-code /opt/codex \
+    /opt/hermes/plugins/image_gen/comfyui /opt/hermes/plugins/vision-preview /opt/claude-code /opt/codex \
     && chmod 0755 /etc/cont-init.d/50-ordo /usr/local/bin/claude /usr/local/bin/codex /usr/local/bin/docker \
     && chmod 0644 /etc/claude-code/managed-settings.json /etc/codex/managed_config.toml

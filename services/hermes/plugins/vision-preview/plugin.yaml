@@ -1,0 +1,5 @@
+name: vision-preview
+version: "1.0"
+description: "Lets the Hermes Webapp show an image the agent analysed from outside the Hermes home: keeps a copy in the home's cache and names it in the vision_analyze result."
+provides_hooks:
+  - transform_tool_result

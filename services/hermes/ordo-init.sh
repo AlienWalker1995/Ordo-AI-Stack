@@ -150,6 +150,15 @@ if [ ! -f "$SEED_MARK" ]; then
     as_hermes touch "$SEED_MARK"
 fi
 
+# The vision-preview plugin (the Webapp can show an image analysed outside the Hermes home) is
+# enabled once, behind its own sentinel, so homes seeded before it existed get it too and a later
+# `hermes plugins disable vision-preview` is never undone.
+VISION_PREVIEW_MARK="$HERMES_HOME/.ordo-vision-preview-seeded"
+if [ ! -f "$VISION_PREVIEW_MARK" ]; then
+    as_hermes "$HERMES_BIN" plugins enable vision-preview >/dev/null
+    as_hermes touch "$VISION_PREVIEW_MARK"
+fi
+
 # Langfuse tracing, only when the langfuse stack issued keys (fail-open: without keys the hooks
 # would be inert, which reads as working tracing). Since Hermes 0.23 Langfuse is upstream's
 # official catalog plugin `langfuse` (formerly the bundled observability/langfuse), installed into
