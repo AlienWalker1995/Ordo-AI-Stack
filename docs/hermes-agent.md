@@ -187,6 +187,22 @@ deprecated in Hermes 1.0 and is no longer started). So:
 - The desktop app's gateway controls (status, start, stop, restart, per-profile gateways, logs) act on
   the real gateways through s6. Restarting a gateway from there is safe; `ordo recreate agent` restarts
   the whole container, Webapp included, so check Hermes is idle first.
+- Files: the Webapp reads, downloads and browses one directory, by default the Hermes home
+  (`/opt/data`). A file the agent wrote elsewhere (`/c/dev`, `/workspace/data`, `/tmp`) answers 403
+  when a chat links it. To widen it, set upstream's `HERMES_DASHBOARD_FILES_ROOT` under `site:` in
+  `out/ordo.yaml` and `ordo apply`. It takes one directory, and `/` is the only one that holds every
+  path the agent works in. At `/`, a signed-in Webapp user can read and write whatever the agent's
+  user can, without asking the agent:
+  - the gateway's own environment (`/proc/self/environ`, `/run/s6/container_environment`) and the
+    secret files under `/run/secrets`: the agent's keys and tokens. Nothing can hide these from the
+    process that serves the Webapp;
+  - everything under the code mirror (`/c/dev`), which on a default layout includes `out/secrets`;
+  - the Docker socket.
+  Upstream still refuses credential file names (`.env`, `auth.json`) and credential folders
+  (`.ssh`, `.aws`, ...). A signed-in user can already get all of this by asking the agent, so the
+  setting removes a step, not a wall: sign-in is the control. Leave it unset unless every Webapp
+  user is trusted with all of it. The edge logs every request to the file routes (`/api/fs/*`,
+  `/api/files*`): `docker compose -p ordo logs caddy`.
 - Sign-in: Google, through Hermes's bundled OIDC provider (setup: [runbooks/auth.md](runbooks/auth.md)).
   Only `/api/status` answers without signing in. The stack dashboard's Hermes card probes it through Caddy (`edge_check`), so the card goes red when the site does.
 

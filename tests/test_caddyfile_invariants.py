@@ -315,3 +315,17 @@ def test_only_the_hermes_site_skips_the_sso_gate_and_its_own_login_is_configured
     assert "HERMES_DASHBOARD_OIDC_CLIENT_SECRET" in agent["secret_files"]
     plugin = yaml.safe_load((REPO_ROOT / "services" / "hermes-dashboard" / "plugin.yaml").read_text(encoding="utf-8"))
     assert {"HERMES_DASHBOARD_OIDC_CLIENT_ID", "HERMES_DASHBOARD_OIDC_CLIENT_SECRET"} <= set(plugin["secrets"])
+
+
+def test_the_hermes_site_logs_its_file_routes_without_what_grants_access(caddyfile_text: str) -> None:
+    """The Webapp's file routes are the audit trail for what was read through it. The line must
+    not carry a credential: the log goes to stdout and on to the log store."""
+    site = _site_block(caddyfile_text, "8447")
+    assert "@not_file_routes not path /api/fs/* /api/files /api/files/*" in site
+    assert "log_skip @not_file_routes" in site, "only the file routes are logged"
+    assert re.search(r"log \{\s+output stdout", site), "the Hermes site has no access log"
+    query = re.search(r"request>uri query \{([^}]*)\}", site)
+    assert query, "the logged URI is not filtered"
+    assert "replace token REDACTED" in query.group(1), "the session token in the query is logged"
+    assert "replace ticket REDACTED" in query.group(1), "the download ticket in the query is logged"
+    assert "request>headers>X-Hermes-Session-Token delete" in site, "the session token header is logged"

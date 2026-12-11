@@ -87,6 +87,21 @@ def test_an_image_already_inside_the_hermes_root_is_left_alone(plugin):
     assert transform(plugin, image) is None
 
 
+def test_no_copy_is_made_where_the_operator_widened_what_the_webapp_reads(tmp_path, outside, monkeypatch):
+    spec = importlib.util.spec_from_file_location("vision_preview_widened", PLUGIN / "__init__.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    home = tmp_path / "hermes-root"
+    home.mkdir()
+    monkeypatch.setattr(module, "hermes_home", lambda: home)
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(tmp_path))
+    image = outside / "shot.png"
+    image.write_bytes(PNG)
+    assert module.readable_root() == tmp_path
+    assert transform(module, image) is None, "the Webapp already reads the original"
+    assert not (home / "cache").exists()
+
+
 @pytest.mark.parametrize("reference", ["https://example.com/cat.png", "data:image/png;base64,AAAA", "", "   "])
 def test_a_reference_that_is_not_a_local_file_is_left_alone(plugin, reference):
     assert transform(plugin, reference) is None

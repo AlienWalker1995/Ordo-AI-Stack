@@ -170,6 +170,11 @@ environment:
   ORDO_HERMES_WEBAPP_PUBLIC_URL: ${HERMES_DASHBOARD_ENABLED:+https://hermes.${CADDY_TAILNET_DOMAIN}}
   ORDO_HERMES_WEBAPP_PORT: "9119"
   HERMES_DASHBOARD_OIDC_ISSUER: https://accounts.google.com
+  # The one directory the Webapp reads, downloads and browses (upstream's variable). Unset (the
+  # default) it is the Hermes home, /opt/data: a file the agent wrote in /c/dev or /workspace/data
+  # then answers 403 when the chat links it. A `site:` value widens it; `/` is the whole container,
+  # secret files included, for anyone signed in to the Webapp. docs/hermes-agent.md, "Files".
+  HERMES_DASHBOARD_FILES_ROOT: ${HERMES_DASHBOARD_FILES_ROOT:-}
   # Declared by the hermes-dashboard plugin's `secrets:` (it names the operator's Google project);
   # the client secret is the HERMES_DASHBOARD_OIDC_CLIENT_SECRET file secret below.
   HERMES_DASHBOARD_OIDC_CLIENT_ID: ${HERMES_DASHBOARD_OIDC_CLIENT_ID:-}
