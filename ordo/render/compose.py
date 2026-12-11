@@ -88,10 +88,11 @@ SUBSTRATE_IMAGES: tuple[str, ...] = ("model-gateway", "ops-controller", "gpu-gat
 # queue depth). Always-on — it's cheap, and the monitoring plugin's prometheus scrapes it.
 LLAMACPP_METRICS_ARG = "--metrics"
 # The GPU chat engine's container healthcheck: GET /health on its own port must answer 200. Both
-# engines answer it, and an engine whose worker died keeps its process and answers 503 (NInfer,
-# 2026-12-10: a CUDA error left the container "Up" and serving nothing for 50 minutes). The probe
-# differs because the images do: llama.cpp ships curl, the NInfer image has only bash. `$$` is a
-# literal `$` to compose. start_period covers a model load from a cold disk.
+# engines answer it, and an engine whose worker died keeps its process and answers 503, so without
+# a probe the container stays "Up" while it serves nothing. The probe differs because the images
+# do: llama.cpp ships curl, the NInfer image has only bash. `$$` is a literal `$` to compose, and
+# the rendered command carries one backslash before each r and n, which printf turns into CRLF.
+# start_period covers a model load from a cold disk.
 _LLAMACPP_HEALTH_PROBE = ["CMD", "curl", "-f", "http://localhost:8080/health"]
 _NINFER_HEALTH_PROBE = [
     "CMD", "bash", "-c",

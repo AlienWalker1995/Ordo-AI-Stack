@@ -900,8 +900,8 @@ def _long_running_without_healthcheck(services: dict) -> list[str]:
 
 
 def test_every_long_running_service_has_a_healthcheck():
-    """A service whose process survives its own failure looks "Up" forever without one: the GPU chat
-    engine answered 503 for 50 minutes on 2026-12-10 while Docker reported it running."""
+    """A service whose process survives its own failure looks "Up" forever without one: a GPU chat
+    engine whose worker died answers 503 while Docker reports it running."""
     c = render(_dual_gpu_src(plugins="auto"), CATALOG, REGISTRY).compose_dict()
     assert _long_running_without_healthcheck(c["services"]) == []
 
@@ -923,4 +923,8 @@ def test_gpu_chat_engine_probes_health_with_what_its_image_ships():
                                     chat_backend="ninfer")
     probe = ninfer["services"]["inference-engine-gpu"]["healthcheck"]["test"]
     assert probe[:3] == ["CMD", "bash", "-c"], "the NInfer image has bash, no curl"
-    assert "GET /health" in probe[3] and '"$$status" = 200' in probe[3]
+    assert '"$$status" = 200' in probe[3]
+    # The exact bytes bash receives: one backslash before each r and n, so printf writes CRLF and
+    # the request line ends. A doubled backslash would send the letters and hang the probe.
+    assert "printf 'GET /health HTTP/1.0" + "\\r\\n" * 2 + "' >&3" in probe[3]
+    assert "\\\\" not in probe[3]
