@@ -27,10 +27,9 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import tempfile
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +63,7 @@ def readable_root() -> Path:
     return Path(get_default_hermes_root())
 
 
-def image_extension(head: bytes) -> Optional[str]:
+def image_extension(head: bytes) -> str | None:
     """The extension for a file that starts with these bytes, or None when it is not an image."""
     for signature, extension in _SIGNATURES:
         if head.startswith(signature):
@@ -74,7 +73,7 @@ def image_extension(head: bytes) -> Optional[str]:
     return None
 
 
-def local_image(reference: Any) -> Optional[Path]:
+def local_image(reference: Any) -> Path | None:
     """The local image file a vision_analyze `image_url` names, or None.
 
     None for a URL, a data: URI, a missing file, a directory, a file over MAX_IMAGE_BYTES and a
@@ -138,7 +137,7 @@ def prune_previews(directory: Path, keep: int = MAX_PREVIEWS) -> None:
         stale.unlink(missing_ok=True)
 
 
-def preview_result(args: Any, result: Any) -> Optional[str]:
+def preview_result(args: Any, result: Any) -> str | None:
     """The vision_analyze result with a readable `image_path` added, or None to leave it alone."""
     if not isinstance(result, str) or not isinstance(args, dict):
         return None
@@ -158,7 +157,7 @@ def preview_result(args: Any, result: Any) -> Optional[str]:
     return json.dumps(parsed, indent=2, ensure_ascii=False)
 
 
-def _on_transform_tool_result(tool_name: str = "", args: Any = None, result: Any = None, **_: Any) -> Optional[str]:
+def _on_transform_tool_result(tool_name: str = "", args: Any = None, result: Any = None, **_: Any) -> str | None:
     if tool_name != TOOL_NAME:
         return None
     try:
