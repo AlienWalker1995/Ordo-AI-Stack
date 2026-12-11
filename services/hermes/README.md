@@ -22,8 +22,9 @@ not images, files over 25 MB and the multimodal result of a vision-capable main 
 it does not widen what the Webapp may read. Chats from before it was enabled keep their broken
 preview.
 
-The boot hook enables it once in the default home. A profile is its own home and keeps its own
-plugin list: enable it there with `HERMES_HOME=/opt/data/profiles/<name> hermes plugins enable vision-preview`.
+The boot hook enables it once per home: the default home and every profile under `profiles/`
+(a profile keeps its own plugin list). A profile created later gets it at the next boot. A home
+where it was disabled afterwards stays disabled.
 
 ## Build
 ```

@@ -144,6 +144,37 @@ def test_only_the_newest_previews_are_kept(plugin, outside, monkeypatch):
     assert sorted(entry.name for entry in directory.iterdir()) == sorted(path.name for path in paths[2:])
 
 
+def test_an_abandoned_temporary_file_is_swept_and_a_fresh_one_is_kept(plugin, outside):
+    directory = plugin.home / "cache" / "vision-previews"
+    image = outside / "shot.png"
+    image.write_bytes(PNG)
+    stored = plugin.store_preview(image, directory)
+    abandoned, in_progress = directory / "killed-mid-write.tmp", directory / "being-written.tmp"
+    abandoned.write_bytes(b"half")
+    in_progress.write_bytes(b"half")
+    long_ago = abandoned.stat().st_mtime - plugin.STALE_TEMPORARY_SECONDS - 60
+    os.utime(abandoned, (long_ago, long_ago))
+    plugin.prune_previews(directory)
+    assert sorted(entry.name for entry in directory.iterdir()) == sorted([stored.name, in_progress.name])
+
+
+def test_an_image_that_grows_past_the_limit_before_the_copy_is_not_stored(plugin, outside, monkeypatch):
+    image = outside / "growing.png"
+    image.write_bytes(PNG)
+    measured = plugin.local_image
+
+    def measure_then_grow(reference):
+        path = measured(reference)
+        image.write_bytes(PNG + b"\x00" * plugin.MAX_IMAGE_BYTES)
+        return path
+
+    monkeypatch.setattr(plugin, "MAX_IMAGE_BYTES", 64)
+    monkeypatch.setattr(plugin, "local_image", measure_then_grow)
+    assert transform(plugin, image) is None
+    directory = plugin.home / "cache" / "vision-previews"
+    assert not directory.exists() or not list(directory.iterdir())
+
+
 def test_a_failed_copy_returns_the_result_unchanged(plugin, outside, monkeypatch):
     image = outside / "shot.png"
     image.write_bytes(PNG)

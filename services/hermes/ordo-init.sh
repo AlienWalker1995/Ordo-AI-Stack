@@ -151,13 +151,17 @@ if [ ! -f "$SEED_MARK" ]; then
 fi
 
 # The vision-preview plugin (the Webapp can show an image analysed outside the Hermes home) is
-# enabled once, behind its own sentinel, so homes seeded before it existed get it too and a later
-# `hermes plugins disable vision-preview` is never undone.
-VISION_PREVIEW_MARK="$HERMES_HOME/.ordo-vision-preview-seeded"
-if [ ! -f "$VISION_PREVIEW_MARK" ]; then
-    as_hermes "$HERMES_BIN" plugins enable vision-preview >/dev/null
-    as_hermes touch "$VISION_PREVIEW_MARK"
-fi
+# enabled once per home, behind a sentinel in that home, so homes seeded before it existed get it
+# too and a later `hermes plugins disable vision-preview` is never undone. A profile is a home of
+# its own with its own plugin list, and this hook otherwise configures only the default home, so
+# each profile is enabled here as well; one created later is picked up at the next boot.
+for PREVIEW_HOME in "$HERMES_HOME" "$HERMES_HOME"/profiles/*; do
+    [ -f "$PREVIEW_HOME/config.yaml" ] || continue
+    if [ ! -f "$PREVIEW_HOME/.ordo-vision-preview-seeded" ]; then
+        as_hermes env HERMES_HOME="$PREVIEW_HOME" "$HERMES_BIN" plugins enable vision-preview >/dev/null
+        as_hermes touch "$PREVIEW_HOME/.ordo-vision-preview-seeded"
+    fi
+done
 
 # Langfuse tracing, only when the langfuse stack issued keys (fail-open: without keys the hooks
 # would be inert, which reads as working tracing). Since Hermes 0.23 Langfuse is upstream's

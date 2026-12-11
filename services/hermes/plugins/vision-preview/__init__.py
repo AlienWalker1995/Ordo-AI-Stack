@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,8 @@ TOOL_NAME = "vision_analyze"
 PREVIEW_DIR = ("cache", "vision-previews")
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
 MAX_PREVIEWS = 200
+# A temporary file older than this was left by a copy that never finished (the process was killed).
+STALE_TEMPORARY_SECONDS = 3600
 # The result fields the Webapp reads a preview path from, in its order
 # (apps/desktop/src/components/assistant-ui/tool/fallback-model/index.ts, toolImageUrl).
 WEBAPP_PREVIEW_FIELDS = ("image_url", "screenshot_path", "url", "path", "image_path")
@@ -109,9 +112,13 @@ def store_preview(source: Path, directory: Path) -> Path:
     """Copy `source` into `directory` under its content hash and return the copy.
 
     The same image is stored once. The copy is written to a temporary name and renamed, so the
-    Webapp never reads a half-written file.
+    Webapp never reads a half-written file. Raises ValueError when the file has grown past
+    MAX_IMAGE_BYTES since `local_image` measured it.
     """
-    data = source.read_bytes()
+    with source.open("rb") as handle:
+        data = handle.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ValueError(f"{source.name} is over {MAX_IMAGE_BYTES} bytes")
     extension = image_extension(data[:16]) or source.suffix.lower()
     target = directory / (hashlib.sha256(data).hexdigest() + extension)
     directory.mkdir(parents=True, exist_ok=True)
@@ -130,10 +137,16 @@ def store_preview(source: Path, directory: Path) -> Path:
 
 
 def prune_previews(directory: Path, keep: int = MAX_PREVIEWS) -> None:
-    """Delete all but the `keep` most recently used previews."""
-    previews = sorted((entry for entry in directory.iterdir() if entry.is_file() and entry.suffix != ".tmp"),
+    """Delete all but the `keep` most recently used previews, and temporary files no copy finished.
+
+    A fresh temporary file belongs to a copy in progress and is left alone.
+    """
+    files = [entry for entry in directory.iterdir() if entry.is_file()]
+    previews = sorted((entry for entry in files if entry.suffix != ".tmp"),
                       key=lambda entry: entry.stat().st_mtime, reverse=True)
-    for stale in previews[keep:]:
+    abandoned_before = time.time() - STALE_TEMPORARY_SECONDS
+    abandoned = [entry for entry in files if entry.suffix == ".tmp" and entry.stat().st_mtime < abandoned_before]
+    for stale in previews[keep:] + abandoned:
         stale.unlink(missing_ok=True)
 
 
