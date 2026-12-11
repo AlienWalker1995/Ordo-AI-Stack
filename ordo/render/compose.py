@@ -87,6 +87,32 @@ SUBSTRATE_IMAGES: tuple[str, ...] = ("model-gateway", "ops-controller", "gpu-gat
 # --metrics turns on llama-server's native Prometheus endpoint at /metrics:8080 (token rates,
 # queue depth). Always-on — it's cheap, and the monitoring plugin's prometheus scrapes it.
 LLAMACPP_METRICS_ARG = "--metrics"
+# The GPU chat engine's container healthcheck: GET /health on its own port must answer 200. Both
+# engines answer it, and an engine whose worker died keeps its process and answers 503, so without
+# a probe the container stays "Up" while it serves nothing. The probe differs because the images
+# do: llama.cpp ships curl, the NInfer image has only bash. `$$` is a literal `$` to compose, and
+# the rendered command carries one backslash before each r and n, which printf turns into CRLF.
+# start_period covers a model load from a cold disk.
+_LLAMACPP_HEALTH_PROBE = ["CMD", "curl", "-f", "http://localhost:8080/health"]
+_NINFER_HEALTH_PROBE = [
+    "CMD", "bash", "-c",
+    "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3"
+    ' && read -r _ status _ <&3 && [ "$$status" = 200 ]',
+]
+
+
+def gpu_chat_healthcheck(chat_backend: str) -> dict[str, Any]:
+    probe = _NINFER_HEALTH_PROBE if chat_backend == "ninfer" else _LLAMACPP_HEALTH_PROBE
+    return {"test": list(probe), "start_period": "240s", "interval": "20s", "timeout": "10s", "retries": 3}
+
+
+# ops-controller's own healthcheck: its unauthenticated GET /health (the image is Python, no curl).
+OPS_CONTROLLER_HEALTHCHECK = {
+    "test": ["CMD", "python3", "-c",
+             "import urllib.request,sys;"
+             "sys.exit(0 if urllib.request.urlopen('http://localhost:9000/health', timeout=5).status == 200 else 1)"],
+    "start_period": "30s", "interval": "30s", "timeout": "10s", "retries": 3,
+}
 # The compose `security_opt` entry that stops a process gaining privileges through setuid binaries
 # or file capabilities.
 NO_NEW_PRIVILEGES = "no-new-privileges:true"
@@ -323,6 +349,7 @@ def _ops_controller(project: str, net: str, nvidia_gpu: bool) -> dict[str, Any]:
     # outputs (out) as /config, so an in-place re-render (model switch) must write next to the
     # source. "/config/out" nested into a dir nothing consumes — silent drift (found 2026-07-15).
     s["command"] = ["--source", "/config/ordo.yaml", "serve", "--project", project, "--out", "/config"]
+    s["healthcheck"] = dict(OPS_CONTROLLER_HEALTHCHECK)
     # Read-only GPU visibility so the scheduler can see real VRAM (mirrors V1's utility cap).
     # NVIDIA hosts only: without the NVIDIA runtime compose refuses the device request, and the
     # agent depends on this service. On a CPU host nvidia-smi is absent and detect() sees no GPU.
@@ -891,6 +918,7 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
         # NInfer serves /metrics without a flag; ops-controller reads its request log instead
         # (ordo/control/engine_metrics.py) and its chat probe covers its liveness.
         gpu_chat_svc["command"] = [LLAMACPP_METRICS_ARG]
+    gpu_chat_svc["healthcheck"] = gpu_chat_healthcheck(chat_backend)
     # Pin the compute service to the PRIMARY card by uuid (V1 does this in gpu-assignments.yml).
     # Without the CUDA_VISIBLE_DEVICES pin, on a dual-GPU WSL2 box `count: all` lets llama.cpp see
     # the 1070 too — a failure that only surfaces against real dual-GPU hardware. The
