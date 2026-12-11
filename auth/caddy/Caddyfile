@@ -163,6 +163,24 @@
 # (services/hermes/agent.yaml), bound on the project network with its login gate engaged.
 :8447 {
     import self_authenticating_service agent:9119
+    # Audit trail for the Webapp's file routes (browse, read, download, upload, write, rename,
+    # delete): one line per request with the caller and the path. Everything else the Webapp does
+    # is skipped. The two query values that grant access (the session token on /api/files/download
+    # and the path-bound ticket) are removed from the logged URI; Caddy already redacts cookies.
+    @not_file_routes not path /api/fs/* /api/files /api/files/*
+    log_skip @not_file_routes
+    log {
+        output stdout
+        format filter {
+            wrap json
+            fields {
+                request>uri query {
+                    replace token REDACTED
+                    replace ticket REDACTED
+                }
+            }
+        }
+    }
 }
 
 # ---- :8449 - LiteLLM admin UI (model-gateway) ----

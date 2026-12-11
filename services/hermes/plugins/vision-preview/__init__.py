@@ -43,6 +43,8 @@ STALE_TEMPORARY_SECONDS = 3600
 # The result fields the Webapp reads a preview path from, in its order
 # (apps/desktop/src/components/assistant-ui/tool/fallback-model/index.ts, toolImageUrl).
 WEBAPP_PREVIEW_FIELDS = ("image_url", "screenshot_path", "url", "path", "image_path")
+# Upstream's override of the directory the Webapp reads (hermes_cli/web_server_files.py).
+WEBAPP_FILES_ROOT_ENV = "HERMES_DASHBOARD_FILES_ROOT"
 RESULT_FIELD = "image_path"
 # Extension the copy gets, by the file's first bytes. The Webapp decides "is an image" by extension.
 _SIGNATURES: tuple[tuple[bytes, str], ...] = (
@@ -61,7 +63,11 @@ def hermes_home() -> Path:
 
 
 def readable_root() -> Path:
-    """The directory the Webapp already reads from: the Hermes root that holds every profile."""
+    """The directory the Webapp already reads from: the operator's override when set, else the
+    Hermes root that holds every profile."""
+    forced = os.environ.get(WEBAPP_FILES_ROOT_ENV, "").strip()
+    if forced:
+        return Path(forced)
     from hermes_constants import get_default_hermes_root
     return Path(get_default_hermes_root())
 

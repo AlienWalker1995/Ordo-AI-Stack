@@ -20,7 +20,8 @@ load that path. The `vision-preview` plugin copies the image to
 to the tool result as `image_path`, which the Webapp reads first. It leaves URLs, files that are
 not images, files over 25 MB and the multimodal result of a vision-capable main model alone, and
 it does not widen what the Webapp may read. Chats from before it was enabled keep their broken
-preview.
+preview. Where the operator widened the Webapp's directory (`HERMES_DASHBOARD_FILES_ROOT`, see
+`docs/hermes-agent.md`), an image inside it is not copied.
 
 The boot hook enables it once per home: the default home and every profile under `profiles/`
 (a profile keeps its own plugin list). A profile created later gets it at the next boot. A home
