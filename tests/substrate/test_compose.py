@@ -890,3 +890,37 @@ def test_service_groups_name_the_containers_of_one_service():
     # A container belongs to one service at most.
     listed = [s for g in groups.values() for s in g["services"]]
     assert len(listed) == len(set(listed))
+
+
+def _long_running_without_healthcheck(services: dict) -> list[str]:
+    """Services compose keeps running (`restart: unless-stopped` or `always`) that declare no
+    healthcheck. A job that runs to completion (`no`, `on-failure`) has nothing to probe."""
+    return sorted(name for name, svc in services.items()
+                  if svc.get("restart") in ("unless-stopped", "always") and not svc.get("healthcheck"))
+
+
+def test_every_long_running_service_has_a_healthcheck():
+    """A service whose process survives its own failure looks "Up" forever without one: the GPU chat
+    engine answered 503 for 50 minutes on 2026-12-10 while Docker reported it running."""
+    c = render(_dual_gpu_src(plugins="auto"), CATALOG, REGISTRY).compose_dict()
+    assert _long_running_without_healthcheck(c["services"]) == []
+
+
+def test_every_plugin_renders_a_healthcheck_for_its_long_running_services():
+    """The same rule against every plugin in the registry, not only the ones `auto` picks."""
+    src = Source.from_dict({"hardware": {"gpus": [{"name": "RTX 5090", "vram_gb": 32, "uuid": "GPU-PRIMARY-uuid"}],
+                                         "ram_gb": 128},
+                            "model": "auto", "plugins": sorted(p.id for p in REGISTRY.plugins), "site": REQUIRED_SITE})
+    c = render(src, CATALOG, REGISTRY).compose_dict()
+    assert _long_running_without_healthcheck(c["services"]) == []
+
+
+def test_gpu_chat_engine_probes_health_with_what_its_image_ships():
+    llamacpp = compose.render_compose(nvidia_gpu=True, llamacpp_backend=CUDA, compose_profiles=[])
+    assert llamacpp["services"]["inference-engine-gpu"]["healthcheck"]["test"] == [
+        "CMD", "curl", "-f", "http://localhost:8080/health"]
+    ninfer = compose.render_compose(nvidia_gpu=True, llamacpp_backend=CUDA, compose_profiles=[],
+                                    chat_backend="ninfer")
+    probe = ninfer["services"]["inference-engine-gpu"]["healthcheck"]["test"]
+    assert probe[:3] == ["CMD", "bash", "-c"], "the NInfer image has bash, no curl"
+    assert "GET /health" in probe[3] and '"$$status" = 200' in probe[3]
