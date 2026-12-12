@@ -258,6 +258,26 @@ Hermes keeps its own state in the `hermes-home` named volume (mounted at `/home/
 | `/tmp` (tmpfs) | Scratch | no |
 | Container layer writes | Read-only rootfs on most custom services | no |
 
+## Stopping the stack
+
+```bash
+ordo down --dry-run    # what it removes, what it keeps, and the compose command it would run
+ordo down              # stop the whole stack
+ordo up --all          # start it again, with the same data
+```
+
+`ordo down` stops and removes every container of the stack and its network, every profile included.
+It keeps every named volume, everything under `DATA_PATH`, the rendered config in `out/` and every
+image, and prints the volumes it keeps. Run it from the repo root, like `ordo up`.
+
+- It refuses while the GPU is leased, because the work holding the lease would be lost. `--force`
+  stops anyway, and also stops a stack whose control plane cannot report its lease.
+- It has no option that deletes data. Removing data is a separate step you take on purpose:
+  [Data Cleanup](#data-cleanup) lists what can be removed, and [Back up](#back-up) comes first.
+- On a host where `ordo deploy` is scheduled, the next change on `origin/main` starts the stack
+  again, and `ordo down` says so. To keep the stack down, disable the `Ordo deploy` scheduled task
+  (Windows) or remove its crontab line.
+
 ## Backup and Recovery
 
 `ordo backup` writes the stack's state to one archive; `ordo restore` puts it back. Both read the
@@ -349,7 +369,7 @@ site:
 mkdir -p /new/path/to/data
 cp -a data/. /new/path/to/data/
 python -m ordo.cli render --out out
-(cd out && docker compose -p ordo down)
+ordo down
 ordo up --all
 ```
 
