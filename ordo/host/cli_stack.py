@@ -300,7 +300,7 @@ def cmd_recreate(args: argparse.Namespace) -> int:
 def cmd_down(args: argparse.Namespace) -> int:
     """`ordo down`: stop the whole stack and keep its data (ordo/host/bringup.py)."""
     code = bringup.take_down(args.out, args.project, dry_run=args.dry_run, force=args.force)
-    if code == 0:
+    if code == 0 and not args.dry_run:
         note = deploy.restart_note(Path(args.out))
         if note:
             print(note)

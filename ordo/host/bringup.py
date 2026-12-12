@@ -145,6 +145,29 @@ def find_ops_controller(project: str) -> str | None:
     return find_running_container(project, OPS_CONTROLLER_SERVICE)
 
 
+def find_stopped_ops_controller(project: str) -> str | None:
+    """An ops-controller container that exists but is not running (restarting, created, exited),
+    as `name (state)`, or None when there is none. Its lease state is on disk and unreadable
+    from here, so a caller that must honor the lease cannot treat it as "no control plane".
+
+    Raises LeaseUnknown when docker cannot be queried.
+    """
+    try:
+        ps = subprocess.run(
+            ["docker", "ps", "--all",
+             "--filter", f"label=com.docker.compose.project={project}",
+             "--filter", f"label=com.docker.compose.service={OPS_CONTROLLER_SERVICE}",
+             "--format", "{{.Names}} ({{.State}})"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        raise LeaseUnknown(f"cannot query docker for the {OPS_CONTROLLER_SERVICE} container: {e}") from e
+    if ps.returncode != 0:
+        raise LeaseUnknown(f"cannot query docker for the {OPS_CONTROLLER_SERVICE} container: {ps.stderr.strip()}")
+    stopped = [line.strip() for line in ps.stdout.splitlines() if line.strip() and "(running)" not in line]
+    return stopped[0] if stopped else None
+
+
 def read_gpu_status(project: str) -> dict | None:
     """ops-controller's scheduler status, or None when no ops-controller container is running.
 
@@ -254,7 +277,7 @@ def down_refusal(gpu: dict | None) -> str | None:
     ops-controller's own whole-stack down (`compose_down` in ordo/control/lifecycle.py): a down
     removes the lease holder's container, so its GPU work is lost."""
     if gpu is None:
-        return None  # no ops-controller running: there is no lease to honor
+        return None  # no ops-controller container at all (take_down checks): there is no lease to honor
     try:
         leased = is_leased(gpu)
     except LeaseUnknown as e:
@@ -287,6 +310,13 @@ def take_down(out_dir: str, project: str, *, dry_run: bool, force: bool = False)
         # Read by module attribute at call time, so tests can replace the reader.
         try:
             gpu = read_gpu_status(project)
+            if gpu is None:
+                # No RUNNING ops-controller. One that exists but is stopped or restarting may
+                # hold a lease in its saved state, so only "no container at all" means no lease.
+                stopped = find_stopped_ops_controller(project)
+                if stopped:
+                    raise LeaseUnknown(f"{stopped} exists but is not running, so its saved lease "
+                                       f"state cannot be read")
         except LeaseUnknown as e:
             print(f"refusing: {e}. The GPU lease state is unknown, so a down could cut off running "
                   f"GPU work. Pass --force to stop anyway.", file=sys.stderr)
