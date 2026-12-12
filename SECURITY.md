@@ -10,10 +10,10 @@ This project follows a rolling release model. The `main` branch is supported.
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability, please report it responsibly:
+If you discover a security vulnerability, report it privately:
 
-1. **Do not** open a public issue for security vulnerabilities.
-2. Email the maintainers or use GitHub Security Advisories if available.
+1. Open this repository's **Security** tab and choose **Report a vulnerability** (private vulnerability reporting is enabled).
+2. **Do not** open a public issue or pull request for it.
 3. Include:
    - Description of the vulnerability
    - Steps to reproduce

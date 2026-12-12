@@ -28,7 +28,7 @@ def wrapper_with_stub_cli(tmp_path: Path) -> Path:
     source = WRAPPER.read_text(encoding="utf-8")
     assert source.count(REAL_CLI) == 1
     copy = tmp_path / "codex"
-    copy.write_text(source.replace(REAL_CLI, str(stub)), newline="\n")
+    copy.write_text(source.replace(REAL_CLI, stub.as_posix()), newline="\n")
     return copy
 
 
@@ -46,7 +46,9 @@ def test_runs_the_cli_signed_in_and_only_on_the_subscription(tmp_path):
     assert result.returncode == 0, result.stderr
     out = result.stdout.splitlines()
     assert "args=-c check_for_update_on_startup=false exec hello" in out
-    assert f"CODEX_HOME={tmp_path}/codex" in out
+    # Derived from the HOME the CLI received: the sh of Git for Windows rewrites HOME to its own path form.
+    home = next(line.removeprefix("HOME=") for line in out if line.startswith("HOME="))
+    assert f"CODEX_HOME={home}/codex" in out
     assert not any(line.startswith(("OPENAI_API_KEY=", "OPENAI_BASE_URL=")) for line in out)
 
 
