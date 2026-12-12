@@ -30,7 +30,9 @@ irm https://raw.githubusercontent.com/AlienWalker1995/Ordo-AI-Stack/main/install
 Either path checks prerequisites (git, Docker + `docker compose` v2, Python 3.11+; warns if there's
 no NVIDIA GPU), clones the repo (`~/ordo`, or `%USERPROFILE%\ordo` on Windows - override with the
 `ORDO_DIR` env var), installs `ordo` into a virtualenv, and runs **`ordo init`** - the interactive
-wizard that configures the whole stack.
+wizard that configures the whole stack. The virtualenv is not on your `PATH`: the README shows
+[how to run `ordo` afterwards](../README.md#running-ordo-after-the-installer) and lists the
+[requirements](../README.md#requirements).
 
 **The wizard (`ordo init`) is the setup path**: three questions, each with a default (press
 **Enter**), no accounts:
