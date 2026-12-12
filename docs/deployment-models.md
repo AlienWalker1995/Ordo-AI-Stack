@@ -117,7 +117,7 @@ membership.
 - **A wildcard TLS cert via ACME DNS-01.** DNS-01 lets Caddy prove domain control by writing a TXT
   record through your DNS provider's API, so it can issue `*.example.com` **without any inbound `:80`**
   reaching the host. *This is the piece that does not exist in the repo today:* the shipped
-  `caddy:2.11.4-alpine` image in [`services/edge/plugin.yaml`](../services/edge/plugin.yaml) has **no
+  `caddy:2.11.9-alpine` image in [`services/edge/plugin.yaml`](../services/edge/plugin.yaml) has **no
   DNS-provider module**, and the [Caddyfile](../auth/caddy/Caddyfile) runs with `auto_https off` and a
   static `tls /etc/caddy/certs/tailnet.{crt,key}` mount.
   - **Requires:** a custom Caddy build (e.g. `xcaddy` with `caddy-dns/<provider>`) swapped into the

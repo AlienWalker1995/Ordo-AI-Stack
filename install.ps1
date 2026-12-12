@@ -88,6 +88,8 @@ if (-not (Test-Path $VenvPy)) { Die 'failed to create virtualenv - is the Python
 if ($LASTEXITCODE -ne 0) { Die 'pip install failed - check the output above.' }
 
 # -- 4. Run the wizard --------------------------------------------------------
+# The CLI is installed in the virtualenv only, so `ordo` is not on PATH after this script ends.
+Info "To run ordo in a new terminal: cd `"$Target`"; .\.venv\Scripts\ordo.exe <command>"
 Info 'Launching the setup wizard'
 if ($Interactive) {
     # Console is attached (irm | iex keeps it), so the wizard prompts run right here.
@@ -101,3 +103,8 @@ if ($Interactive) {
 }
 
 Info "Done. Repo: $Target"
+Write-Host ''
+Write-Host "The ordo command lives in the repo's virtualenv and is not on your PATH."
+Write-Host 'Run it from the repo folder by its path, for example:'
+Write-Host "  cd `"$Target`"; .\.venv\Scripts\ordo.exe --help"
+Write-Host 'Where a message or the docs say "ordo ...", type ".\.venv\Scripts\ordo.exe ..." instead.'

@@ -23,6 +23,27 @@
 
 Everything else follows from those two. The stack runs local models on a pluggable GPU inference engine (llama.cpp or NInfer) behind an **OpenAI-compatible** LiteLLM gateway, **Open WebUI** for chat, **ComfyUI** for image/video diffusion, and that same gateway's **MCP endpoint** (`/mcp`) for shared tools - all fronted by one **dashboard** and reached through a single **SSO front door** (Caddy + oauth2-proxy). Every choice is made once - in an **interactive terminal wizard** - and captured in one declarative source (`ordo.yaml`) that renders into the running config. Derived files are regenerated, never hand-edited, so configuration drift is structurally impossible.
 
+## Requirements
+
+- **Operating system:** Linux, macOS or Windows. Each has a one-line installer (below).
+- **git** and **Python 3.11 or newer.** The installer checks both and stops if either is missing.
+- **Docker** with the Compose v2 plugin (the `docker compose` command). On Windows, use Docker Desktop with its WSL 2 backend.
+- **GPU (optional).** Chat works without one: the model then runs on the CPU, slower. Image, video and voice generation need an NVIDIA GPU, and Docker must be able to hand that GPU to containers:
+  - Linux: install the NVIDIA Container Toolkit, run `sudo nvidia-ctk runtime configure --runtime=docker`, then restart Docker.
+  - Windows: Docker Desktop's WSL 2 backend provides GPU support, with a current NVIDIA driver installed on Windows.
+  - macOS: the model runs on the CPU, because Docker cannot reach the Apple GPU. AMD and Intel GPUs are experimental.
+- **Accounts:** none. The setup wizard asks for no account and no token.
+- **Disk space and download size.** The first start downloads model files and builds or pulls container images. The model files are the part with known sizes (from [`catalog/models.yaml`](catalog/models.yaml), in the units `ordo preflight` prints):
+
+  | Model files | Size | Downloaded when |
+  |---|---|---|
+  | Chat model, picked to fit your hardware | 0.5 GB (a very small host) to 22.8 GB (a high-end NVIDIA card) | always |
+  | Embedding model, used for document search | 0.3 GB | `ordo up --all`, with document search enabled |
+  | CPU fallback chat model, which answers while the GPU is busy | 36.3 GB | `ordo up --all`, on a host with 40 GB of RAM or more |
+
+  So a first start downloads between 0.5 GB and 59.4 GB of model files. `ordo preflight` prints the exact figure for your host and stops the start when the disk has less free space than that. Container images come on top and are not counted by that check. Image and video models are separate again: they download when you first use them.
+- **First-run time.** No fixed figure: it depends on your connection and CPU. The first `ordo up` builds the stack's own images (the `ordo/...` ones) on your machine, because nothing publishes them, and pulls the others. When the chat model picked for your GPU needs the patched llama.cpp engine, that engine is compiled from source (llama.cpp with CUDA) during this step.
+
 ## Install
 
 One command takes a fresh machine from nothing to a configured stack - it installs the `ordo` CLI and drops you straight into the interactive setup wizard, **in the same terminal**. Open your normal terminal and run the line for your platform:
@@ -48,6 +69,28 @@ irm https://raw.githubusercontent.com/AlienWalker1995/Ordo-AI-Stack/main/install
 
 Either path checks prerequisites (git, Docker + `docker compose` v2, Python 3.11+; warns if there's no NVIDIA GPU), clones the repo (`~/ordo`, or `%USERPROFILE%\ordo` on Windows; override with the `ORDO_DIR` env var), installs the CLI into a virtualenv, and launches the wizard.
 
+### Running `ordo` after the installer
+
+The installer puts the `ordo` command in a virtualenv (a private Python environment) at `.venv` inside the repo folder. It is not on your `PATH`, so a new terminal does not know `ordo` until you do one of these, from the repo folder:
+
+**macOS / Linux:**
+
+```bash
+cd ~/ordo && . .venv/bin/activate    # once per terminal; after this, plain `ordo` works
+ordo --help
+```
+
+In Git Bash on Windows the second part is `. .venv/Scripts/activate`.
+
+**Windows** (PowerShell): call the program by its path. Wherever these docs say `ordo ...`, type `.\.venv\Scripts\ordo.exe ...`:
+
+```powershell
+cd $HOME\ordo
+.\.venv\Scripts\ordo.exe --help
+```
+
+Run every `ordo` command from the repo folder: it reads and writes the `out/` folder there. The installer prints the exact line for your machine when it finishes.
+
 ### Quickstart: local only, no accounts
 
 `ordo init` asks three questions, each with a default (press **Enter**):
@@ -56,14 +99,44 @@ Either path checks prerequisites (git, Docker + `docker compose` v2, Python 3.11
 2. **Features**: chat only, chat + tools, or everything this hardware supports (default).
 3. **Start now?**: renders the config, checks this host (`ordo preflight`), and runs `ordo up --all`.
 
-It writes `out/ordo.yaml` and `out/secrets.env` (internal secrets generated, never committed) and prints the model and plugins it chose. The UIs listen on this machine only:
-
-| UI | URL |
-|---|---|
-| Chat (Open WebUI) | http://127.0.0.1:8443 |
-| Dashboard | http://127.0.0.1:8444 |
+It writes `out/ordo.yaml` and `out/secrets.env` (internal secrets generated, never committed) and prints the model and plugins it chose. It also records where the repo and its data folder are (`BASE_PATH`, `DATA_PATH`), so there is no path to set by hand.
 
 Later, by hand: `ordo up --all` (it runs the host checks first; `--no-preflight` skips them). It downloads the chat model into its volume on a first run, checksum-verified ([Model Pull](docs/data.md#model-pull)).
+
+### Starting small
+
+Pressing Enter three times starts everything your hardware supports. Two choices make the first start smaller:
+
+- **Answer "Chat only" at question 2.** The stack is then rendered without web search, image and video, voice, monitoring and notes sync.
+- **Choose what `ordo up` starts.** It takes exactly one of `--all`, `--core` or a list of service names:
+
+| Command | What it starts |
+|---|---|
+| `ordo up --core` | The core and the agent: the chat model server, the model gateway with its database, the control plane (`ops-controller`), the dashboard, the agent and its tool servers. It does not start the chat UI (Open WebUI). Of the model files, only the chat model is downloaded. |
+| `ordo up --all` | Everything the wizard's answers rendered. With "Chat only" that is the core plus Open WebUI and document search (Qdrant, the embedding model, the ingester), and the CPU fallback model on a host with 40 GB of RAM or more. With "Everything" it adds web search, monitoring, notes sync and, where the NVIDIA hardware is enough for them, image, video and voice. |
+
+For scale: on a CPU-only host with 16 GB of RAM, `--core` is 10 containers after "Chat only", `--all` is 14 after "Chat only" and 24 after "Everything". More hardware enables more services.
+
+The smallest setup with a chat window is "Chat only" at question 2, then `ordo up --all`. To answer the questions again before the first start, run `ordo init --force`.
+
+### What a local install gives you
+
+Until you turn on remote access, the stack publishes two addresses, both on this machine only (`127.0.0.1`):
+
+| UI | URL | Started by |
+|---|---|---|
+| Chat (Open WebUI) | http://127.0.0.1:8443 | `ordo up --all` |
+| Dashboard | http://127.0.0.1:8444 | `ordo up --all` or `--core` |
+
+**Dashboard sign-in.** The dashboard shows status without signing in, but its actions (start or stop a service, switch the model) need a sign-in. `ordo up` ends by printing a sign-in link, `http://127.0.0.1:8444/#sign-in=<token>`: open it once in your browser. The link holds your sign-in token, so do not share it.
+
+Everything else is served only through the front door that [remote access](#remote-access-optional-later) adds, so it is not reachable on a local-only install: ComfyUI, the Hermes agent's web UI, the LiteLLM admin UI, Langfuse, the embedded Grafana view, and the API routes for other programs (`/llm/*` and `/mcp`).
+
+### Stopping a service
+
+The dashboard's Services page has Start, Restart and Stop buttons for each service (sign in first). A stopped service stays stopped until you start it again. There is no `ordo` command yet that stops or removes the whole stack.
+
+More first-run workflows: [Getting started](docs/GETTING_STARTED.md).
 
 ### Remote access (optional, later)
 
@@ -110,7 +183,7 @@ Full engine reference, the plugin/agent registries, and the render-discipline ru
 
 ## Features
 
-Every UI is published only through the front door, behind Google sign-in; APIs are exposed on authenticated front-door routes (`/llm/*`, `/mcp`). What the stack gives you:
+With remote access on, every UI is published only through the front door, behind Google sign-in, and APIs are exposed on authenticated front-door routes (`/llm/*`, `/mcp`). Without it, see [What a local install gives you](#what-a-local-install-gives-you). What the stack gives you:
 
 - **Chat** - Open WebUI backed by an **OpenAI-compatible model gateway** (LiteLLM in front of the GPU inference engine, llama.cpp or NInfer), so any OpenAI-style client works against your local models.
 - **Image & video** - ComfyUI workflows with scheduler-gated GPU access; large models download on demand.
@@ -126,6 +199,12 @@ Every UI is published only through the front door, behind Google sign-in; APIs a
 - **Front door:** Caddy + oauth2-proxy gates every browser-reachable UI at the network edge. One sign-in covers the whole stack - no per-service re-auth. The email allowlist is operator-controlled (and never committed). See [docs/runbooks/auth.md](docs/runbooks/auth.md).
 - **No host ports on services:** with the edge on, only the edge proxy publishes host ports; everything else lives on the project network. With the edge off (the fresh-install default), Open WebUI (`127.0.0.1:8443`) and the dashboard (`127.0.0.1:8444`) publish on loopback only.
 - **Secret management:** SOPS + age. One encrypted store in a private repo (`site: SECRETS_SOURCE`); `ordo secrets materialize` decrypts it **on the host only** into the gitignored `out/secrets.env`, and `ordo secrets set|rotate` change it. Plaintext never enters this repo or a log. Never synthesize placeholder secret values to clear an error: `ordo secrets list` names what is missing. Full notes: [SECURITY.md](SECURITY.md) · [docs/runbooks/secrets.md](docs/runbooks/secrets.md).
+- **What the default agent can reach on your machine:** the agent (Hermes) is an AI assistant that runs commands by itself, and it starts with both `ordo up --core` and `--all`. Its manifest, [`services/hermes/agent.yaml`](services/hermes/agent.yaml), gives its container:
+  - the host's Docker socket (`/var/run/docker.sock`). Through it the agent can start, stop and remove any container on the machine, and a container it starts can mount any host folder. The manifest states that the limits on this are instructions to the agent, not enforcement.
+  - a host folder, read-write, at `/c/dev` inside the container. The folder is the one named by `site: CODE_ROOT` in `out/ordo.yaml`; when that key is unset it is the host path `/c/dev`.
+  - the stack's data folder (`DATA_PATH`), read-write, at `/workspace/data`.
+
+  There is no `ordo.yaml` switch that removes the Docker socket or the code folder mount. `CODE_ROOT` only changes which folder is mounted. Removing either is an edit to that manifest, or a different agent (`agent:` in `ordo.yaml`, see [docs/agents.md](docs/agents.md)).
 
 ## Architecture
 
@@ -155,7 +234,7 @@ Local-first AI; operator-deployed front door. The dashboard does not mount `dock
 
 ## Development & testing
 
-- **Runtime:** everything runs in containers; install Docker and set `BASE_PATH` to the repo path.
+- **Runtime:** everything runs in containers; install Docker. `ordo init` records the repo path (`site: BASE_PATH` in `out/ordo.yaml`), so there is nothing to set by hand.
 - **Substrate:** the render engine is a real `ordo` command (`pip install -e .`; runtime dep = just PyYAML; `.[serve]` adds the control plane). Python **3.11+**.
 
 ```bash
@@ -175,7 +254,7 @@ ones add exposure and hardening requirements. See [docs/deployment-models.md](do
 
 ## Docs
 
-[Operator guide (`docs/operator-guide.md`)](docs/operator-guide.md) · [Access & deployment models](docs/deployment-models.md) · [Auth front door](docs/runbooks/auth.md) · [Secrets](docs/runbooks/secrets.md) · [Alerting](docs/runbooks/alerting.md) · [Notes sync (Obsidian)](docs/runbooks/notes-sync.md) · [Data](docs/data.md) · [Hermes agent](docs/hermes-agent.md) · [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md)
+[Getting started](docs/GETTING_STARTED.md) · [Operator guide (`docs/operator-guide.md`)](docs/operator-guide.md) · [Access & deployment models](docs/deployment-models.md) · [Auth front door](docs/runbooks/auth.md) · [Secrets](docs/runbooks/secrets.md) · [Alerting](docs/runbooks/alerting.md) · [Notes sync (Obsidian)](docs/runbooks/notes-sync.md) · [Data](docs/data.md) · [Hermes agent](docs/hermes-agent.md) · [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md)
 
 ## License
 

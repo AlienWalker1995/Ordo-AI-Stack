@@ -81,8 +81,11 @@ info "Installing the ordo CLI (virtualenv .venv)"
 if [ ! -d .venv ]; then
     "$PYTHON" -m venv .venv || die "failed to create virtualenv — is the python venv module installed?"
 fi
-# shellcheck disable=SC1091
-. .venv/bin/activate 2>/dev/null || . .venv/Scripts/activate  # Scripts/ on Git-Bash/Windows
+# Scripts/ on Git-Bash/Windows. Kept in a variable: the closing message prints this same line,
+# because the activation below ends with this script and `ordo` is not on PATH afterwards.
+if [ -f .venv/bin/activate ]; then ACTIVATE=".venv/bin/activate"; else ACTIVATE=".venv/Scripts/activate"; fi
+# shellcheck disable=SC1090
+. "$ACTIVATE"
 python -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
 python -m pip install --quiet -e . || die "pip install failed."
 
@@ -90,6 +93,8 @@ have ordo || die "the 'ordo' command did not install — check the pip output ab
 info "ordo installed: $(ordo --help >/dev/null 2>&1 && echo ok)"
 
 # ── 4. Run the wizard ────────────────────────────────────────────────────────
+RUN_ORDO="cd \"$TARGET\" && . $ACTIVATE"
+info "To run ordo in a new terminal: $RUN_ORDO"
 info "Launching the setup wizard"
 if [ "$INTERACTIVE" -eq 1 ]; then
     # Redirect the wizard's stdin from the real terminal so its prompts work even when this
@@ -102,8 +107,8 @@ else
     cat <<EOF
 
 Config written to $TARGET/out/. To finish interactively:
-  cd "$TARGET" && . .venv/bin/activate && ordo init --out out --force
-Or continue manually:
+  $RUN_ORDO && ordo init --out out --force
+Or continue manually (after the same cd and activate):
   ordo render --out out
   ordo up --all --out out
 Remote access, any time later: ordo remote enable --out out
@@ -111,3 +116,9 @@ EOF
 fi
 
 info "Done. Repo: $TARGET"
+cat <<EOF
+
+The ordo command lives in the repo's virtualenv and is not on your PATH.
+In each new terminal, before any ordo command, run:
+  $RUN_ORDO
+EOF
