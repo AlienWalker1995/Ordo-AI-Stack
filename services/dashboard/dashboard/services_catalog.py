@@ -53,10 +53,11 @@ def service_open_url(card: dict) -> str | None:
     root - e.g. model-gateway, whose LiteLLM admin UI lives at `/ui/` (swagger stays at `/`).
 
     Both fallbacks are a port ROOT on purpose. A prefix-stripping subpath route breaks any app
-    that emits root-absolute assets: through the edge's `/llm/*` route LiteLLM's admin UI HTML
-    returns 200 but every `/ui/_next/*` asset escapes the handler and 404s, rendering a blank
-    page that reads as an outage. `/llm/*` stays the SSO-BYPASSING API base for programmatic
-    bearer clients; it is not a browser entry. The same reasoning applies to Langfuse (:8450),
+    that emits root-absolute assets: under a prefix LiteLLM's admin UI HTML would load while
+    every `/ui/_next/*` asset escapes the handler and 404s, rendering a blank page that reads
+    as an outage. The edge's `/llm/*` route is not a browser entry at all: it is the
+    SSO-BYPASSING API base for programmatic bearer clients, proxies only `/v1/*` and answers
+    404 for the admin UI and everything else. The same reasoning applies to Langfuse (:8450),
     which is why this is one generic resolver and not a per-service special case.
     """
     path = str(card.get("sso_path") or "/")

@@ -201,8 +201,23 @@ deprecated in Hermes 1.0 and is no longer started). So:
   Upstream still refuses credential file names (`.env`, `auth.json`) and credential folders
   (`.ssh`, `.aws`, ...). A signed-in user can already get all of this by asking the agent, so the
   setting removes a step, not a wall: sign-in is the control. Leave it unset unless every Webapp
-  user is trusted with all of it. The edge logs every request to the file routes (`/api/fs/*`,
-  `/api/files*`): `docker compose -p ordo logs caddy`.
+  user is trusted with all of it.
+- File route log: the edge writes one line (client address, method, URI, status) for every request
+  to the Webapp's file route families: `/api/fs/*` (browse, preview, download, save, rename),
+  `/api/files` and `/api/files/*` (the file manager) and `/api/git/*` (status, diffs and the review
+  pane, which return file content and file names). Read it with `docker compose -p ordo logs caddy`.
+  What it does not record:
+  - the file a save, an upload, a rename, a delete or a git write acted on. Those routes take the
+    path in the request body, which is never logged, so the line shows only that the route was
+    called. A read (`GET`) carries its path in the query, so the line shows what was read;
+  - who signed in. The session cookie, the session token and the download ticket are removed from
+    the line, so the caller is a client address;
+  - anything outside those families: files the agent reads in a chat or a shell reads in the
+    Webapp's terminal (both run over WebSockets), and images served by `/api/media` from the Hermes
+    home.
+
+  So it is a record of the file routes, not of every file read through the Webapp. The families
+  are pinned to the routes of the pinned agent image by `tests/test_caddyfile_invariants.py`.
 - Sign-in: Google, through Hermes's bundled OIDC provider (setup: [runbooks/auth.md](runbooks/auth.md)).
   Only `/api/status` answers without signing in. The stack dashboard's Hermes card probes it through Caddy (`edge_check`), so the card goes red when the site does.
 
@@ -227,7 +242,7 @@ deprecated in Hermes 1.0 and is no longer started). So:
 The image is upstream's published `nousresearch/hermes-agent` plus this stack's layer, and it never modifies Hermes: stack behavior is configuration in the boot hook, the `ops-router` and `vision-preview` plugins, the `comfyui` image_gen backend, the repo-owned ComfyUI skill notes and the seed `SOUL.md`. The base is pinned by digest in `services/hermes/Dockerfile`, next to `HERMES_PINNED_SHA` (the upstream commit that digest was built from; the build fails if they disagree). To upgrade:
 
 1. `docker buildx imagetools inspect nousresearch/hermes-agent:v<release>` for the new digest (upstream publishes a tag per release); pull it and read `revision` from `/etc/hermes/image-provenance.json`.
-2. Replace the tag, the digest and `HERMES_PINNED_SHA` together in `services/hermes/Dockerfile`, and commit.
+2. Replace the tag, the digest and `HERMES_PINNED_SHA` together in `services/hermes/Dockerfile`, and commit. `tests/test_caddyfile_invariants.py` fails until the Webapp's file routes are read again from the new image (the comment above `HERMES_FILE_ROUTES` says how), so a file route upstream added is logged at the edge.
 3. `ordo apply` from the repo root (it builds the image, renders and recreates `agent`).
 
 Upstream migrates `config.yaml` on the first boot of a new release and logs each change; read `docker logs ordo-agent-1` after an upgrade.
