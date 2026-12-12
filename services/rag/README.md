@@ -24,6 +24,23 @@ its own area of the watched tree left alone (e.g. the `evals` plugin's scratch f
 `services/evals/ordo_evals/checks.py`'s `VAULT_EVAL_ROOT`) gets it for free by naming that folder
 with a leading dot, not by adding ingester config.
 
+## Chunk size
+
+A chunk is at most `CHUNK_SIZE` words and at most `MAX_CHUNK_CHARS` characters, whichever comes
+first (`_chunk`). The character budget is what keeps a chunk inside the embedding server's limit:
+a token covers at least one character, so the budget is 90% of `EMBED_MAX_INPUT_TOKENS`, less the
+document prefix. The manifest sets `EMBED_MAX_INPUT_TOKENS` and the server's `--batch-size` and
+`--ubatch-size` from one value, `RAG_EMBED_MAX_TOKENS` (default 2048). A "word" longer than the
+budget (a CSV row, minified JSON or HTML) is cut into pieces, so a file with no whitespace becomes
+many chunks that fit, or is skipped as a data dump once it passes `MAX_CHUNKS_PER_FILE`.
+
+## Failed files
+
+A file that fails is tried again after 60 seconds, doubling to at most an hour (`RetryBackoff`):
+that covers a busy or restarting embedding server or Qdrant. A file the embedding server refuses
+as invalid (HTTP 400, 413 or 422, `PermanentIngestError`) is logged once as
+`Not ingesting <file>` and is not tried again until it changes or the service restarts.
+
 ## Deleted, moved and no-longer-ingested files
 
 The index follows the disk:

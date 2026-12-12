@@ -42,10 +42,10 @@ def _load_ingest():
 def test_chunk_splits_words_with_overlap():
     ingest = _load_ingest()
     # size/overlap are in words (see CHUNK_SIZE in ingest)
-    chunks = ingest._chunk("one two three four five", size=2, overlap=0)
+    chunks = ingest._chunk("one two three four five", size=2, overlap=0, max_chars=1000)
     assert chunks == ["one two", "three four", "five"]
 
-    chunks_ov = ingest._chunk("a b c d e f", size=3, overlap=1)
+    chunks_ov = ingest._chunk("a b c d e f", size=3, overlap=1, max_chars=1000)
     assert len(chunks_ov) >= 2
     assert chunks_ov[0] == "a b c"
     # step is size - overlap = 2
@@ -54,8 +54,60 @@ def test_chunk_splits_words_with_overlap():
 
 def test_chunk_empty():
     ingest = _load_ingest()
-    assert ingest._chunk("", 10, 0) == []
-    assert ingest._chunk("   ", 10, 0) == []
+    assert ingest._chunk("", 10, 0, 1000) == []
+    assert ingest._chunk("   ", 10, 0, 1000) == []
+
+
+def test_chunk_cuts_text_with_no_whitespace_to_the_character_budget():
+    # A CSV or minified JSON file is one "word" to a whitespace split: it used to become one chunk
+    # of the whole file, far over what the embedding server takes.
+    ingest = _load_ingest()
+    text = "1234.5,678.9,area_7;" * 500
+    chunks = ingest._chunk(text, size=400, overlap=50, max_chars=300)
+    assert max(len(chunk) for chunk in chunks) <= 300
+    assert "".join(chunks) == text
+
+
+def test_chunk_holds_the_character_budget_for_any_mix_of_word_lengths():
+    ingest = _load_ingest()
+    words = [("w" * length) for length in (1, 5, 40, 99, 100, 101, 350, 3, 7, 1000, 2)] * 20
+    for overlap in (0, 10, 50):
+        chunks = ingest._chunk(" ".join(words), size=50, overlap=overlap, max_chars=100)
+        assert max(len(chunk) for chunk in chunks) <= 100
+        assert "".join("".join(chunks).split()).count("w") >= sum(len(word) for word in words)
+
+
+def test_chunk_cut_short_by_the_budget_overlaps_in_proportion():
+    # 10-character words under a 109-character budget: 10 words a window, where the word budget
+    # alone allows 40. A full window would overlap 20 words; these overlap 5, so each window
+    # advances 5 words instead of crawling one word at a time.
+    ingest = _load_ingest()
+    words = [f"word{index:06d}" for index in range(100)]
+    chunks = ingest._chunk(" ".join(words), size=40, overlap=20, max_chars=109)
+    assert chunks[0].split() == words[0:10]
+    assert chunks[1].split() == words[5:15]
+    assert len(chunks) == 19
+
+
+def test_chunk_within_the_budget_is_unchanged_by_it():
+    ingest = _load_ingest()
+    words = [f"w{index}" for index in range(1000)]
+    chunks = ingest._chunk(" ".join(words), size=400, overlap=50, max_chars=100_000)
+    assert [chunk.split() for chunk in chunks] == [words[0:400], words[350:750], words[700:1000]]
+
+
+def test_the_default_character_budget_is_inside_the_embedders_token_limit():
+    saved = {name: os.environ.pop(name, None) for name in ("EMBED_MAX_INPUT_TOKENS", "EMBED_DOCUMENT_PREFIX")}
+    try:
+        os.environ["EMBED_DOCUMENT_PREFIX"] = "title: none | text: "
+        ingest = _load_ingest()
+        assert ingest.EMBED_MAX_INPUT_TOKENS == 2048   # the plugin's RAG_EMBED_MAX_TOKENS default
+        assert ingest.MAX_CHUNK_CHARS + len(ingest.EMBED_DOCUMENT_PREFIX) == 1843
+    finally:
+        os.environ.pop("EMBED_DOCUMENT_PREFIX", None)
+        for name, value in saved.items():
+            if value is not None:
+                os.environ[name] = value
 
 
 def test_file_key_relative():

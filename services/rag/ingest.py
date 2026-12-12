@@ -46,6 +46,16 @@ QDRANT_COLLECTION = os.environ.get("QDRANT_COLLECTION", "documents").strip()
 WATCH_DIR = Path(os.environ.get("WATCH_DIR", "/watch")).resolve()
 CHUNK_SIZE = max(1, int(os.environ.get("CHUNK_SIZE", "400")))
 CHUNK_OVERLAP = max(0, int(os.environ.get("CHUNK_OVERLAP", "50")))
+# The most tokens the embedding server takes in one input: its physical batch. The plugin manifest
+# sets this and the server's --batch-size/--ubatch-size from the one RAG_EMBED_MAX_TOKENS value.
+EMBED_MAX_INPUT_TOKENS = max(1, int(os.environ.get("EMBED_MAX_INPUT_TOKENS", "2048")))
+# The most characters in one chunk, so that a chunk fits the server whatever it holds. A token of
+# the embedding model covers at least one character (prose runs over four characters a token, rows
+# of numbers under two), so a character budget equal to the token budget cannot overflow it. A tenth
+# is held back for the model's special tokens, and the document prefix is embedded with the chunk.
+# The one exception is a character the model has no token for, which costs a token per byte: a chunk
+# full of those is what the truncating retry in _embed_one is still for.
+MAX_CHUNK_CHARS = max(1, int(EMBED_MAX_INPUT_TOKENS * 0.9) - len(EMBED_DOCUMENT_PREFIX))
 SCAN_INTERVAL_SEC = max(5, int(os.environ.get("SCAN_INTERVAL_SEC", "120")))
 # How often the index is reconciled with the disk (indexed sources whose file is gone, or that the
 # rules no longer ingest, are deleted). Docker Desktop bind mounts may emit no delete events, so
@@ -75,6 +85,9 @@ UPSERT_BATCH_POINTS = 256
 # How long a file that failed waits before its next attempt: doubles from the first to the cap.
 RETRY_FIRST_SECONDS = 60.0
 RETRY_MAX_SECONDS = 3600.0
+# Answers from the embedding server that say the input itself is refused. Sending the same chunk
+# again gets the same answer, so the file waits for an edit instead of a retry.
+PERMANENT_EMBED_STATUSES = frozenset({400, 413, 422})
 HEARTBEAT_PATH = Path("/tmp/rag-ingestion.heartbeat")
 
 # Authority: which source wins when two documents disagree (policy: the operator's
@@ -142,19 +155,36 @@ SUPPORTED_EXTENSIONS = {
 }
 
 
-def _chunk(text: str, size: int, overlap: int) -> list[str]:
-    words = text.split()
-    if not words:
-        return []
-    step = max(1, size - overlap)
+class PermanentIngestError(Exception):
+    """This version of a file cannot be ingested, and trying it again would change nothing."""
+
+
+def _split_long_word(word: str, max_chars: int) -> list[str]:
+    return [word[start : start + max_chars] for start in range(0, len(word), max_chars)]
+
+
+def _chunk(text: str, size: int, overlap: int, max_chars: int) -> list[str]:
+    """Windows of at most `size` words and at most `max_chars` characters, each starting `overlap`
+    words before the previous one ended.
+
+    Text with little whitespace (CSV rows, minified JSON or HTML) has "words" of any length, so a
+    word longer than `max_chars` is cut into pieces first. Every chunk then fits the character
+    budget whatever the input is. A window the budget cut short overlaps in proportion, so a file
+    of long words does not turn into windows that advance one word at a time."""
+    words = [piece for word in text.split() for piece in _split_long_word(word, max_chars)]
     chunks: list[str] = []
-    for start in range(0, len(words), step):
-        window = words[start : start + size]
-        if not window:
+    start = 0
+    while start < len(words):
+        end = start + 1
+        length = len(words[start])
+        while end < len(words) and end - start < size and length + 1 + len(words[end]) <= max_chars:
+            length += 1 + len(words[end])
+            end += 1
+        chunks.append(" ".join(words[start:end]))
+        if end >= len(words):
             break
-        chunks.append(" ".join(window))
-        if start + size >= len(words):
-            break
+        window_overlap = min(overlap, (end - start) * overlap // size)
+        start = max(start + 1, end - window_overlap)
     return chunks
 
 
@@ -300,6 +330,10 @@ def _embed_one(client: httpx.Client, chunk: str) -> list[float]:
                 "Embed rejected a chunk (%d); retrying truncated to %d chars",
                 r.status_code, len(text),
             )
+    if r.status_code in PERMANENT_EMBED_STATUSES:
+        raise PermanentIngestError(
+            f"the embedding server refused a chunk even cut to {len(text)} characters (HTTP {r.status_code})"
+        )
     r.raise_for_status()
     raise RuntimeError("embedding response contained no vector")
 
@@ -523,7 +557,7 @@ def ingest_path(path: Path, state: dict[str, str], stale_meta: dict[str, str] | 
         logger.info("Updated metadata of %s", source)
         return False
     text = _strip_image_targets(_read_text(path))
-    chunks = _chunk(text, CHUNK_SIZE, CHUNK_OVERLAP)
+    chunks = _chunk(text, CHUNK_SIZE, CHUNK_OVERLAP, MAX_CHUNK_CHARS)
     if not chunks:
         logger.info("Skipping %s: no extractable text", source)
         state[source] = digest
@@ -579,7 +613,8 @@ class RetryBackoff:
 def ingest_pending(paths: list[Path], state: dict[str, str], seen: dict[str, tuple[int, int]],
                    backoff: RetryBackoff, stale_meta: dict[str, str] | None = None) -> None:
     """One pass. `seen` holds the signature of each file already handled, so an unchanged file costs
-    a stat. One failing file waits its turn without stopping the others."""
+    a stat. One failing file waits its turn without stopping the others, and a file that failed for
+    a permanent reason counts as handled: it is tried again only when it changes."""
     for path in paths:
         signature = _file_signature(path)
         if signature is None:
@@ -589,6 +624,10 @@ def ingest_pending(paths: list[Path], state: dict[str, str], seen: dict[str, tup
             continue
         try:
             ingest_path(path, state, stale_meta)
+        except PermanentIngestError as exc:
+            backoff.record_success(source)  # nothing left to retry
+            seen[source] = signature
+            logger.error("Not ingesting %s: %s (not tried again until the file changes)", path, exc)
         except Exception as exc:
             wait = backoff.record_failure(source, signature)
             logger.exception("Failed to ingest %s: %s (next attempt in %.0f s)", path, exc, wait)

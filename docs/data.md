@@ -218,7 +218,7 @@ leftover copy is a second place outputs appear to live.
 ### RAG Ingestion (`--profile rag`)
 
 1. `rag-ingestion` watches `data/rag-input/` for new files.
-2. Each file is chunked per `RAG_CHUNK_SIZE` / `RAG_CHUNK_OVERLAP`.
+2. Each file is chunked per `RAG_CHUNK_SIZE` / `RAG_CHUNK_OVERLAP`, and every chunk is capped in characters so it fits the embedding server (`RAG_EMBED_MAX_TOKENS`).
 3. Chunks are embedded via `EMBED_MODEL` through the model gateway.
 4. Points are written to Qdrant (`qdrant-data` named volume).
 

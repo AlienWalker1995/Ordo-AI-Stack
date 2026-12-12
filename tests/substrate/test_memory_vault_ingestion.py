@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from ordo.render import stack
 from ordo.render.catalog import Catalog
 from ordo.render.config import Source
 from ordo.render.engine import render
@@ -59,11 +60,31 @@ def test_embed_server_batch_fits_a_full_chunk():
     # Embeddings require each input to fit in ONE physical batch; the upstream default
     # (n_ubatch=512) 500s on chunks over 512 tokens — a 400-word markdown chunk routinely is
     # (CONVENTIONS.md = 556 tokens, caught live). Both batch flags must be raised together.
+    assert _embed_token_limits({}) == ("2048", "2048", "2048")
     c = render(_src(["rag"]), CATALOG, REGISTRY).compose_dict()
-    cmd = c["services"]["inference-engine-embed"]["command"]
-    assert cmd[cmd.index("--batch-size") + 1] == "2048"
-    assert cmd[cmd.index("--ubatch-size") + 1] == "2048"
-    assert "--embeddings" in cmd
+    assert "--embeddings" in c["services"]["inference-engine-embed"]["command"]
+
+
+def _embed_token_limits(site):
+    """(--batch-size, --ubatch-size, the ingester's EMBED_MAX_INPUT_TOKENS) as compose resolves them."""
+    source = Source.from_dict(
+        {"hardware": P_5090, "tier": "auto", "model": "auto", "plugins": ["rag"], "site": site}
+    )
+    rendered = render(source, CATALOG, REGISTRY)
+    services = rendered.compose_dict()["services"]
+    cmd = services["inference-engine-embed"]["command"]
+    values = (
+        cmd[cmd.index("--batch-size") + 1],
+        cmd[cmd.index("--ubatch-size") + 1],
+        services["rag-ingestion"]["environment"]["EMBED_MAX_INPUT_TOKENS"],
+    )
+    return tuple(stack.expand_env(value, rendered.env) for value in values)
+
+
+def test_the_ingester_sizes_chunks_from_the_embed_servers_own_limit():
+    # One operator value sets the server's limit and the budget the ingester chunks to, so the two
+    # cannot drift apart: a chunk sized for a larger limit than the server has is refused.
+    assert _embed_token_limits({"RAG_EMBED_MAX_TOKENS": "4096"}) == ("4096", "4096", "4096")
 
 
 def test_rag_renders_on_cpu_with_vault_mount():
@@ -252,11 +273,11 @@ class _FakeClock:
         return self.now
 
 
-def _run_pass(ingest, paths, seen, backoff, attempts, fail):
+def _run_pass(ingest, paths, seen, backoff, attempts, fail, error=None):
     def fake_ingest(path, state, stale_meta=None):
         attempts.append(path.name)
         if path.name in fail:
-            raise RuntimeError("timed out")
+            raise error or RuntimeError("timed out")
         return True
 
     original = ingest.ingest_path
@@ -308,6 +329,58 @@ def test_editing_a_failing_file_retries_it_at_once(ingest, tmp_path):
     # and a success clears the record
     _run_pass(ingest, [note], seen, backoff, attempts, set())
     assert attempts == ["note.md", "note.md"]
+
+
+def test_a_permanently_failing_file_waits_for_an_edit_not_for_a_retry(ingest, tmp_path, caplog):
+    refused = tmp_path / "refused.md"
+    refused.write_text("first", encoding="utf-8")
+    clock = _FakeClock()
+    backoff = ingest.RetryBackoff(clock=clock)
+    seen, attempts = {}, []
+    error = ingest.PermanentIngestError("the embedding server refused a chunk")
+
+    _run_pass(ingest, [refused], seen, backoff, attempts, {"refused.md"}, error)
+    assert attempts == ["refused.md"]
+    assert "not tried again until the file changes" in caplog.text
+    for _ in range(12):                 # however long it waits, an unchanged file is not tried again
+        clock.now += ingest.RETRY_MAX_SECONDS
+        _run_pass(ingest, [refused], seen, backoff, attempts, {"refused.md"}, error)
+    assert attempts == ["refused.md"]
+
+    refused.write_text("second, longer", encoding="utf-8")
+    _run_pass(ingest, [refused], seen, backoff, attempts, set())
+    assert attempts == ["refused.md", "refused.md"]
+
+
+class _RefusingEmbedClient:
+    """Answers every embedding request with one status and records the inputs it was sent."""
+
+    def __init__(self, status_code):
+        self.status_code = status_code
+        self.inputs = []
+
+    def post(self, url, json=None, headers=None):
+        self.inputs.append(json["input"][0])
+
+        def raise_for_status():
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+        return types.SimpleNamespace(status_code=self.status_code, raise_for_status=raise_for_status)
+
+
+@pytest.mark.parametrize("status", [400, 413, 422])
+def test_a_chunk_the_embedder_refuses_as_invalid_is_a_permanent_failure(ingest, status):
+    client = _RefusingEmbedClient(status)
+    with pytest.raises(ingest.PermanentIngestError, match=f"HTTP {status}"):
+        ingest._embed_one(client, "x" * 800)
+    assert [len(text) for text in client.inputs] == [800, 400, 200, 100]
+
+
+@pytest.mark.parametrize("status", [408, 429, 500, 503])
+def test_an_embedder_that_is_busy_or_broken_is_a_failure_to_retry(ingest, status):
+    with pytest.raises(RuntimeError, match=f"HTTP {status}") as raised:
+        ingest._embed_one(_RefusingEmbedClient(status), "x" * 800)
+    assert not isinstance(raised.value, ingest.PermanentIngestError)
 
 
 def test_an_unchanged_file_is_not_read_again(ingest, tmp_path):

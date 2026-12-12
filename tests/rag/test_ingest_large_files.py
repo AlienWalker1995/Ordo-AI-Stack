@@ -1,6 +1,7 @@
 """rag-ingestion on large files: an upsert is split under Qdrant's 32 MB request limit, a failed upsert
 leaves no half-written version behind, and a file that chunks past MAX_CHUNKS_PER_FILE (a data dump,
-not a document) is skipped before anything is embedded.
+not a document) is skipped before anything is embedded. A file with no whitespace is cut into chunks
+that fit the embedding server instead of being sent as one input.
 
 Regression for 2026-11-07: an 11 MB JSON catalog (3,350 chunks) was embedded for ~17 minutes on every
 core, then refused by Qdrant in one 48 MB request, and retried every hour forever."""
@@ -151,3 +152,41 @@ def test_a_file_at_the_chunk_cap_is_still_indexed(tmp_path, monkeypatch, qdrant)
 
     assert ingest.ingest_path(note, {}) is True
     assert sum(len(body["points"]) for body in fake.upserts()) == 3
+
+
+def test_a_file_with_no_whitespace_is_embedded_in_chunks_that_fit_the_embedder(tmp_path, monkeypatch, qdrant):
+    # One "word" of 300,000 characters used to be one chunk: the embedding server refused it, and
+    # the file failed and was retried on every pass.
+    fake = qdrant()
+    monkeypatch.setattr(ingest, "WATCH_DIR", tmp_path)
+    embedded: list[str] = []
+
+    def embed(chunks: list[str]) -> list[list[float]]:
+        embedded.extend(chunks)
+        return [[0.1] * 768 for _ in chunks]
+
+    monkeypatch.setattr(ingest, "_embed", embed)
+    rows = tmp_path / "rows.csv"
+    text = "1234.5,678.9,area_7;" * 15000
+    rows.write_text(text, encoding="utf-8")
+
+    assert ingest.ingest_path(rows, {}) is True
+    assert len(embedded) > 1
+    # At most one token a character, so an input this short fits the server's token limit.
+    assert max(len(chunk) for chunk in embedded) < ingest.EMBED_MAX_INPUT_TOKENS
+    stored = [point["payload"]["content"] for body in fake.upserts() for point in body["points"]]
+    assert "".join(stored) == text
+
+
+def test_an_unspaced_data_dump_is_skipped_by_the_chunk_cap(tmp_path, monkeypatch, qdrant):
+    # The chunk cap never saw such a file while it counted as a single chunk.
+    fake = qdrant()
+    monkeypatch.setattr(ingest, "WATCH_DIR", tmp_path)
+    monkeypatch.setattr(ingest, "_embed", lambda chunks: pytest.fail("a data dump must not be embedded"))
+    dump = tmp_path / "dump.json"
+    dump.write_text('{"k":1},' * 100_000, encoding="utf-8")
+    state: dict[str, str] = {}
+
+    assert ingest.ingest_path(dump, state) is False
+    assert state["dump.json"] == ingest._sha256(dump)
+    assert fake.requests == []

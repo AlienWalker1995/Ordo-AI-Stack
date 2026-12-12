@@ -53,7 +53,8 @@ See [hermes-agent.md](hermes-agent.md) for the full setup flow.
 |---|---|---|
 | `EMBED_MODEL` | `embeddinggemma-2-Q8_0.gguf` | Embedding model used by `rag-ingestion` and Open WebUI |
 | `RAG_COLLECTION` | `documents` | Qdrant collection (must match Open WebUI / ingestion) |
-| `RAG_CHUNK_SIZE` | `400` | Chunk size in words (the ingester splits on whitespace) |
+| `RAG_CHUNK_SIZE` | `400` | Most words in a chunk (the ingester splits on whitespace). A chunk also ends at the character budget below, whichever comes first |
+| `RAG_EMBED_MAX_TOKENS` | `2048` | Most tokens `inference-engine-embed` takes in one input (its `--batch-size` and `--ubatch-size`). `rag-ingestion` caps every chunk at 90% of this many characters, document prefix included, so no chunk can be over the limit |
 | `RAG_EMBED_BATCH_SIZE` | `16` | Chunks per embedding request |
 | `RAG_MAX_CHUNKS_PER_FILE` | `200` | Files that chunk into more are skipped as data dumps (and removed from the index) |
 | `RAG_EMBED_THREADS` | `8` | CPU threads, and compose `cpus` limit, of `inference-engine-embed` |
