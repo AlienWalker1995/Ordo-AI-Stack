@@ -38,8 +38,12 @@ many chunks that fit, or is skipped as a data dump once it passes `MAX_CHUNKS_PE
 
 A file that fails is tried again after 60 seconds, doubling to at most an hour (`RetryBackoff`):
 that covers a busy or restarting embedding server or Qdrant. A file the embedding server refuses
-as invalid (HTTP 400, 413 or 422, `PermanentIngestError`) is logged once as
-`Not ingesting <file>` and is not tried again until it changes or the service restarts.
+as invalid (HTTP 413 or 422, `PermanentIngestError`) is logged once as
+`Not ingesting <file>` and is not tried again until it changes or the service restarts. If an
+earlier version of it was indexed, that version is removed, as it is for a file skipped as a data
+dump: search does not keep answering from content the file no longer holds. HTTP 400 is retried,
+because the pinned llama.cpp server answers it for its own configuration or a malformed request,
+never for one file's content.
 
 ## Deleted, moved and no-longer-ingested files
 

@@ -85,9 +85,13 @@ UPSERT_BATCH_POINTS = 256
 # How long a file that failed waits before its next attempt: doubles from the first to the cap.
 RETRY_FIRST_SECONDS = 60.0
 RETRY_MAX_SECONDS = 3600.0
-# Answers from the embedding server that say the input itself is refused. Sending the same chunk
-# again gets the same answer, so the file waits for an edit instead of a retry.
-PERMANENT_EMBED_STATUSES = frozenset({400, 413, 422})
+# Answers from an embedding server that say the input itself is refused (too large, unprocessable).
+# Sending the same chunk again gets the same answer, so the file waits for an edit instead of a
+# retry. 400 is deliberately not one of them: the pinned llama.cpp server answers 400 for its own
+# configuration (a pooling type it cannot serve, a context smaller than the input) and for a
+# malformed request, which are the same for every file, and reports an oversized input as 500. It
+# never sends 413 or 422; those are for another OpenAI-compatible server or a proxy behind EMBED_URL.
+PERMANENT_EMBED_STATUSES = frozenset({413, 422})
 HEARTBEAT_PATH = Path("/tmp/rag-ingestion.heartbeat")
 
 # Authority: which source wins when two documents disagree (policy: the operator's
@@ -569,7 +573,16 @@ def ingest_path(path: Path, state: dict[str, str], stale_meta: dict[str, str] | 
             _delete_source(source)
         state[source] = digest
         return False
-    vectors = _embed([EMBED_DOCUMENT_PREFIX + chunk for chunk in chunks])
+    try:
+        vectors = _embed([EMBED_DOCUMENT_PREFIX + chunk for chunk in chunks])
+    except PermanentIngestError:
+        # As for a data dump: the indexed version is no longer what the file holds, and no newer
+        # one can replace it, so it leaves the index instead of answering searches from old text.
+        if source in state:
+            _delete_source(source)
+            logger.info("Removed the indexed version of %s: its current content cannot be embedded", source)
+        state[source] = digest
+        raise
     _upsert_points(source, digest, chunks, vectors, _document_meta(source, text))
     state[source] = digest
     logger.info("Ingested %s (%d chunks)", source, len(chunks))

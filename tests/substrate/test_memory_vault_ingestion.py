@@ -368,7 +368,7 @@ class _RefusingEmbedClient:
         return types.SimpleNamespace(status_code=self.status_code, raise_for_status=raise_for_status)
 
 
-@pytest.mark.parametrize("status", [400, 413, 422])
+@pytest.mark.parametrize("status", [413, 422])
 def test_a_chunk_the_embedder_refuses_as_invalid_is_a_permanent_failure(ingest, status):
     client = _RefusingEmbedClient(status)
     with pytest.raises(ingest.PermanentIngestError, match=f"HTTP {status}"):
@@ -376,7 +376,10 @@ def test_a_chunk_the_embedder_refuses_as_invalid_is_a_permanent_failure(ingest, 
     assert [len(text) for text in client.inputs] == [800, 400, 200, 100]
 
 
-@pytest.mark.parametrize("status", [408, 429, 500, 503])
+# 400 is retried: the pinned embedding server answers it for its own configuration (a pooling type
+# it cannot serve, a context smaller than the input limit) and for a malformed request, never for
+# one file's content, so parking a file on it would stop indexing until every file was edited.
+@pytest.mark.parametrize("status", [400, 408, 429, 500, 503])
 def test_an_embedder_that_is_busy_or_broken_is_a_failure_to_retry(ingest, status):
     with pytest.raises(RuntimeError, match=f"HTTP {status}") as raised:
         ingest._embed_one(_RefusingEmbedClient(status), "x" * 800)

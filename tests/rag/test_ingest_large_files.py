@@ -190,3 +190,57 @@ def test_an_unspaced_data_dump_is_skipped_by_the_chunk_cap(tmp_path, monkeypatch
     assert ingest.ingest_path(dump, state) is False
     assert state["dump.json"] == ingest._sha256(dump)
     assert fake.requests == []
+
+
+def test_an_indexed_file_edited_into_a_version_the_embedder_refuses_leaves_the_index(tmp_path, monkeypatch, qdrant):
+    # As for a data dump: search must not keep answering from a version the file no longer holds.
+    fake = qdrant()
+    monkeypatch.setattr(ingest, "WATCH_DIR", tmp_path)
+
+    def refuse(chunks: list[str]) -> list[list[float]]:
+        raise ingest.PermanentIngestError("the embedding server refused a chunk")
+
+    monkeypatch.setattr(ingest, "_embed", refuse)
+    note = tmp_path / "note.md"
+    note.write_text("a broken export", encoding="utf-8")
+    state = {"note.md": "digest-old"}
+
+    with pytest.raises(ingest.PermanentIngestError):
+        ingest.ingest_path(note, state)
+    assert fake.deletes() == [{"filter": {"must": [{"key": "source", "match": {"value": "note.md"}}]}}]
+    # The refused version is the one on record, so a later pass does not call the old one indexed.
+    assert state["note.md"] == ingest._sha256(note)
+
+
+def test_a_refused_file_that_was_never_indexed_deletes_nothing(tmp_path, monkeypatch, qdrant):
+    fake = qdrant()
+    monkeypatch.setattr(ingest, "WATCH_DIR", tmp_path)
+
+    def refuse(chunks: list[str]) -> list[list[float]]:
+        raise ingest.PermanentIngestError("the embedding server refused a chunk")
+
+    monkeypatch.setattr(ingest, "_embed", refuse)
+    note = tmp_path / "note.md"
+    note.write_text("a broken export", encoding="utf-8")
+
+    with pytest.raises(ingest.PermanentIngestError):
+        ingest.ingest_path(note, {})
+    assert fake.requests == []
+
+
+def test_a_file_that_fails_for_a_passing_reason_keeps_its_indexed_version(tmp_path, monkeypatch, qdrant):
+    fake = qdrant()
+    monkeypatch.setattr(ingest, "WATCH_DIR", tmp_path)
+
+    def time_out(chunks: list[str]) -> list[list[float]]:
+        raise RuntimeError("timed out")
+
+    monkeypatch.setattr(ingest, "_embed", time_out)
+    note = tmp_path / "note.md"
+    note.write_text("an edited note", encoding="utf-8")
+    state = {"note.md": "digest-old"}
+
+    with pytest.raises(RuntimeError):
+        ingest.ingest_path(note, state)
+    assert fake.requests == []
+    assert state == {"note.md": "digest-old"}
