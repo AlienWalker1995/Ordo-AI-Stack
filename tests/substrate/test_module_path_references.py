@@ -5,7 +5,8 @@ Comments, docs and READMEs point readers at the module that owns a behaviour
 (PR #271 split the flat `ordo/*.py` into `render/`, `control/` and `host/`), a pointer to the old
 path silently sends the reader nowhere. This test fails on any such dangling path.
 
-CHANGELOG.md is exempt: it records history, so it names paths as they were at the time.
+CHANGELOG.md is exempt: it records history, so it names paths as they were at the time. So are
+its fragments (`changelog.d/`), which are changelog entries that have not been folded in yet.
 A path with a glob (`ordo/host/cli_*.py`) must match at least one file.
 """
 from __future__ import annotations
@@ -25,7 +26,8 @@ MODULE_PATH = re.compile(r"(?<![\w./-])ordo/[\w/*]+\.py\b")
 def tracked_text_files() -> list[Path]:
     listing = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
     paths = [ROOT / name for name in listing.decode("utf-8").split("\0") if name]
-    return [path for path in paths if path.name not in EXEMPT_FILES and path.is_file()]
+    return [path for path in paths
+            if path.name not in EXEMPT_FILES and path.parent.name != "changelog.d" and path.is_file()]
 
 
 def path_exists(reference: str) -> bool:
