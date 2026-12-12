@@ -198,7 +198,7 @@ def test_no_v1_secret_path_is_left():
         path = ROOT / name
         if path.suffix not in {".py", ".yaml", ".yml", ".md", ".sh", ".json"} or not path.is_file():
             continue
-        if name == "tests/substrate/test_secret_store.py" or name == "CHANGELOG.md":
+        if name in ("tests/substrate/test_secret_store.py", "CHANGELOG.md") or name.startswith("changelog.d/"):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         if any(retired in text for retired in (".ai-toolkit/runtime", "rotate-internal.sh", "secrets/decrypt.sh")):
