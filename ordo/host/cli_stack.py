@@ -1,4 +1,4 @@
-"""`ordo preflight | fetch | up | recreate | apply | build | backup | restore`: the commands that act on the rendered stack
+"""`ordo preflight | fetch | up | recreate | down | apply | build | backup | restore`: the commands that act on the rendered stack
 from the host. Argument parsing lives in ordo/cli.py.
 """
 from __future__ import annotations
@@ -295,6 +295,16 @@ def cmd_recreate(args: argparse.Namespace) -> int:
     return bringup.bring_up(args.out, args.project, services, whole_stack=False,
                             with_profiles=True, force_recreate=True, dry_run=args.dry_run,
                             build=not args.no_build)
+
+
+def cmd_down(args: argparse.Namespace) -> int:
+    """`ordo down`: stop the whole stack and keep its data (ordo/host/bringup.py)."""
+    code = bringup.take_down(args.out, args.project, dry_run=args.dry_run, force=args.force)
+    if code == 0:
+        note = deploy.restart_note(Path(args.out))
+        if note:
+            print(note)
+    return code
 
 
 def cmd_apply(args: argparse.Namespace) -> int:
