@@ -8,6 +8,7 @@
     ordo fetch [MODEL]          # download model files into the models volume, checksum-verified
     ordo up [--all|--core|SVC…] # build missing images, fetch missing models, bring the stack up (GPU-lease checked)
     ordo recreate SVC…          # force-recreate services from the host (GPU-lease checked)
+    ordo down                   # stop the whole stack: containers and network removed, every volume kept
     ordo apply [--dry-run]      # the deploy: build, render, secrets, then recreate exactly what changed
     ordo secrets list|materialize|set|rotate|import   # the secret store (ordo/host/secret_store.py)
     ordo notes-drift            # one pass of the scheduled notes sync drift check (ordo/host/notes_drift.py)
@@ -198,6 +199,18 @@ def main(argv: list[str] | None = None) -> int:
                         help="do not build first-party images the rendered compose names but the "
                              "daemon lacks (compose then fails on the missing image)")
         sp.set_defaults(func=func)
+    # `down`: the whole stack, through the same argv builder. It never removes a volume; removing
+    # data is a separate, deliberate step (docs/data.md).
+    pdn = sub.add_parser("down", help="stop the whole stack: removes its containers and network, keeps every "
+                                      "volume (refuses during a GPU lease)")
+    pdn.add_argument("--out", default="out", help="the rendered stack directory (default: out)")
+    pdn.add_argument("--project", default="ordo", help="compose project name (default: ordo)")
+    pdn.add_argument("--dry-run", action="store_true",
+                     help="check the lease and print the docker compose argv without running it")
+    pdn.add_argument("--force", action="store_true",
+                     help="skip the GPU lease check: stop even while GPU work holds the lease (that work "
+                          "is lost), or when the lease state cannot be read")
+    pdn.set_defaults(func=_handler("ordo.host.cli_stack", "cmd_down"))
     # `build`: first-party images, tagged with the commit that last changed each image's inputs and
     # recorded in <out>/images.json, which every render pins the compose to (ordo/render/image_tags.py).
     pb = sub.add_parser("build", help="build the first-party images the rendered stack runs")

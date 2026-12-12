@@ -1,10 +1,15 @@
-"""`ordo up` / `ordo recreate`: the one sanctioned way to bring the stack up from the host.
+"""`ordo up` / `ordo recreate` / `ordo down`: the one sanctioned way to bring the stack up from the
+host, and to take it down.
 
 It runs the compose invocation `compose_argv` builds (ordo/render/stack.py, the ONE builder, shared
 with ops-controller's `DockerBackend._compose`), after the GPU lease check that runs before any host
 bring-up. A whole-stack `up -d` during a render starts the llama.cpp the scheduler evicted to make
 room, and two tenants on one card have crashed the host. So the command asks ops-controller's
 `/status` first and refuses when the bring-up would start an evicted resident.
+
+`ordo down` is the whole-project `down` through the same builder. It removes containers and the
+network, never a volume, and refuses while the GPU is leased (the work holding the lease would be
+cut off) unless forced.
 """
 from __future__ import annotations
 
@@ -230,6 +235,77 @@ def bring_up(out_dir: str, project: str, services: Sequence[str], *, whole_stack
             return code
 
     cmd = compose_argv(compose_dir, project, *args, profiles=profiles)
+    print(f"$ {shlex.join(cmd)}")
+    if dry_run:
+        return 0
+    return run_compose(cmd)
+
+
+def kept_volumes(doc: dict, project: str) -> list[str]:
+    """The named volumes the rendered stack declares, as docker names them. A down keeps them all."""
+    names = []
+    for key, spec in sorted((doc.get("volumes") or {}).items()):
+        names.append(str((spec or {}).get("name") or f"{project}_{key}"))
+    return names
+
+
+def down_refusal(gpu: dict | None) -> str | None:
+    """Why the whole stack must not be taken down now, or None when it is safe. The same rule as
+    ops-controller's own whole-stack down (`compose_down` in ordo/control/lifecycle.py): a down
+    removes the lease holder's container, so its GPU work is lost."""
+    if gpu is None:
+        return None  # no ops-controller running: there is no lease to honor
+    try:
+        leased = is_leased(gpu)
+    except LeaseUnknown as e:
+        return f"refusing: {e}"
+    if leased:
+        return (f"refusing to take the stack down while the GPU is leased ({_holders(gpu)}). "
+                f"It would cut off the GPU work holding the lease. Wait for the lease to end, "
+                f"or pass --force to stop anyway.")
+    return None
+
+
+def take_down(out_dir: str, project: str, *, dry_run: bool, force: bool = False) -> int:
+    """Check the lease, then run (or with dry_run print) the whole-project compose `down`: every
+    container of the project and its network are stopped and removed, every profile included.
+    Volumes, bind-mounted data, the rendered config and images are kept. `force` skips the lease
+    check, so a stack whose ops-controller cannot answer can still be stopped.
+
+    Exit codes: 0 ok, 1 no readable render, 2 refused because of the GPU lease or because the
+    lease could not be read; otherwise compose's own exit code.
+    """
+    compose_dir = Path(out_dir).resolve().as_posix()
+    try:
+        doc = load_compose(compose_dir)
+    except (OSError, yaml.YAMLError) as e:
+        print(f"cannot read {compose_dir}/{COMPOSE_FILE} ({e}); render first: "
+              f"ordo render --out {compose_dir}", file=sys.stderr)
+        return 1
+
+    if not force:
+        # Read by module attribute at call time, so tests can replace the reader.
+        try:
+            gpu = read_gpu_status(project)
+        except LeaseUnknown as e:
+            print(f"refusing: {e}. The GPU lease state is unknown, so a down could cut off running "
+                  f"GPU work. Pass --force to stop anyway.", file=sys.stderr)
+            return 2
+        refusal = down_refusal(gpu)
+        if refusal:
+            print(refusal, file=sys.stderr)
+            return 2
+
+    volumes = kept_volumes(doc, project)
+    print(f"removes: every container of project '{project}' and its network")
+    print(f"keeps: {len(volumes)} named volume(s), the data directory (DATA_PATH), "
+          f"the rendered config in {compose_dir} and every image")
+    for name in volumes:
+        print(f"  {name}")
+
+    # Every profile, so a profiled service is taken down too. --remove-orphans also removes a
+    # container of a service the render no longer defines: left behind, it keeps the network.
+    cmd = compose_argv(compose_dir, project, "down", "--remove-orphans", profiles=profiles_in(doc))
     print(f"$ {shlex.join(cmd)}")
     if dry_run:
         return 0

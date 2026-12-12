@@ -42,8 +42,8 @@ killed cron for 22h - the volume removes that failure mode.
 
 Edit brain files via `docker exec ordo-agent-1 /command/s6-setuidgid hermes …` (or the
 `\\wsl$\docker-desktop\...\volumes\ordo_hermes-home\_data` path from Windows). To start
-from a clean slate: `docker compose -p ordo down`, `docker volume rm ordo_hermes-home`,
-`ordo up --all` (from the repo root).
+from a clean slate, from the repo root: `ordo down`, `docker volume rm ordo_hermes-home`,
+`ordo up --all`.
 
 ## Discord setup
 
