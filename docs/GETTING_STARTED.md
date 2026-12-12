@@ -48,6 +48,7 @@ Env knobs (optional): `EMBED_MODEL`, `RAG_COLLECTION`, `RAG_CHUNK_SIZE`, `RAG_CH
 `model-gateway` has no host port publish (core services publish nothing - see `ordo/render/compose.py`). Host and tailnet tools reach it through the Caddy front door at `/llm/`, which bypasses SSO for programmatic clients and instead requires the LiteLLM bearer key:
 
 - Point Cursor or any OpenAI-compatible client at `https://${CADDY_TAILNET_HOSTNAME}/llm/v1` with `Authorization: Bearer ${LITELLM_MASTER_KEY}`.
+- The route proxies the API under `/llm/v1/` only (chat, completions, embeddings, models, responses, Anthropic-format `messages`). Every other path answers 404, so a client whose base URL is `/llm` without `/v1` does not work. LiteLLM's admin UI, swagger and key management are reached through the SSO-gated admin port (see [Network Ports](configuration.md#network-ports)), never through this route.
 - This works from the host and from any tailnet device - there is no `127.0.0.1:11435` shortcut. There is no `ordo.yaml` switch that publishes the port on the host: `overrides:` accepts only the llama.cpp tuning keys (anything else is a render error), and container options live in the service manifest (`services/model-gateway/plugin.yaml`), changed through a reviewed pull request, which is not the shipped default.
 
 ## Tailscale + SSO front door
