@@ -189,12 +189,14 @@
 # The BROWSABLE face of model-gateway, behind SSO like every other UI here: the admin
 # UI lives at /ui/ (keys, teams, spend, MCP servers, models); swagger stays at /.
 #
-# It needs an origin ROOT. The :443 `/llm/*` route (further down) strips its prefix
-# and LiteLLM then emits ROOT-ABSOLUTE asset paths - `/ui/_next/...`, `/swagger/swagger-ui.css`,
-# `/swagger/...js`. Through `/llm/` the HTML returns 200 but every asset resolves to
-# `https://<host>/ui/_next/...` (or `/swagger/...`), escapes the `/llm/*` handler, falls through
-# to the front door and 404s: a blank page that looks like the service is down. Same class
+# It needs an origin ROOT: LiteLLM emits ROOT-ABSOLUTE asset paths - `/ui/_next/...`,
+# `/swagger/swagger-ui.css`, `/swagger/...js` - so under a prefix-stripping subpath the HTML
+# loads and every asset 404s: a blank page that looks like the service is down. Same class
 # of bug as the Hermes SPA base-path issue.
+#
+# It is also the ONLY edge route to the admin UI. The :443 `/llm/*` route (further down)
+# bypasses SSO, so it proxies the API paths alone and answers 404 for the UI, swagger and
+# every management path.
 #
 # Keep BOTH: `/llm/*` on :443 stays the SSO-BYPASSING programmatic API base for
 # Cline/Cursor/scripts (LITELLM_MASTER_KEY bearer, no interactive login possible),
@@ -240,12 +242,22 @@
     # interactive Google login. Auth is LiteLLM's own Bearer (a virtual key or
     # LITELLM_MASTER_KEY), which model-gateway enforces.
     handle_path /llm/* {
-        # LiteLLM's Prometheus endpoint runs UNAUTHENTICATED for the in-network scraper
-        # (require_auth_for_metrics_endpoint: false), and its labels carry key aliases, user
-        # emails and client IPs, so this SSO-bypassing route must never expose it (found 2026-09-12).
-        @metrics path /metrics /metrics/*
-        respond @metrics 404
-        reverse_proxy model-gateway:11435
+        # An allowlist, never a denylist. model-gateway serves much more than the API on this
+        # port: the admin UI with its settings and sign-in endpoints, the route listing, the
+        # OpenAPI document, health details, and /metrics. Several of those answer without a key
+        # (/metrics by design, for the in-network scraper; its labels carry key aliases, user
+        # emails and client IPs), and the set changes with every LiteLLM release. Only the API
+        # under /v1/ is proxied, where every route checks the Bearer key (the client base URL is
+        # https://<host>/llm/v1). Everything else is 404 here; the admin UI has its own
+        # SSO-gated port (:8449). Add a path only for an API a client needs, never a UI or
+        # management path.
+        @api path /v1/*
+        handle @api {
+            reverse_proxy model-gateway:11435
+        }
+        handle {
+            respond 404
+        }
     }
 
     # ---- MCP gateway (LiteLLM aggregated tools on model-gateway) for tailnet MCP clients ----
