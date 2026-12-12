@@ -9,7 +9,7 @@ plane and the operator's shell. The queries over the rendered compose (`lifecycl
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import yaml
 
@@ -32,6 +32,22 @@ def expand_env(value: str, env: dict[str, str]) -> str:
         is_default = (m.group(2) or "").endswith("-")
         return (m.group(3) or "") if is_default else ""
     return COMPOSE_VAR_RE.sub(sub, value)
+
+
+def unset_required_vars(doc: dict, env: Mapping[str, str]) -> list[str]:
+    """Every name the rendered compose `doc` guards with a fail-loud reference that `env` does not
+    satisfy, sorted: `${NAME:?message}` needs a non-empty value, `${NAME?message}` only needs the
+    name set. `docker compose` refuses the whole file on the first such name, so a render that has
+    any cannot start."""
+    missing = set()
+    for text in _strings(doc):
+        for match in COMPOSE_VAR_RE.finditer(text):
+            name, operator = match.group(1), match.group(2) or ""
+            if operator == ":?" and env.get(name) in (None, ""):
+                missing.add(name)
+            elif operator == "?" and name not in env:
+                missing.add(name)
+    return sorted(missing)
 
 
 # Docker Desktop daemon races that a bounded wait and retry get past. "did not receive an exit event":
