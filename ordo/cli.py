@@ -65,6 +65,10 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--force", action="store_true",
                     help="without --source, render the example source even though --out holds the "
                          "operator's ordo.yaml (replaces the rendered stack with the example's)")
+    pr.add_argument("--allow-unset", action="store_true",
+                    help="write the render even though the source leaves a value the stack requires unset "
+                         "(BASE_PATH, DATA_PATH): it cannot start as rendered. For checking a template "
+                         "such as ordo.example.yaml; `ordo init` writes a source that sets them")
     pr.set_defaults(func=_handler("ordo.host.cli_render", "cmd_render"))
     # `init` = the one-command install wizard: at most three questions (model, features, start
     # now), local-only, no accounts. `setup` is a backwards-compatible alias. Both write a
