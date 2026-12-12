@@ -180,7 +180,11 @@ def test_legacy_paths_redirect_to_subdomains(caddyfile_text: str) -> None:
 
 def _site_block(text: str, port: str) -> str:
     """Return the body of the `:<port> { … }` site block (brace-matched)."""
-    marker = f":{port} {{"
+    return _block_after(text, f":{port} {{")
+
+
+def _block_after(text: str, marker: str) -> str:
+    """Return the body of the block that `marker` (a line ending in `{`) opens, brace-matched."""
     start = text.index(marker) + len(marker)
     depth = 1
     i = start
@@ -277,16 +281,84 @@ def test_mcp_route_proxies_litellm_and_has_no_static_token(caddyfile_text: str) 
     assert "handle_path /mcp" not in caddyfile_text, "/mcp must NOT be stripped: LiteLLM serves at /mcp"
 
 
+def _llm_route_proxies(caddyfile_text: str, path: str) -> bool:
+    """Whether the edge forwards `/llm<path>` to model-gateway, read from the route itself.
+
+    The route must have exactly this shape: one named path matcher, one `handle` on it holding the
+    only `reverse_proxy`, and a catch-all `handle` that answers 404. `path` is the request path
+    after `handle_path` stripped `/llm`. Caddy's path matcher is case-insensitive, and a pattern
+    ending in `*` matches by prefix.
+    """
+    route = _block_after(caddyfile_text, "handle_path /llm/* {")
+    matchers = re.findall(r"^\s*@(\w+) path (.+)$", route, flags=re.MULTILINE)
+    assert len(matchers) == 1, "the /llm route must name its allowed paths in one path matcher"
+    name, patterns = matchers[0]
+    assert route.count("reverse_proxy") == 1, "the /llm route must have exactly one reverse_proxy"
+    assert "reverse_proxy model-gateway:11435" in _block_after(route, f"handle @{name} {{"), (
+        "the /llm route's reverse_proxy must sit inside the handle on its allowed paths")
+    assert "respond 404" in _block_after(route, "handle {"), (
+        "everything the /llm route does not allow must be answered 404 by a catch-all handle")
+    for pattern in patterns.split():
+        if pattern.endswith("*"):
+            if path.lower().startswith(pattern[:-1].lower()):
+                return True
+        elif path.lower() == pattern.lower():
+            return True
+    return False
+
+
+@pytest.mark.parametrize("path", [
+    "/v1/chat/completions",
+    "/v1/completions",
+    "/v1/embeddings",
+    "/v1/models",
+    "/v1/responses",
+    "/v1/messages",
+])
+def test_llm_route_proxies_the_api(caddyfile_text: str, path: str) -> None:
+    """/llm/* bypasses SSO so programmatic clients (base URL `https://<host>/llm/v1`) can reach the
+    OpenAI-compatible API. Every route under /v1/ checks LiteLLM's own Bearer key."""
+    assert _llm_route_proxies(caddyfile_text, path), f"/llm{path} must reach model-gateway"
+
+
+@pytest.mark.parametrize("path", [
+    "/",
+    "/ui",
+    "/ui/",
+    "/ui/_next/static/chunk.js",
+    "/.well-known/litellm-ui-config",
+    "/litellm/.well-known/litellm-ui-config",
+    "/routes",
+    "/openapi.json",
+    "/docs",
+    "/redoc",
+    "/swagger/swagger-ui.css",
+    "/sso/key/generate",
+    "/sso/callback",
+    "/key/generate",
+    "/user/info",
+    "/config/yaml",
+    "/health/readiness",
+    "/public/model_hub",
+    "/chat/completions",
+    "/v1",
+    "/v10/models",
+])
+def test_llm_route_does_not_proxy_the_rest_of_the_gateway(caddyfile_text: str, path: str) -> None:
+    """model-gateway serves its admin UI, sign-in, key management, route listing and OpenAPI document
+    on the same port as the API, and several of those answer without a key. The SSO-bypassing route
+    is an allowlist, so none of them is reachable through it; the admin UI has its own SSO-gated
+    port. A denylist here would have to follow every LiteLLM release."""
+    assert not _llm_route_proxies(caddyfile_text, path), f"/llm{path} must not reach model-gateway"
+
+
 def test_llm_route_blocks_litellm_metrics(caddyfile_text: str) -> None:
     """/llm/* bypasses SSO for programmatic clients, and LiteLLM's /metrics needs no key
     (require_auth_for_metrics_endpoint: false, so the in-network Prometheus can scrape it). Its
-    labels carry key aliases, user emails and client IPs, so the edge must answer 404 for the
-    stripped /metrics paths BEFORE the reverse_proxy, or the tailnet reads them unauthenticated."""
-    handler = caddyfile_text.split("handle_path /llm/* {", 1)[1].split("}", 1)[0]
-    assert "@metrics path /metrics /metrics/*" in handler
-    assert "respond @metrics 404" in handler
-    assert handler.index("respond @metrics 404") < handler.index("reverse_proxy model-gateway:11435"), (
-        "the metrics 404 must come before the proxy, or Caddy forwards the request first")
+    labels carry key aliases, user emails and client IPs, so the edge must never forward the
+    stripped /metrics paths, or the tailnet reads them unauthenticated."""
+    for path in ("/metrics", "/metrics/", "/metrics/anything"):
+        assert not _llm_route_proxies(caddyfile_text, path), f"/llm{path} must not reach model-gateway"
 
 
 def test_only_the_hermes_site_skips_the_sso_gate_and_its_own_login_is_configured(caddyfile_text: str) -> None:
