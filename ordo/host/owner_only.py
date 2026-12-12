@@ -46,13 +46,22 @@ def _restrict(path: Path) -> str | None:
 
 def restrict_to_owner(path: Path) -> str:
     """Make `path` readable by its owner only, and say how. On Windows `chmod` sets no access
-    control, so the file's ACL is replaced with one granting the current user alone (icacls)."""
+    control, so the file's ACL is replaced with one granting the current user alone (icacls).
+    A failure is the returned text, starting with WARNING: the caller must show it."""
     failure = _restrict(path)
     if failure is not None:
         return f"WARNING: could not restrict {path} to its owner ({failure}); restrict it by hand"
     if os.name == "nt":
         return f"access limited to {os.environ.get('USERNAME', '')} (NTFS ACL)"
     return "access limited to the owner (mode 700/600)"
+
+
+def require_owner_only(path: Path) -> None:
+    """Limit `path` to its owner, or raise OSError saying why it could not be done. For a caller that
+    must not go on to write secrets into the path, such as a backup archive."""
+    failure = _restrict(path)
+    if failure is not None:
+        raise OSError(f"could not restrict {path} to its owner ({failure})")
 
 
 def restrict_to_owner_or_warn(path: Path) -> None:
@@ -63,10 +72,11 @@ def restrict_to_owner_or_warn(path: Path) -> None:
         print(f"WARNING: could not restrict {path} to its owner ({failure})", file=sys.stderr)
 
 
-def write_owner_only(path: Path, text: str, mode: int = 0o600) -> None:
-    """Write `text` to `path` atomically (temp file in the same directory, then replace), reachable
-    by its owner only. The temp file is restricted before the text is written, so the text is never
-    in a file others can read, and the replace keeps that file's access control.
+def write_owner_only(path: Path, content: str | bytes, mode: int = 0o600) -> None:
+    """Write `content` to `path` atomically (temp file in the same directory, then replace), reachable
+    by its owner only. The temp file is restricted before the content is written, so the content is
+    never in a file others can read, and the replace keeps that file's access control. Text is
+    written as UTF-8 with its line endings as given.
 
     `mode` is the POSIX mode of the result, 0600 unless a caller needs otherwise (a file secret is
     0644 inside an owner-only directory). It changes nothing on Windows, where the access control
@@ -75,8 +85,8 @@ def write_owner_only(path: Path, text: str, mode: int = 0o600) -> None:
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         restrict_to_owner_or_warn(Path(tmp))
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
+        with os.fdopen(fd, "wb") as f:
+            f.write(content.encode("utf-8") if isinstance(content, str) else content)
         os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:

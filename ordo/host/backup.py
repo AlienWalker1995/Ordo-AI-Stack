@@ -45,7 +45,7 @@ from ..render import backup_policy, stack
 from ..render.changed_set import OPS_CONTROLLER_SERVICE
 from ..render.models_volume import HELPER_IMAGE
 from . import bringup, parity
-from .owner_only import restrict_to_owner
+from .owner_only import require_owner_only, restrict_to_owner, write_owner_only
 
 ARCHIVE_FORMAT = 1
 MANIFEST_MEMBER = "manifest.json"
@@ -360,9 +360,12 @@ def restore_config(archive: Path, manifest: Mapping[str, Any], stack_dir: Path, 
             lines.append(f"  [config] {name}: {'would restore' if dry_run else 'restored'} to {target}")
             if not dry_run:
                 stack_dir.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
                 if name in SECRET_CONFIG_FILES:
-                    restrict_to_owner(target)
+                    # Restricted before the secrets are written; a restriction that cannot be set
+                    # is a warning on stderr, and `ordo doctor` reports the file.
+                    write_owner_only(target, data)
+                else:
+                    target.write_bytes(data)
     return lines
 
 
@@ -713,7 +716,11 @@ def run_backup(*, stack_dir: Path, project: str, dest: Path, only: Sequence[str]
     }
     try:
         with tarfile.open(partial, "w:") as tar:
-            restrict_to_owner(partial)
+            try:
+                require_owner_only(partial)  # before the first secret is written into it
+            except OSError as e:
+                raise BackupError(f"{e}: refusing to write the stack's secrets into it. Pass --out with a "
+                                  f"directory where a file's access can be limited") from e
             for name in config:
                 manifest["config"].append({"file": name, **_add_file(tar, stack_dir / name, f"config/{name}")})
             # Online dumps and live snapshots first, then the ones that stop services.
