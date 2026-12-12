@@ -14,7 +14,7 @@ name = "ordo"
 version = "1.0.0"
 description = "Ordo — a portable, self-configuring, hardware-right-sizing AI stack"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = ["pyyaml>=6.0"]
 
 [project.optional-dependencies]
