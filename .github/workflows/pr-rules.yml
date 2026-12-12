@@ -1,8 +1,9 @@
 name: PR rules
 
 # The contribution rules that can be checked by a machine (CONTRIBUTING.md): a pull request targets
-# the default branch, carries no AI-assistant attribution, and has no em dash in its commit
-# messages, its title and body, or the tracked Markdown files.
+# the default branch, carries no AI-assistant attribution, has no em dash in its commit
+# messages, its title and body, or the tracked Markdown files, and adds its changelog entry as a
+# fragment file instead of editing CHANGELOG.md.
 # No `branches:` filter on purpose: the first rule exists to catch a pull request that targets some
 # other branch, and the CI workflow never runs for those. `edited` re-checks a changed title, body
 # or target branch. No secrets are used, so the pull request's own copy of the script runs.

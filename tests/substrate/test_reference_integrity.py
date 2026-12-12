@@ -83,6 +83,8 @@ _HAS_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")  # http:, mailto:, vscode
 # Historical records legitimately reference deleted files; runtime dirs are gitignored
 # and absent for cloners by design.
 _EXEMPT_SOURCES = {"CHANGELOG.md"}
+# Its fragments are changelog entries not folded in yet: the same historical text.
+_EXEMPT_SOURCE_PREFIXES = ("changelog.d/",)
 _EXEMPT_TARGET_PREFIXES = ("data/", "out/", "models/")
 
 
@@ -101,7 +103,7 @@ def test_relative_markdown_links_resolve():
     broken: list[str] = []
     for md in _tracked_markdown():
         rel_source = md.relative_to(ROOT).as_posix()
-        if rel_source in _EXEMPT_SOURCES:
+        if rel_source in _EXEMPT_SOURCES or rel_source.startswith(_EXEMPT_SOURCE_PREFIXES):
             continue
         text = md.read_text(encoding="utf-8", errors="replace")
         # Strip fenced code blocks: a doc teaching link syntax must not fail CI.

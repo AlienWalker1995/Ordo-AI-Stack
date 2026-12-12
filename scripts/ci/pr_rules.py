@@ -9,10 +9,15 @@ is the check. Standard library only.
   2. No AI-assistant attribution in a commit message or in a pull request's title and body.
   3. No em dash in a commit message, in a pull request's title and body, or in a tracked
      Markdown file. Use a comma, a colon, parentheses or a plain hyphen.
+  4. A changelog entry is a fragment file (changelog.d/<category>-<slug>.md, one entry each),
+     never a direct edit of CHANGELOG.md: every pull request used to edit the top of that file,
+     so open pull requests conflicted with each other. Only the assemble step
+     (scripts/ci/changelog_fragments.py) changes CHANGELOG.md.
 
 What is checked:
-  - tracked Markdown files, always;
-  - with --base SHA, the message of every commit after SHA up to HEAD;
+  - tracked Markdown files and the changelog fragments, always;
+  - with --base SHA, the message of every commit after SHA up to HEAD, and the files changed
+    since HEAD's merge base with SHA (rule 4);
   - with --message-file PATH, that one message (the commit-msg hook);
   - the pull request's text and target, from the environment: PR_RULES_TITLE, PR_RULES_BODY,
     PR_RULES_BASE_REF and PR_RULES_DEFAULT_BRANCH (a workflow sets them; unset means not a
@@ -28,6 +33,10 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+# The sibling module, however this file was loaded (run as a script, or by path from the tests).
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import changelog_fragments  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 EM_DASH = "—"
@@ -76,6 +85,29 @@ def commit_findings(base: str, root: Path = ROOT, end: str = "HEAD") -> list[str
     return found
 
 
+def changelog_findings(base: str, root: Path = ROOT, end: str = "HEAD") -> list[str]:
+    """A finding when the change edits CHANGELOG.md and is not the assemble step.
+
+    The assemble step is recognized by its shape: besides CHANGELOG.md it only deletes fragments,
+    and it deletes at least one.
+    """
+    changelog = changelog_fragments.CHANGELOG
+    fragment_dir = changelog_fragments.FRAGMENT_DIR
+    # With -z the output is status, NUL, path, NUL, repeated; --no-renames keeps it to one path each.
+    fields = _git(root, "diff", "--name-status", "--no-renames", "-z", f"{base}...{end}").split("\0")
+    status_of = dict(zip(fields[1::2], fields[0::2]))
+    if changelog not in status_of:
+        return []
+    others = {path: status for path, status in status_of.items() if path != changelog}
+    deletes_only_fragments = all(status == "D" and changelog_fragments.is_fragment_path(path)
+                                 for path, status in others.items())
+    if others and deletes_only_fragments:
+        return []
+    return [f"{changelog}: edited directly; put the entry in a new file {fragment_dir}/<category>-<slug>.md "
+            f"instead and leave {changelog} unchanged ({fragment_dir}/README.md). Only the assemble step, "
+            f"which changes {changelog} and deletes fragments and nothing else, may edit it"]
+
+
 def pull_request_findings(environment: dict[str, str]) -> list[str]:
     found = []
     base_ref = environment.get("PR_RULES_BASE_REF", "").strip()
@@ -101,8 +133,10 @@ def main(argv: list[str] | None = None) -> int:
         found = text_findings("commit message", message)
     else:
         found = markdown_findings()
+        found.extend(changelog_fragments.fragment_findings())
         if args.base:
             found.extend(commit_findings(args.base))
+            found.extend(changelog_findings(args.base))
         found.extend(pull_request_findings(dict(os.environ)))
 
     for line in found:
