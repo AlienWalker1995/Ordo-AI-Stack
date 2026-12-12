@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -448,6 +449,20 @@ HOLD_LOCK = (
 )
 
 
+def _lock_once_its_dead_holder_is_gone(lock: Path, within_seconds: float = 10.0):
+    """The lock, or None when it is still held `within_seconds` after its holder was killed.
+
+    In a Windows virtualenv `sys.executable` is a launcher, and the interpreter that holds the lock
+    is its child. Killing the launcher ends that child too, but about a millisecond after `wait()`
+    on the launcher returns, so the lock is asked for until it is free instead of exactly once."""
+    deadline = time.monotonic() + within_seconds
+    while True:
+        held = deploy.acquire_lock(lock)
+        if held is not None or time.monotonic() >= deadline:
+            return held
+        time.sleep(0.01)
+
+
 def test_a_killed_pass_holds_no_lock(tmp_path):
     lock = tmp_path / "deploy" / "lock"
     holder = subprocess.Popen([sys.executable, "-c", HOLD_LOCK, str(lock)], stdout=subprocess.PIPE, text=True,
@@ -459,7 +474,7 @@ def test_a_killed_pass_holds_no_lock(tmp_path):
         holder.kill()
         holder.wait()
         holder.stdout.close()
-    held = deploy.acquire_lock(lock)
+    held = _lock_once_its_dead_holder_is_gone(lock)
     assert held is not None
     held.close()
 
