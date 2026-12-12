@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for contributing to Ordo.
+This repository is a showcase of one person's work. Pull requests and issues from others are not accepted. The rules below are the ones the owner's own changes follow.
 
 > **The stack is Ordo, defined and operated entirely from the repo root.** Config is rendered from `ordo.yaml` (tracked template: `ordo.example.yaml`).
 
