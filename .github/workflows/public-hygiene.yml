@@ -3,19 +3,18 @@ name: Public hygiene
 # This repo is public. A pull request publishes its files, its commits (messages and author
 # addresses) and its own title and body; this checks all of them for anything that identifies the
 # operator or their deployment (CONTRIBUTING.md).
-# Every pull request whose target branch already carries this workflow fires it, whatever that
-# target is: a stacked PR publishes its commits and text too, and once the branch that introduces
-# this workflow merges, every target below it in the stack is covered. The branch that introduces
-# it is protected in the meantime by the Pytest job's tracked-files layer and the pre-push hook.
-# `edited` is in the trigger list so a changed title or body is checked again.
+# Every pull request fires it, whatever its target branch: a stacked PR publishes its commits and
+# text too. `edited` is in the trigger list so a changed title or body is checked again.
 #
-# The event type is pull_request_target, so this workflow definition itself runs from the TARGET
-# branch: same-repo pull requests receive the denylist secret, and a branch that could edit this
-# very file could otherwise print the secret in a transformed form (GitHub masks only the literal
-# value). Only the head commit's data is checked out below - pinned SHA, SHA-pinned action -
-# never its code.
+# The event type is pull_request, not pull_request_target: GitHub blocks pull_request_target on
+# public repositories unless an Actions policy allows it, and a blocked run never starts, so
+# nothing is checked. With pull_request this workflow definition comes from the pull request
+# itself, and GitHub hands the denylist secret only to a pull request from a branch of this
+# repository. Whoever can push such a branch can already read repository secrets from any
+# workflow, so nothing new is exposed. A pull request from a fork or from Dependabot receives no
+# secret and is checked for the generic shapes only; the run's output says which layers ran.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited]
 
 permissions:
@@ -44,13 +43,13 @@ jobs:
               git fetch --no-tags origin "${ORDO_HYGIENE_BASE}"
           fi
 
-      # Where the checker comes from. Standard library only, so no install step. The denylist
-      # secret IS available here even to pull requests from a fork (pull_request_target runs in
-      # the target's context), which is why the two run steps below scope it to the base-checker
-      # step only: a branch that edits the script could otherwise turn it into a printer for its
-      # own environment (GitHub masks only the literal secret value, not a transform). The base
-      # script is materialized two directories down so its ROOT resolves to this checkout; the
-      # scan reads only tracked files, so the materialized copy is invisible to it.
+      # Where the checker comes from. Standard library only, so no install step. The two run
+      # steps below scope the denylist secret to the base-checker step only, so a pull request is
+      # judged by the checker its target branch already carries, and a branch that edits the
+      # script cannot turn it into a printer for its own environment (GitHub masks only the
+      # literal secret value, not a transform). The base script is materialized two directories
+      # down so its ROOT resolves to this checkout; the scan reads only tracked files, so the
+      # materialized copy is invisible to it.
       - name: Select the checker source
         env:
           ORDO_HYGIENE_BASE: ${{ github.event.pull_request.base.sha }}

@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -58,6 +59,14 @@ def test_boot_reconciles_packs_before_installing_their_requirements():
 # The clone, drift and fetch-failure paths of the reconciler, exercised end to end: the function
 # is lifted out of boot.sh and run with COMFY_DIR pointed at a temp dir and the manifest at a
 # temp file, against a real local git repo standing in for GitHub.
+
+# boot.sh runs in the Linux ComfyUI container. Its functions call `bash` and `python3` from PATH; on a
+# Windows host `bash` resolves to the WSL launcher and there is no `python3`, so these tests cannot
+# run the functions there.
+needs_boot_shell = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="boot.sh runs in the Linux ComfyUI container: its functions need bash and python3 on PATH")
+
 
 def _git(cwd, *args):
     r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
@@ -112,6 +121,7 @@ def _run_reconcile(comfy_dir, manifest_path, expect_rc=0):
     return r
 
 
+@needs_boot_shell
 def test_missing_pack_is_cloned_to_its_ref(tmp_path):
     up, shas = _make_upstream(tmp_path)
     comfy = tmp_path / "comfy"
@@ -124,6 +134,7 @@ def test_missing_pack_is_cloned_to_its_ref(tmp_path):
     assert "node pack Pack at" in r.stdout
 
 
+@needs_boot_shell
 def test_drifted_pack_is_reset_to_its_ref(tmp_path):
     up, shas = _make_upstream(tmp_path)
     comfy = tmp_path / "comfy"
@@ -138,6 +149,7 @@ def test_drifted_pack_is_reset_to_its_ref(tmp_path):
     assert "drift" in r.stdout
 
 
+@needs_boot_shell
 def test_fetch_failure_dies_and_keeps_the_old_commit(tmp_path):
     up, shas = _make_upstream(tmp_path)
     comfy = tmp_path / "comfy"
@@ -152,6 +164,7 @@ def test_fetch_failure_dies_and_keeps_the_old_commit(tmp_path):
     assert _git(pack, "rev-parse", "HEAD") == shas[0]  # old pack untouched
 
 
+@needs_boot_shell
 def test_drifted_pack_with_local_edits_lands_on_the_pinned_commit(tmp_path):
     up, shas = _make_upstream(tmp_path)
     comfy = tmp_path / "comfy"
@@ -169,7 +182,8 @@ def test_drifted_pack_with_local_edits_lands_on_the_pinned_commit(tmp_path):
     assert (pack / "node.py").read_text(encoding="utf-8") == "# v1\n"
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses directory permissions")
+@needs_boot_shell
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses directory permissions")
 def test_checkout_failure_dies(tmp_path):
     up, shas = _make_upstream(tmp_path)
     comfy = tmp_path / "comfy"
@@ -189,6 +203,7 @@ def test_checkout_failure_dies(tmp_path):
     assert "FATAL" in r.stderr and "checkout failed" in r.stderr
 
 
+@needs_boot_shell
 def test_unversioned_pack_survives_a_failed_clone(tmp_path):
     up, shas = _make_upstream(tmp_path)
     comfy = tmp_path / "comfy"
@@ -207,6 +222,7 @@ def test_unversioned_pack_survives_a_failed_clone(tmp_path):
     assert not (pack / "local_patch.py").exists()
 
 
+@needs_boot_shell
 def test_malformed_manifest_fails_loudly(tmp_path):
     comfy = tmp_path / "comfy"
     comfy.mkdir()
@@ -216,6 +232,7 @@ def test_malformed_manifest_fails_loudly(tmp_path):
     assert "unreadable" in r.stderr
 
 
+@needs_boot_shell
 def test_dotdot_name_is_rejected_before_touching_the_app_tree(tmp_path):
     up, shas = _make_upstream(tmp_path)
     comfy = tmp_path / "comfy"
@@ -228,6 +245,7 @@ def test_dotdot_name_is_rejected_before_touching_the_app_tree(tmp_path):
     assert (comfy / "marker.txt").exists()
 
 
+@needs_boot_shell
 def test_existing_clone_is_fetched_from_the_declared_remote(tmp_path):
     # The pack was cloned from a FORK whose history lacks the declared sha: without enforcing
     # the declared url, the fetch hits the fork and the pack stays drifted forever.
@@ -298,6 +316,7 @@ def _repo_nodes(tmp_path, packs):
     return root
 
 
+@needs_boot_shell
 def test_repo_packs_are_copied_in_and_replace_the_volume_copy(tmp_path):
     src = _repo_nodes(tmp_path, {"ordo-pack": {"__init__.py": "# repo\n", "nodes/a.py": "A = 1\n",
                                               "nodes/__pycache__/a.cpython-313.pyc": "stale"}})
@@ -317,6 +336,7 @@ def test_repo_packs_are_copied_in_and_replace_the_volume_copy(tmp_path):
     assert "declared: ordo-pack" in r.stdout
 
 
+@needs_boot_shell
 def test_a_repo_pack_removed_from_git_is_removed_but_unmarked_packs_stay(tmp_path):
     src = _repo_nodes(tmp_path, {"kept": {"__init__.py": ""}})
     comfy = tmp_path / "comfy"
@@ -331,6 +351,7 @@ def test_a_repo_pack_removed_from_git_is_removed_but_unmarked_packs_stay(tmp_pat
     assert (nodes / "operator-pack" / "__init__.py").exists()
 
 
+@needs_boot_shell
 def test_no_repo_nodes_mount_is_a_skip_not_a_failure(tmp_path):
     comfy = tmp_path / "comfy"
     (comfy / "custom_nodes").mkdir(parents=True)
@@ -338,6 +359,7 @@ def test_no_repo_nodes_mount_is_a_skip_not_a_failure(tmp_path):
     assert "skipping repo pack sync" in r.stdout
 
 
+@needs_boot_shell
 def test_dependencies_are_installed_for_declared_packs_only(tmp_path):
     up, _ = _make_upstream(tmp_path)
     ref = _commit(up, "requirements.txt", "pinned-dep==1\n", "deps")
@@ -356,6 +378,7 @@ def test_dependencies_are_installed_for_declared_packs_only(tmp_path):
     assert "UndeclaredPack" not in installed
 
 
+@needs_boot_shell
 def test_a_failed_dependency_install_does_not_block_boot(tmp_path):
     src = _repo_nodes(tmp_path, {"a": {"requirements.txt": "x\n"}, "b": {"requirements.txt": "y\n"}})
     comfy = tmp_path / "comfy"
@@ -365,6 +388,7 @@ def test_a_failed_dependency_install_does_not_block_boot(tmp_path):
     assert r.stdout.count("WARN failed") == 2 and "reached" in r.stdout
 
 
+@needs_boot_shell
 def test_submodules_of_a_pinned_pack_are_checked_out(tmp_path):
     # UltimateSDUpscale vendors its upscaler as a submodule; a clone without it imports nothing.
     sub_root = tmp_path / "sub-root"
@@ -430,6 +454,7 @@ def test_plugin_mounts_the_repo_nodes_read_only_as_config():
 
 # --- repo-owned scripts: the reel renderers the repo-owned packs shell out to ---------------------
 
+@needs_boot_shell
 def test_repo_scripts_replace_the_volume_scripts_dir(tmp_path):
     src = tmp_path / "repo-scripts"
     src.mkdir()
@@ -448,6 +473,7 @@ def test_repo_scripts_replace_the_volume_scripts_dir(tmp_path):
     assert not (comfy / "scripts.tmp").exists()
 
 
+@needs_boot_shell
 def test_no_repo_scripts_mount_is_a_skip_not_a_failure(tmp_path):
     comfy = tmp_path / "comfy"
     (comfy / "scripts").mkdir(parents=True)

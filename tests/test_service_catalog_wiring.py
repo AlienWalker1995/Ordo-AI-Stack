@@ -14,14 +14,16 @@ that needed an edit for every new plugin.
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import sys
 from pathlib import Path
 
-import yaml
-
 from ordo.control.broker import DockerBackend
+from ordo.render.catalog import Catalog
+from ordo.render.config import Source
+from ordo.render.engine import render
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -34,15 +36,29 @@ from dashboard.services_catalog import (  # noqa: E402
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-RENDERED_COMPOSE = REPO_ROOT / "out" / "docker-compose.yml"
+
+# The machine and site the stack below is rendered for. Two GPUs, because the voice plugin runs only on
+# a secondary card; the site keys are the ones the edge (which the Hermes Webapp card depends on) needs.
+RENDER_HARDWARE = {"gpus": [{"name": "primary", "vram_gb": 32, "uuid": "GPU-primary"},
+                            {"name": "secondary", "vram_gb": 8, "uuid": "GPU-secondary"}], "ram_gb": 128}
+RENDER_SITE = {"CADDY_BIND": "127.0.0.1", "CADDY_TAILNET_HOSTNAME": "host.example.ts.net",
+               "CADDY_TAILNET_DOMAIN": "example.ts.net", "SSO_ALLOWED_EMAILS": "me@example.com",
+               "MEMORY_VAULT_PATH": "/srv/vault"}
 
 
-def _rendered_services() -> set[str]:
-    """Every service in the rendered stack — what the control plane will actually accept."""
-    if not RENDERED_COMPOSE.exists():
-        return set()
-    doc = yaml.safe_load(RENDERED_COMPOSE.read_text(encoding="utf-8")) or {}
-    return set(doc.get("services") or {})
+@functools.cache
+def _rendered_services() -> frozenset[str]:
+    """Every service of a stack rendered with every card's plugin enabled: what the control plane
+    accepts when every card shows. Rendered in memory from the repo's manifests, never read from the
+    checkout's own out/: a developer's render enables only what that machine runs, so the checks
+    below would pass or fail by what happened to be rendered there."""
+    card_plugins = {card["plugin"] for card in SERVICES if card.get("plugin")}
+    source = Source.from_dict({"hardware": RENDER_HARDWARE, "model": "auto",
+                               "plugins": sorted(card_plugins | {"edge"}), "site": RENDER_SITE})
+    rendered = render(source, Catalog.load(REPO_ROOT / "catalog" / "models.yaml"))
+    not_enabled = card_plugins - set(rendered.plugins_enabled)
+    assert not not_enabled, f"the render left out card plugins {sorted(not_enabled)}: {rendered.warnings}"
+    return frozenset(rendered.compose_dict()["services"])
 
 
 # ── (a) Hermes ─────────────────────────────────────────────────────────────────
@@ -79,8 +95,6 @@ def test_every_ops_mapped_service_exists_in_the_rendered_stack():
     """Each OPS_SERVICE_MAP target must be a real compose service, else the card's
     start/stop/restart buttons fail against a name the control plane cannot resolve."""
     rendered = _rendered_services()
-    if not rendered:
-        __import__("pytest").skip("no rendered stack in this checkout")
     for display_id, compose_id in OPS_SERVICE_MAP.items():
         assert compose_id in rendered, (
             f"{display_id} -> {compose_id} is not a service in the rendered stack"
@@ -92,8 +106,6 @@ def test_every_runs_in_target_exists_in_the_rendered_stack():
     card into a container that does not exist: the row reads Unknown/stopped while the real
     container shows as its own row — the same drift class the ops_service check above stops."""
     rendered = _rendered_services()
-    if not rendered:
-        __import__("pytest").skip("no rendered stack in this checkout")
     for card in SERVICES:
         runs_in = card.get("runs_in")
         if runs_in:
