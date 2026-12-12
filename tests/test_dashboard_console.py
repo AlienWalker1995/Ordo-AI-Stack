@@ -958,6 +958,25 @@ def test_apps_come_from_cards_with_an_open_link_and_labelled_containers():
     assert apps[0]["status"] == "down" and apps[1]["description"] == "Chat"
 
 
+def test_an_external_cards_app_is_not_listed_under_ordo():
+    """A card for a service outside the stack (the operator's extra_service_catalogs) is not one of
+    Ordo's own UIs."""
+    cards = [{"id": "webui", "name": "Open WebUI", "open_url": "https://chat/", "ok": True},
+             {"id": "example-app", "name": "Example App", "open_url": "https://example-app.example.com/",
+              "ok": True, "external": True}]
+    apps = console.launcher_apps(cards, [_labelled("plain", "http://plain/", project="")])
+    assert [(a["group"], a["name"]) for a in apps] == [
+        ("Ordo", "Open WebUI"), ("Other", "Example App"), ("Other", "plain")]
+
+
+def test_an_external_card_is_a_probe_only_row_with_no_controls():
+    cards = [{"id": "example-app", "name": "Example App", "plugin": None, "external": True,
+              "open_url": "https://example-app.example.com/", "ok": True, "error": None}]
+    [row] = console.build_service_table(cards, {"open-webui": {"id": "open-webui", "state": "running"}})[:1]
+    assert (row["id"], row["control"], row["actions"], row["compose"]) == ("link:example-app", "link", [], None)
+    assert row["verdict"] == "up" and row["open_url"] == "https://example-app.example.com/"
+
+
 def test_a_labelled_container_without_a_name_or_group_falls_back_to_its_own():
     [app] = console.launcher_apps([], [_labelled("ugly-name-1", "http://x/", project="stack")])
     assert (app["name"], app["group"]) == ("ugly-name-1", "stack")

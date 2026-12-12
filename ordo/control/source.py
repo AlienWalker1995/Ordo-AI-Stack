@@ -15,6 +15,7 @@ from typing import Any
 from ..render.catalog import Catalog
 from ..render.config import Source
 from ..render.engine import render
+from ..render.extra_catalogs import recorded_catalogs
 from ..render.plugins import PluginRegistry
 from .responses import error
 
@@ -43,7 +44,10 @@ class StackSource:
 
     def render_source(self, source: Source) -> Any:
         """The render of a source that is not (yet) on disk."""
-        return render(source, self.catalog, self.registry)
+        # The operator's extra service catalogs are files on the host, out of this container's
+        # reach: merge the cards the host's last render recorded in out/.
+        recorded = recorded_catalogs(source.extra_service_catalogs, self.out_dir)
+        return render(source, self.catalog, self.registry, extra_service_catalogs=recorded)
 
     def read_text(self) -> str:
         return self.path.read_text(encoding="utf-8")

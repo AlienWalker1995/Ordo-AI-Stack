@@ -716,6 +716,9 @@ def build_service_table(cards: list[dict], containers_by_id: dict,
 
 # The group Ordo's own service UIs list under; a labelled container names its own.
 ORDO_APPS_GROUP = "Ordo"
+# The group for an app with no group of its own: a labelled container that names neither a group
+# nor a compose project, and a card for a service outside the stack.
+OTHER_APPS_GROUP = "Other"
 
 
 def _app_status(row: dict) -> str:
@@ -749,7 +752,8 @@ def launcher_apps(cards: list[dict], host_containers: list[dict] | None) -> list
             continue
         ok = card.get("ok")
         apps.append({"name": card.get("name") or card.get("id"), "url": card["open_url"],
-                     "description": card.get("description") or "", "group": ORDO_APPS_GROUP,
+                     "description": card.get("description") or "",
+                     "group": OTHER_APPS_GROUP if card.get("external") else ORDO_APPS_GROUP,
                      "status": "up" if ok else "down" if ok is False else "unknown"})
     for row in host_containers or []:
         link = row.get("link")
@@ -757,7 +761,7 @@ def launcher_apps(cards: list[dict], host_containers: list[dict] | None) -> list
             continue
         apps.append({"name": link.get("name") or row.get("name"), "url": link["href"],
                      "description": link.get("description") or "",
-                     "group": link.get("group") or row.get("project") or "Other",
+                     "group": link.get("group") or row.get("project") or OTHER_APPS_GROUP,
                      "status": _app_status(row)})
     spelling: dict[str, str] = {}
     for app in apps:

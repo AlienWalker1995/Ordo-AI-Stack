@@ -406,6 +406,80 @@ Enable or disable a server by editing `ordo.yaml`'s `plugins:` list (or through 
 LiteLLM reads config-file MCP servers at startup, and model-gateway's definition carries a digest of that config,
 so the render's changed set recreates it. After a hand edit, `ordo apply` does the same.
 
+## Service cards for services outside the stack
+
+The dashboard's service cards are data: each service declares its cards in
+`services/<id>/catalog.json`, and `ordo render` merges them into `out/services-catalog.json`, the
+only card list the dashboard reads (mounted read-only, `SERVICES_CATALOG_PATH`).
+
+`extra_service_catalogs:` in `ordo.yaml` adds cards for services the stack does not run: another
+compose project on the same host, or a service on another machine. Each entry is the path of a JSON
+file kept outside this repo, in the same `{"cards": [...]}` shape. A relative path resolves against
+the checkout, the way `site: SECRETS_SOURCE` does.
+
+```yaml
+extra_service_catalogs:
+  - ../example-app/dashboard-cards.json
+```
+
+```json
+{
+  "cards": [
+    {
+      "id": "example-app",
+      "name": "Example App",
+      "description": "An app in another compose project",
+      "order": 200,
+      "url": "https://example-app.example.com/",
+      "check": "https://example-app.example.com/health",
+      "hint": "Runs in the example-app project"
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` (required) | Lowercase letters, digits and hyphens. Unique across every extra catalog, and not the id of a stack card or the name of a stack service |
+| `name` (required) | The name shown on the card |
+| `description` | Text shown with the card's link in the Overview's launcher |
+| `category`, `hint`, `notes` | Text, carried with the card |
+| `order` | A whole number: where the card sorts among the stack's cards. Without one it sorts last |
+| `url` | The card's Open link, `http://` or `https://` |
+| `tailnet_label` | One DNS label. With the `tailnet-names` plugin enabled the Open link is `https://<label>.<CADDY_TAILNET_DOMAIN>/`; otherwise the card falls back to `url` |
+| `check` | The health URL, `http://` or `https://`. Without one the card's state is unknown |
+| `port` | The service's port, `1` to `65535`, carried with the card |
+| `background` | `true` leaves the card out of the Overview's launcher (a service with no UI to open) |
+
+These cards describe services the stack does not manage, so a card is a link and a health probe and
+nothing else. `ordo render` refuses, naming the file and the card:
+
+- a file it cannot read, that is not JSON, or that has no `cards` list;
+- a card without `id` or `name`, or with a value of the wrong type;
+- a field that binds a card to a service or plugin of the stack: `ops_service` and `runs_in` (the
+  Services page's start, stop and restart), `plugin`, `sso_port`, `sso_path`, `edge_check` and
+  `has_gpu`; and any field not in the table above;
+- an id that another extra card, a stack card or a stack service already has (the dashboard shows a
+  card as the container named like its id).
+
+**The health probe.** The dashboard container sends `GET <check>` itself, every time a page asks for
+the service list: a 3 second timeout, no redirects followed, no credentials, and only the result
+(up, or the error or status code) is shown, never the response body. So `check` must be a URL that
+container can reach from the stack's network: a DNS name or address on the LAN or tailnet, or the
+host's published port (`http://host.docker.internal:<port>/` on Docker Desktop). A container name in
+another compose project does not resolve there. The listed files are the operator's own
+configuration and are trusted like `ordo.yaml`: beyond the `http(s)` scheme, the render does not
+limit which host a `check` names, so anyone who can edit a listed file can make the dashboard
+request any URL it can reach. Keep the files where only the operator can write them.
+
+**Applying a change.** A render on the host reads the files; after editing, adding or removing one,
+run `ordo apply`. The dashboard loads the catalog once, at start, and its rendered definition
+carries the catalog's digest, so the apply recreates the dashboard. ops-controller
+renders inside its container, where the files do not exist: a host render records the validated
+cards in `out/extra-service-cards.json`, and a control-plane render (a model switch, a plugin
+toggle) merges that record, so it writes the same catalog. An edit to a listed file therefore never
+takes effect through the control plane alone.
+
 ## Compute Configuration
 
 Hardware detection and GPU pinning are done by the render engine, not a standalone script. `hardware: auto` in `ordo.yaml` (or `ordo detect`) probes the machine at render time, and `ordo render --out out` (run from the repo root) bakes the result directly into `out/.env` and `out/docker-compose.yml`. Re-run `ordo render` to re-detect after a hardware change.

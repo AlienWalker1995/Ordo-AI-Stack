@@ -142,6 +142,62 @@ def test_model_gateway_open_url_falls_back_when_host_unset(client, monkeypatch):
     assert mg["open_url"] is None
 
 
+# A card as `ordo render` merges it from the operator's `extra_service_catalogs`: a service
+# outside the stack (ordo/render/extra_catalogs.py).
+EXTERNAL_CARD = {"id": "example-app", "name": "Example App", "url": "https://example-app.example.com/",
+                 "check": "http://192.0.2.10:8080/health", "plugin": None, "external": True}
+
+
+def _only_card(monkeypatch, card: dict, tailnet_labels: dict | None = None) -> dict:
+    from dashboard import services_catalog
+
+    monkeypatch.delenv("MANIFEST_PATH", raising=False)
+    monkeypatch.setattr(services_catalog, "SERVICES", [card])
+    monkeypatch.setattr(services_catalog, "TAILNET_LABELS", tailnet_labels or {})
+    [served] = _service_cards()["services"]
+    return served
+
+
+def test_an_external_card_opens_its_own_url(client, monkeypatch):
+    """The stack serves no edge site for a service it does not run, so the link is the URL the
+    operator declared, with or without an edge host."""
+    monkeypatch.setenv("CADDY_TAILNET_HOSTNAME", "ordo.example.ts.net")
+    monkeypatch.delenv("TAILNET_NAMES_ENABLED", raising=False)
+    served = _only_card(monkeypatch, EXTERNAL_CARD)
+    assert served["open_url"] == "https://example-app.example.com/"
+    assert served["ok"] is True and "check" not in served
+
+
+def test_an_external_card_with_a_tailnet_label_opens_its_tailnet_name(client, monkeypatch):
+    monkeypatch.setenv("CADDY_TAILNET_DOMAIN", "example.ts.net")
+    monkeypatch.setenv("TAILNET_NAMES_ENABLED", "1")
+    card = {**EXTERNAL_CARD, "tailnet_label": "example"}
+    assert _only_card(monkeypatch, card, {"example-app": "example"})["open_url"] == "https://example.example.ts.net/"
+
+
+def test_an_external_card_with_a_tailnet_label_falls_back_to_its_url_without_the_names_layer(client, monkeypatch):
+    monkeypatch.setenv("CADDY_TAILNET_DOMAIN", "example.ts.net")
+    monkeypatch.delenv("TAILNET_NAMES_ENABLED", raising=False)
+    card = {**EXTERNAL_CARD, "tailnet_label": "example"}
+    assert _only_card(monkeypatch, card, {"example-app": "example"})["open_url"] == "https://example-app.example.com/"
+
+
+def test_an_external_card_without_a_url_has_no_link(client, monkeypatch):
+    monkeypatch.setenv("CADDY_TAILNET_HOSTNAME", "ordo.example.ts.net")
+    card = {k: v for k, v in EXTERNAL_CARD.items() if k != "url"}
+    assert _only_card(monkeypatch, card)["open_url"] is None
+
+
+def test_a_stack_cards_url_is_still_never_its_link(client, monkeypatch):
+    """A stack card's `url` is a host:port that only exists on the host itself; only an external
+    card's `url` is a link."""
+    monkeypatch.setenv("CADDY_TAILNET_HOSTNAME", "ordo.example.ts.net")
+    monkeypatch.delenv("TAILNET_NAMES_ENABLED", raising=False)
+    card = {"id": "qdrant", "name": "Qdrant", "url": "http://localhost:6333", "plugin": None,
+            "check": "http://qdrant:6333/"}
+    assert _only_card(monkeypatch, card)["open_url"] is None
+
+
 def test_services_do_not_leak_auth_token(client, monkeypatch):
     """Regression: sensitive auth tokens must not appear in the service cards' URLs."""
     monkeypatch.setattr("dashboard.settings.OPS_CONTROLLER_TOKEN", "secret-test-token-1234")
