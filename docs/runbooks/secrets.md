@@ -27,7 +27,11 @@
     file: Docker Desktop reads a bind mount as the operator who runs it, so
     run `ordo` and Docker Desktop as the same Windows account. `ordo doctor`
     fails with a `! secrets:` line naming any of these paths that someone
-    else can reach; `ordo secrets materialize` restricts them again. A key
+    else can reach; `ordo secrets materialize` restricts them again, the
+    files no render declares any more included. When it cannot (it prints
+    `WARNING: could not restrict <path>`, for example on a volume without
+    access control lists or a file another account owns), restrict that
+    path by hand or move `out/` to a volume that can. A key
     the store lacks materializes as an empty
     file. `ordo secrets materialize` names files no render declares any more
     and keeps them: delete one after recreating the services that mounted it.

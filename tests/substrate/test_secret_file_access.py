@@ -53,23 +53,35 @@ def _grant_users_read(path: Path) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_acl_accounts_reads_every_entry_of_an_icacls_listing():
-    path = r"C:\stack dir\out\secrets.env"
-    listing = (f"{path} NT AUTHORITY\\Authenticated Users:(I)(M)\n"
-               f"{' ' * len(path)} NT AUTHORITY\\SYSTEM:(I)(F)\n"
-               f"{' ' * len(path)} BUILTIN\\Users:(I)(RX)\n"
-               f"{' ' * len(path)} S-1-5-21-1111111111-2222222222-3333333333-1001:(I)(M,DC)\n"
-               "\n"
-               "Successfully processed 1 files; Failed processing 0 files\n")
-    assert owner_only.acl_accounts(listing, path) == [
-        "NT AUTHORITY\\Authenticated Users", "NT AUTHORITY\\SYSTEM", "BUILTIN\\Users",
-        "S-1-5-21-1111111111-2222222222-3333333333-1001"]
+OPERATOR_SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 
 
-def test_acl_accounts_reads_a_directory_entry_with_inheritance_flags():
-    path = r"C:\out\secrets"
-    listing = f"{path} HOST\\operator:(OI)(CI)(F)\n\nSuccessfully processed 1 files; Failed processing 0 files\n"
-    assert owner_only.acl_accounts(listing, path) == ["HOST\\operator"]
+def test_acl_trustees_reads_every_entry_that_grants_access():
+    saved = ("secrets.env\r\n"
+             f"D:AI(A;ID;0x1301bf;;;AU)(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)(A;ID;FA;;;{OPERATOR_SID})\r\n")
+    assert owner_only.acl_trustees(saved) == ["AU", "SY", "BA", "BU", OPERATOR_SID]
+
+
+def test_acl_trustees_reads_a_directory_entry_with_inheritance_flags():
+    assert owner_only.acl_trustees(f"secrets\r\nD:PAI(A;OICI;FA;;;{OPERATOR_SID})\r\n") == [OPERATOR_SID]
+
+
+def test_acl_trustees_does_not_depend_on_the_name_of_the_path():
+    """The first saved line is the path's name, in whatever script the operator uses. It is never
+    parsed, so a name the console's code page cannot show changes nothing, and neither does a name
+    that looks like an entry."""
+    sddl = f"D:PAI(A;;FA;;;{OPERATOR_SID})"
+    for name in ("\u0441\u0435\u043a\u0440\u0435\u0442 \u6570\u636e.env", "(A;;FA;;;WD).env", "secrets.env"):
+        assert owner_only.acl_trustees(f"{name}\r\n{sddl}\r\n") == [OPERATOR_SID]
+
+
+def test_acl_trustees_leaves_out_an_entry_that_denies():
+    assert owner_only.acl_trustees(f"f\r\nD:PAI(D;;FA;;;BU)(A;;FA;;;{OPERATOR_SID})\r\n") == [OPERATOR_SID]
+
+
+def test_acl_trustees_of_an_empty_list_is_empty():
+    assert owner_only.acl_trustees("f\r\nD:PAI\r\n") == []
+    assert owner_only.acl_trustees("") == []
 
 
 # --------------------------------------------------------------------------- #
@@ -92,6 +104,9 @@ def test_restrict_to_owner_leaves_the_current_user_alone_on_a_file_and_a_directo
     file.write_text("not a secret", encoding="utf-8")
     directory = tmp_path / "dir"
     directory.mkdir()
+    # An entry set on the path itself, which dropping the inherited entries would leave behind.
+    _grant_users_read(file)
+    _grant_users_read(directory)
     assert "WARNING" not in owner_only.restrict_to_owner(file)
     assert "WARNING" not in owner_only.restrict_to_owner(directory)
     assert owner_only.others_with_access(file) == []
@@ -136,6 +151,64 @@ def test_materialize_restricts_file_secrets_an_older_version_wrote_on_windows(tm
 
 
 @windows_only
+def test_materialize_restricts_a_stale_file_secret_with_entries_of_its_own_on_windows(tmp_path):
+    """`ordo doctor` reports such a file and names materialize as the fix, so materialize must fix it:
+    the directory's restriction does not reach a file that carries its own entries."""
+    out = tmp_path / "out"
+    secret_store.materialize(_plain_store(out), NEEDS, out)
+    stale = out / "secrets" / "no_longer_declared"
+    stale.write_text("old", encoding="utf-8")
+    _grant_users_read(stale)
+    assert owner_only.others_with_access(stale) == ["Users"]
+    assert not doctor.secret_access_check(out)[0]
+    result = secret_store.materialize(_plain_store(out), NEEDS, out)
+    assert [p.name for p in result.stale_files] == ["no_longer_declared"] and stale.exists()
+    assert owner_only.others_with_access(stale) == []
+    assert doctor.secret_access_check(out)[0]
+
+
+@windows_only
+def test_a_path_with_names_outside_the_console_code_page_is_judged_correctly_on_windows(tmp_path):
+    directory = tmp_path / "\u0434\u0430\u043d\u043d\u044b\u0435 \u6570\u636e"
+    directory.mkdir()
+    path = directory / "\u0441\u0435\u043a\u0440\u0435\u0442.env"
+    owner_only.write_owner_only(path, "not a secret")
+    assert owner_only.others_with_access(path) == []
+    _grant_users_read(path)
+    assert owner_only.others_with_access(path) == ["Users"]
+
+
+@windows_only
+def test_a_restriction_icacls_refuses_is_a_warning_and_the_write_goes_on_on_windows(tmp_path, monkeypatch, capsys):
+    def refused(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 5, stdout="", stderr="Access is denied.")
+
+    monkeypatch.setattr(owner_only.subprocess, "run", refused)
+    path = tmp_path / "secrets.env"
+    owner_only.write_owner_only(path, "KEY=value\n")
+    assert path.read_text(encoding="utf-8") == "KEY=value\n"
+    warning = capsys.readouterr().err
+    assert "WARNING: could not restrict" in warning and "Access is denied." in warning
+    assert "value" not in warning
+    assert owner_only.restrict_to_owner(path).startswith("WARNING: could not restrict")
+
+
+@windows_only
+def test_doctor_fails_when_an_access_control_list_cannot_be_read_on_windows(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    secret_store.materialize(MaterializingStore(), NEEDS, out)
+
+    def refused(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 5, stdout="", stderr="Access is denied.")
+
+    monkeypatch.setattr(owner_only.subprocess, "run", refused)
+    owner_only._current_user_sid.cache_clear()
+    ok, line = doctor.secret_access_check(out)
+    owner_only._current_user_sid.cache_clear()
+    assert not ok and line.startswith("! secrets: cannot read who may reach ")
+
+
+@windows_only
 def test_the_wizard_restricts_the_secrets_file_on_windows(tmp_path):
     path = wizard.write_secrets({"OPS_CONTROLLER_TOKEN": "tok"}, tmp_path / "out" / "secrets.env")
     assert owner_only.others_with_access(path) == []
@@ -177,6 +250,41 @@ def test_materialize_restricts_a_plain_store_it_does_not_rewrite(tmp_path):
     os.chmod(out / "secrets.env", 0o644)
     secret_store.materialize(store, NEEDS, out)
     assert (out / "secrets.env").stat().st_mode & 0o777 == 0o600
+
+
+@posix_only
+def test_a_mode_that_cannot_be_set_is_a_warning_and_materialize_goes_on(tmp_path, monkeypatch, capsys):
+    """A secrets.env or secrets directory another account owns cannot be chmod-ed. Materialize read
+    it and never used to touch its mode, so it must not start failing on it now."""
+    out = tmp_path / "out"
+    store = _plain_store(out)
+
+    def not_permitted(self, mode, **kwargs):
+        raise PermissionError(1, "Operation not permitted", str(self))
+
+    monkeypatch.setattr(Path, "chmod", not_permitted)
+    result = secret_store.materialize(store, NEEDS, out)
+    assert (out / "secrets" / "ops_controller_token").read_text(encoding="utf-8") == "tok"
+    assert result.secrets_env == out / "secrets.env"
+    warning = capsys.readouterr().err
+    assert f"WARNING: could not restrict {out / 'secrets.env'} to its owner" in warning
+    assert f"WARNING: could not restrict {out / 'secrets'} to its owner" in warning
+    assert "Operation not permitted" in warning and "tok" not in warning.replace("ops_controller_token", "")
+    assert owner_only.restrict_to_owner(out / "secrets.env").startswith("WARNING: could not restrict")
+
+
+@posix_only
+def test_materialize_leaves_the_mode_of_a_stale_file_secret(tmp_path):
+    """A running container may still mount it and reads it as its own uid; the owner-only directory
+    is what keeps other host users out."""
+    out = tmp_path / "out"
+    secret_store.materialize(_plain_store(out), NEEDS, out)
+    stale = out / "secrets" / "no_longer_declared"
+    stale.write_text("old", encoding="utf-8")
+    os.chmod(stale, 0o644)
+    secret_store.materialize(_plain_store(out), NEEDS, out)
+    assert stale.stat().st_mode & 0o777 == 0o644
+    assert doctor.secret_access_check(out)[0]
 
 
 @posix_only

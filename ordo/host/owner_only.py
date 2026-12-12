@@ -11,7 +11,9 @@ reports the secret files it names.
 """
 from __future__ import annotations
 
+import functools
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -22,17 +24,23 @@ from pathlib import Path
 def _restrict(path: Path) -> str | None:
     """Limit `path` to its owner. Returns None when done, else why it could not be done."""
     if os.name != "nt":
-        path.chmod(0o700 if path.is_dir() else 0o600)
+        try:
+            path.chmod(0o700 if path.is_dir() else 0o600)
+        except OSError as e:  # another account owns it, a read-only mount
+            return str(e)
         return None
     user = os.environ.get("USERNAME", "")
     if not user:
         return "USERNAME is not set"
     # (OI)(CI): what is created in the directory later inherits the same single entry.
     grant = f"{user}:(OI)(CI)F" if path.is_dir() else f"{user}:F"
-    proc = subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", grant],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if proc.returncode != 0:
-        return (proc.stderr or proc.stdout).strip()
+    # Two steps, because neither does it alone: /reset drops the entries set on the path itself,
+    # then /inheritance:r drops the inherited ones and /grant:r leaves the one entry.
+    for arguments in (["/reset"], ["/inheritance:r", "/grant:r", grant]):
+        proc = subprocess.run(["icacls", str(path), *arguments],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if proc.returncode != 0:
+            return (proc.stderr or proc.stdout).strip()
     return None
 
 
@@ -40,12 +48,10 @@ def restrict_to_owner(path: Path) -> str:
     """Make `path` readable by its owner only, and say how. On Windows `chmod` sets no access
     control, so the file's ACL is replaced with one granting the current user alone (icacls)."""
     failure = _restrict(path)
+    if failure is not None:
+        return f"WARNING: could not restrict {path} to its owner ({failure}); restrict it by hand"
     if os.name == "nt":
-        user = os.environ.get("USERNAME", "")
-        if failure is not None:
-            return (f"WARNING: could not restrict {path} to {user or 'the current user'} "
-                    f"({failure}); restrict it by hand")
-        return f"access limited to {user} (NTFS ACL)"
+        return f"access limited to {os.environ.get('USERNAME', '')} (NTFS ACL)"
     return "access limited to the owner (mode 700/600)"
 
 
@@ -78,29 +84,59 @@ def write_owner_only(path: Path, text: str, mode: int = 0o600) -> None:
         raise
 
 
-def acl_accounts(icacls_output: str, path: str) -> list[str]:
-    """The accounts `icacls <path>` lists, in order. Its output is one entry per line, the first
-    after the path itself: `<path> BUILTIN\\Users:(I)(RX)`, then `   NT AUTHORITY\\SYSTEM:(I)(F)`.
-    An account it cannot name is printed as its SID. The closing summary line has no `:(`."""
-    accounts = []
-    for line in icacls_output.splitlines():
-        entry = line.removeprefix(path).strip()
-        account, separator, _rights = entry.partition(":(")
-        if separator and account:
-            accounts.append(account)
-    return accounts
+# SDDL writes a well-known account as a two-letter alias instead of its SID. The ones a secret file
+# usually inherits, named for the doctor line; any other trustee is printed as SDDL has it.
+_SDDL_ALIASES = {"SY": "SYSTEM", "BA": "Administrators", "BU": "Users", "AU": "Authenticated Users",
+                 "WD": "Everyone"}
+# The start of one entry, `(type;flags;rights;object;inherited object;trustee`.
+_SDDL_ENTRY = re.compile(r"\((\w+);[^;()]*;[^;()]*;[^;()]*;[^;()]*;([\w-]+)")
+# The entry types that grant access (plain, object and callback allow). A deny entry grants nothing.
+_SDDL_ALLOW_TYPES = {"A", "OA", "XA"}
+
+
+def acl_trustees(saved_acl: str) -> list[str]:
+    """Who the access control list `icacls <path> /save` wrote grants access to, in order: each a SID
+    (`S-1-5-21-...`) or SDDL's alias for a well-known one (`SY`, `BA`). The saved text is the path's
+    name on one line and the list in SDDL on the next, `D:AI(A;ID;FA;;;SY)(A;ID;FA;;;S-1-5-21-...)`.
+    Only the SDDL line is read: it holds no account or path name, so it reads the same whatever the
+    language of Windows or of those names."""
+    sddl = saved_acl.strip().splitlines()[-1] if saved_acl.strip() else ""
+    return [trustee for kind, trustee in _SDDL_ENTRY.findall(sddl) if kind in _SDDL_ALLOW_TYPES]
+
+
+@functools.cache
+def _current_user_sid() -> str:
+    """The SID of the account running this process (`whoami /user`). Raises OSError when unknown."""
+    proc = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True,
+                          encoding="ascii", errors="replace")
+    sid = re.search(r"S-1-[0-9-]+", proc.stdout)
+    if proc.returncode != 0 or sid is None:
+        raise OSError(f"whoami /user: {(proc.stderr or proc.stdout).strip()}")
+    return sid.group(0)
+
+
+def _saved_acl(path: Path) -> str:
+    """The text `icacls <path> /save` writes (UTF-16). Raises OSError when icacls fails."""
+    with tempfile.TemporaryDirectory(prefix="ordo-acl-") as scratch:
+        saved = Path(scratch) / "acl"
+        proc = subprocess.run(["icacls", str(path), "/save", str(saved)], capture_output=True, text=True,
+                              encoding="oem", errors="replace")
+        if proc.returncode != 0 or not saved.exists():
+            raise OSError(f"icacls {path}: {(proc.stderr or proc.stdout).strip()}")
+        return saved.read_bytes().decode("utf-16-le")
 
 
 def others_with_access(path: Path) -> list[str]:
     """Who besides the owner can reach `path`; empty when it is owner-only. On POSIX that is
-    `group` and `others` when the mode grants them anything. On Windows it is every account in the
-    access control list except the current user. Raises OSError when the path cannot be examined."""
+    `group` and `others` when the mode grants them anything. On Windows it is every account the
+    access control list grants access to except the current user, compared by SID so that no account
+    or path name has to survive the console's code page. Raises OSError when the path cannot be
+    examined."""
     if os.name != "nt":
         mode = path.stat().st_mode
         return [who for who, bits in (("group", stat.S_IRWXG), ("others", stat.S_IRWXO)) if mode & bits]
-    # icacls writes account names in the console (OEM) code page.
-    proc = subprocess.run(["icacls", str(path)], capture_output=True, text=True, encoding="oem", errors="replace")
-    if proc.returncode != 0:
-        raise OSError(f"icacls {path}: {(proc.stderr or proc.stdout).strip()}")
-    current_user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".lower()
-    return [account for account in acl_accounts(proc.stdout, str(path)) if account.lower() != current_user]
+    sid = _current_user_sid()
+    # SDDL writes the built-in Administrator account (relative id 500) as `LA`.
+    current_user = {sid, "LA"} if sid.endswith("-500") else {sid}
+    others = [trustee for trustee in acl_trustees(_saved_acl(path)) if trustee not in current_user]
+    return [_SDDL_ALIASES.get(trustee, trustee) for trustee in dict.fromkeys(others)]

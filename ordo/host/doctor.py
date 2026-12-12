@@ -216,7 +216,8 @@ def secret_access_check(out_dir: str | Path) -> tuple[bool, str]:
             exposed.append(f"{path} ({', '.join(others)})")
     if exposed:
         return False, (f"! secrets: reachable by others: {'; '.join(exposed)}. "
-                       f"Run `ordo secrets materialize`, which limits each to its owner")
+                       f"Run `ordo secrets materialize`, which limits each to its owner and warns "
+                       f"about a path it cannot limit")
     return True, f"secrets : {len(paths)} secret path(s) reachable by their owner only"
 
 
