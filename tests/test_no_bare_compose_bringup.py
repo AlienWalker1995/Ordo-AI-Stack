@@ -11,7 +11,8 @@ The one sanctioned compose call is the evals one-shot, `docker compose -p ordo -
 --rm evals`: a `run --rm`, not a bring-up.
 
 Scope: every tracked Markdown file (a recipe an operator or an agent copies) and every tracked
-script. CHANGELOG.md is history and is exempt.
+script. CHANGELOG.md is history and is exempt, and so are its fragments (`changelog.d/`), which are
+changelog entries that have not been folded in yet.
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 SCRIPT_SUFFIXES = (".sh", ".ps1", ".cmd", ".bat")
 EXEMPT_FILES = {"CHANGELOG.md"}
+EXEMPT_PREFIXES = ("changelog.d/",)
 
 # Lines that name the forbidden form in order to forbid it: (path, a phrase on that line).
 PROHIBITIONS = {
@@ -37,7 +39,7 @@ def _tracked_recipe_files() -> list[str]:
     listed = subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files"], capture_output=True, text=True,
                             check=True).stdout.splitlines()
     return sorted(path for path in listed
-                  if path not in EXEMPT_FILES
+                  if path not in EXEMPT_FILES and not path.startswith(EXEMPT_PREFIXES)
                   and (path.endswith(".md") or path.endswith(SCRIPT_SUFFIXES) or path.startswith("scripts/")))
 
 
