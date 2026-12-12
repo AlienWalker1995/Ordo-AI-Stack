@@ -7,6 +7,7 @@ secret-ish values redacted), catalog integrity, and plugin availability. No secr
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import time
@@ -14,13 +15,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ..render import alerting, substrate
+from ..render import alerting, secret_files, substrate
 from ..render.catalog import Catalog
 from ..render.config import Source
 from ..render.engine import render
 from ..render.open_webui_probe import OPEN_WEBUI_PROBE, OPEN_WEBUI_SERVICE, open_webui_verdict
 from ..render.plugins import PluginRegistry
-from . import bringup
+from . import bringup, owner_only
 
 _SECRET_KEY = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)", re.IGNORECASE)
 
@@ -189,6 +190,34 @@ def alerting_check(compose: dict[str, Any], out_dir: str | Path) -> tuple[bool, 
     """(ok, one-line report): whether the rendered Alertmanager can deliver (ordo/render/alerting.py),
     judged from the materialized secret files under `out_dir`."""
     return alerting.check(compose, out_dir)
+
+
+def secret_access_check(out_dir: str | Path) -> tuple[bool, str]:
+    """(ok, one-line report): whether the materialized secrets under `out_dir` are reachable by
+    their owner only (ordo/host/owner_only.py). Paths and account names, never a value."""
+    out = Path(out_dir)
+    directory = out / "secrets"
+    paths = [out / "secrets.env", out / secret_files.DIGESTS_ENV_FILE, directory]
+    if os.name == "nt" and directory.is_dir():
+        # Windows does not check the directories on the way to a file, so a file secret with its own
+        # entries is reachable past an owner-only directory. On POSIX the directory's mode decides,
+        # and each file in it is 0644 on purpose (secret_store.SECRET_FILE_MODE).
+        paths += sorted(p for p in directory.iterdir() if p.is_file())
+    paths = [p for p in paths if p.exists()]
+    if not paths:
+        return True, "secrets : nothing materialized yet"
+    exposed = []
+    for path in paths:
+        try:
+            others = owner_only.others_with_access(path)
+        except OSError as e:
+            return False, f"! secrets: cannot read who may reach {path} ({e})"
+        if others:
+            exposed.append(f"{path} ({', '.join(others)})")
+    if exposed:
+        return False, (f"! secrets: reachable by others: {'; '.join(exposed)}. "
+                       f"Run `ordo secrets materialize`, which limits each to its owner")
+    return True, f"secrets : {len(paths)} secret path(s) reachable by their owner only"
 
 
 def open_webui_check(project: str) -> tuple[bool, str]:

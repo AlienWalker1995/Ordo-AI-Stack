@@ -29,7 +29,6 @@ import datetime
 import hashlib
 import io
 import json
-import os
 import re
 import shlex
 import shutil
@@ -46,6 +45,7 @@ from ..render import backup_policy, stack
 from ..render.changed_set import OPS_CONTROLLER_SERVICE
 from ..render.models_volume import HELPER_IMAGE
 from . import bringup, parity
+from .owner_only import restrict_to_owner
 
 ARCHIVE_FORMAT = 1
 MANIFEST_MEMBER = "manifest.json"
@@ -291,22 +291,6 @@ def check_destination(dest: Path, stack_dir: Path) -> None:
         if _inside(dest, parent):
             raise BackupError(f"refusing to write a backup inside {what} ({parent.resolve()}): it holds "
                               f"secrets. Pass --out with a directory outside it (default {DEFAULT_BACKUP_DIR})")
-
-
-def restrict_to_owner(path: Path) -> str:
-    """Make `path` readable by its owner only, and say how. On Windows `chmod` sets no access
-    control, so the file's ACL is replaced with one granting the current user alone (icacls)."""
-    if os.name == "nt":  # pragma: no cover - Windows only
-        user = os.environ.get("USERNAME", "")
-        grant = f"{user}:(OI)(CI)F" if path.is_dir() else f"{user}:F"
-        proc = subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", grant],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if not user or proc.returncode != 0:
-            return (f"WARNING: could not restrict {path} to {user or 'the current user'} "
-                    f"({(proc.stderr or proc.stdout).strip()}); restrict it by hand")
-        return f"access limited to {user} (NTFS ACL)"
-    path.chmod(0o700 if path.is_dir() else 0o600)
-    return "access limited to the owner (mode 700/600)"
 
 
 # ── the archive ─────────────────────────────────────────────────────────────────────────────────
