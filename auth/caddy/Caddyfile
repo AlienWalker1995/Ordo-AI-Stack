@@ -163,12 +163,25 @@
 # (services/hermes/agent.yaml), bound on the project network with its login gate engaged.
 :8447 {
     import self_authenticating_service agent:9119
-    # Audit trail for the Webapp's file routes (browse, read, download, upload, write, rename,
-    # delete): one line per request with the caller and the path. Everything else the Webapp does
-    # is skipped. What grants access is kept out of the line: the two query values (the session
-    # token on /api/files/download and the path-bound ticket) are replaced in the logged URI, the
-    # session token header the desktop app sends is deleted, and Caddy already redacts cookies.
-    @not_file_routes not path /api/fs/* /api/files /api/files/*
+    # Access log for the Webapp's three file route families, whole families and never single
+    # routes, because upstream adds routes to a family between releases:
+    #   /api/fs/*                 browse, preview, download, save, rename
+    #   /api/files, /api/files/*  the file manager: list, read, download, stream, upload, mkdir, delete
+    #   /api/git/*                status, diffs and the review pane: file content and file names of
+    #                             a repository at a path the caller gives
+    # One line per request: client address, method, URI, status. A GET names its path in the
+    # query, so the line says what was read. A save, an upload, a rename, a delete and a git write
+    # name theirs in the request body, which is never logged: the line says the route was called,
+    # not on which file.
+    # Not logged: every other route. That includes the chat and terminal sockets (/api/ws,
+    # /api/pty, /api/host-terminal), where the agent or a shell reads files, and /api/media
+    # (images under the Hermes home). So this is a record of the file routes, not of every file
+    # read through the Webapp.
+    # tests/test_caddyfile_invariants.py pins the families to the routes of the pinned agent image.
+    # What grants access is kept out of the line: the two query values (the session token on
+    # /api/files/download and the path-bound ticket) are replaced in the logged URI, the session
+    # token header the desktop app sends is deleted, and Caddy already redacts cookies.
+    @not_file_routes not path /api/fs/* /api/files /api/files/* /api/git/*
     log_skip @not_file_routes
     log {
         output stdout
@@ -195,8 +208,8 @@
 # of bug as the Hermes SPA base-path issue.
 #
 # It is also the ONLY edge route to the admin UI. The :443 `/llm/*` route (further down)
-# bypasses SSO, so it proxies the API paths alone and answers 404 for the UI, swagger and
-# every management path.
+# bypasses SSO, so it proxies `/v1/*` alone and answers 404 for the UI, swagger and every
+# other path outside `/v1/`.
 #
 # Keep BOTH: `/llm/*` on :443 stays the SSO-BYPASSING programmatic API base for
 # Cline/Cursor/scripts (LITELLM_MASTER_KEY bearer, no interactive login possible),
@@ -246,11 +259,13 @@
         # port: the admin UI with its settings and sign-in endpoints, the route listing, the
         # OpenAPI document, health details, and /metrics. Several of those answer without a key
         # (/metrics by design, for the in-network scraper; its labels carry key aliases, user
-        # emails and client IPs), and the set changes with every LiteLLM release. Only the API
-        # under /v1/ is proxied, where every route checks the Bearer key (the client base URL is
-        # https://<host>/llm/v1). Everything else is 404 here; the admin UI has its own
-        # SSO-gated port (:8449). Add a path only for an API a client needs, never a UI or
-        # management path.
+        # emails and client IPs), and the set changes with every LiteLLM release. Everything
+        # under /v1/ is proxied, and every route there checks the Bearer key (the client base URL
+        # is https://<host>/llm/v1). That is more than the model API: LiteLLM also serves
+        # management routes under /v1/ (MCP server registration at /v1/mcp/server, tool policy at
+        # /v1/tool/*, access groups), reachable here by a key allowed to call them. Everything
+        # outside /v1/ is 404 here; the admin UI has its own SSO-gated port (:8449). Add a path
+        # only for an API a client needs, never a UI or management path.
         @api path /v1/*
         handle @api {
             reverse_proxy model-gateway:11435

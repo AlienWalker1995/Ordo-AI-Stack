@@ -205,9 +205,10 @@ def test_formerly_divergent_ports_serve_at_root(caddyfile_text: str) -> None:
     OIDC login so its desktop app can connect (see the test below), and its upstream is the
     agent, whose gateway serves the Webapp.
 
-    :8449 is the LiteLLM admin UI (at /ui/; swagger at /). It needs a port root because
-    the :443 `/llm/*` route strips its prefix and the admin UI / swagger HTML then request
-    root-absolute `/ui/_next/*` / `/swagger/*` assets, which escape the handler and 404.
+    :8449 is the LiteLLM admin UI (at /ui/; swagger at /). It needs a port root because the
+    admin UI / swagger HTML request root-absolute `/ui/_next/*` / `/swagger/*` assets, which
+    escape a prefix-stripping handler and 404. The :443 `/llm/*` route does not serve it at
+    all: it proxies only `/v1/*` and answers 404 for everything else.
 
     :8450 is Langfuse's web app - a Next.js SPA with the same root-absolute asset paths, so
     it gets a port root for the same reason. It is the ONLY route into langfuse-web (the
@@ -281,13 +282,24 @@ def test_mcp_route_proxies_litellm_and_has_no_static_token(caddyfile_text: str) 
     assert "handle_path /mcp" not in caddyfile_text, "/mcp must NOT be stripped: LiteLLM serves at /mcp"
 
 
+def _path_matches(patterns: str, path: str) -> bool:
+    """Whether `path` matches one of a Caddy path matcher's space-separated patterns. Caddy's path
+    matcher is case-insensitive, and a pattern ending in `*` matches by prefix."""
+    for pattern in patterns.split():
+        if pattern.endswith("*"):
+            if path.lower().startswith(pattern[:-1].lower()):
+                return True
+        elif path.lower() == pattern.lower():
+            return True
+    return False
+
+
 def _llm_route_proxies(caddyfile_text: str, path: str) -> bool:
     """Whether the edge forwards `/llm<path>` to model-gateway, read from the route itself.
 
     The route must have exactly this shape: one named path matcher, one `handle` on it holding the
     only `reverse_proxy`, and a catch-all `handle` that answers 404. `path` is the request path
-    after `handle_path` stripped `/llm`. Caddy's path matcher is case-insensitive, and a pattern
-    ending in `*` matches by prefix.
+    after `handle_path` stripped `/llm`.
     """
     route = _block_after(caddyfile_text, "handle_path /llm/* {")
     matchers = re.findall(r"^\s*@(\w+) path (.+)$", route, flags=re.MULTILINE)
@@ -298,13 +310,7 @@ def _llm_route_proxies(caddyfile_text: str, path: str) -> bool:
         "the /llm route's reverse_proxy must sit inside the handle on its allowed paths")
     assert "respond 404" in _block_after(route, "handle {"), (
         "everything the /llm route does not allow must be answered 404 by a catch-all handle")
-    for pattern in patterns.split():
-        if pattern.endswith("*"):
-            if path.lower().startswith(pattern[:-1].lower()):
-                return True
-        elif path.lower() == pattern.lower():
-            return True
-    return False
+    return _path_matches(patterns, path)
 
 
 @pytest.mark.parametrize("path", [
@@ -389,12 +395,105 @@ def test_only_the_hermes_site_skips_the_sso_gate_and_its_own_login_is_configured
     assert {"HERMES_DASHBOARD_OIDC_CLIENT_ID", "HERMES_DASHBOARD_OIDC_CLIENT_SECRET"} <= set(plugin["secrets"])
 
 
-def test_the_hermes_site_logs_its_file_routes_without_what_grants_access(caddyfile_text: str) -> None:
-    """The Webapp's file routes are the audit trail for what was read through it. The line must
-    not carry a credential: the log goes to stdout and on to the log store."""
+# The upstream commit HERMES_FILE_ROUTES was read from: the one services/hermes/Dockerfile pins.
+HERMES_FILE_ROUTES_READ_FROM = "2e0157dd930767521e3f9ed1a7f61a7b59a0576d"
+
+# Every route of the pinned agent image's Webapp that reads, lists or changes files at a path the
+# caller names. Read from upstream's source inside the pinned image (/opt/hermes/hermes_cli):
+# web_routers/files.py and web_routers/git.py, which hold every caller of the two path boundaries
+# in web_server_files.py, `_hosted_fs_read_guard` (preview and git reads) and
+# `_resolve_managed_path` (the file manager), and of `_fs_path`, which resolves a path with no
+# boundary at all (most git routes).
+#
+# RE-DERIVE THIS LIST WHENEVER THE AGENT IMAGE PIN CHANGES (the test below fails until you do):
+#   docker run --rm --network none --entrypoint sh <the image services/hermes/Dockerfile pins> -c \
+#     'cd /opt/hermes/hermes_cli && grep -rlE "_hosted_fs_read_guard|_resolve_managed_path|_fs_path" \
+#      --include=*.py . && grep -nE "@router\.(get|head|post|put|patch|delete)" web_routers/files.py web_routers/git.py'
+# A file that is not files.py, git.py or web_server_files.py in the first list, or a route outside
+# /api/fs/, /api/files and /api/git/ that takes a path, is a new family: log it in the Caddyfile.
+HERMES_FILE_ROUTES = (
+    # Reads through `_hosted_fs_read_guard`: content, listings and metadata.
+    "/api/fs/list",
+    "/api/fs/read-text",
+    "/api/fs/read-data-url",
+    "/api/fs/stat",
+    "/api/fs/download",
+    "/api/files/ticket",                # mints the download ticket; the guard runs when it is minted
+    "/api/git/file-diff",
+    "/api/git/review/diff",
+    "/api/git/review/commit-context",
+    # Reads through `_resolve_managed_path`.
+    "/api/files",                       # GET lists a directory, DELETE removes a file
+    "/api/files/read",
+    "/api/files/download",
+    "/api/files/stream",
+    # Writes through either boundary.
+    "/api/fs/write-text",
+    "/api/fs/rename",
+    "/api/files/upload",
+    "/api/files/upload-stream",
+    "/api/files/mkdir",
+    # A path with no read boundary: file names and repository state of any directory.
+    "/api/fs/git-root",
+    "/api/git/status",
+    "/api/git/review/list",
+    "/api/git/worktrees",
+    "/api/git/branches",
+    "/api/git/review/stage",
+    "/api/git/review/revert",
+    "/api/git/review/commit",
+)
+
+
+def _hermes_site_logs(caddyfile_text: str, path: str) -> bool:
+    """Whether the Hermes site writes an access-log line for `path`, read from the site itself:
+    one `not path` matcher names the logged routes and `log_skip` skips everything else."""
     site = _site_block(caddyfile_text, "8447")
-    assert "@not_file_routes not path /api/fs/* /api/files /api/files/*" in site
-    assert "log_skip @not_file_routes" in site, "only the file routes are logged"
+    matchers = re.findall(r"^\s*@(\w+) not path (.+)$", site, flags=re.MULTILINE)
+    assert len(matchers) == 1, "the Hermes site must name its logged routes in one `not path` matcher"
+    name, patterns = matchers[0]
+    assert re.findall(r"^\s*log_skip (.*)$", site, flags=re.MULTILINE) == [f"@{name}"], (
+        "the Hermes site must skip the log for exactly the routes outside that matcher")
+    return _path_matches(patterns, path)
+
+
+def test_the_hermes_file_route_list_was_read_from_the_pinned_agent_image() -> None:
+    """HERMES_FILE_ROUTES is upstream's, and upstream adds file routes between releases (the git
+    diff routes returned file content unlogged). A new pin means the list is re-derived."""
+    dockerfile = (REPO_ROOT / "services" / "hermes" / "Dockerfile").read_text(encoding="utf-8")
+    pinned = re.search(r"^ARG HERMES_PINNED_SHA=([0-9a-f]{40})$", dockerfile, flags=re.MULTILINE)
+    assert pinned, "services/hermes/Dockerfile no longer declares HERMES_PINNED_SHA"
+    assert pinned.group(1) == HERMES_FILE_ROUTES_READ_FROM, (
+        "the agent image pin changed: re-derive HERMES_FILE_ROUTES from the new image (the comment "
+        "above it says how), log any new family in the Caddyfile, then set "
+        "HERMES_FILE_ROUTES_READ_FROM to the new HERMES_PINNED_SHA")
+
+
+@pytest.mark.parametrize("path", HERMES_FILE_ROUTES)
+def test_the_hermes_site_logs_every_upstream_file_route(caddyfile_text: str, path: str) -> None:
+    """A file route the edge does not log is a read with no record of it."""
+    assert _hermes_site_logs(caddyfile_text, path), f"{path} is not logged"
+
+
+@pytest.mark.parametrize("path", [
+    "/",
+    "/api/status",
+    "/api/ws",
+    "/api/pty",
+    "/api/media",
+    "/api/filesystem",
+    "/api/gitx/status",
+    "/assets/index.js",
+])
+def test_the_hermes_site_logs_nothing_but_the_file_route_families(caddyfile_text: str, path: str) -> None:
+    """The log is the file routes' record, not an access log of the whole Webapp: chat, status
+    polls and assets would bury it."""
+    assert not _hermes_site_logs(caddyfile_text, path), f"{path} is logged"
+
+
+def test_the_hermes_site_log_carries_nothing_that_grants_access(caddyfile_text: str) -> None:
+    """The line must not carry a credential: the log goes to stdout and on to the log store."""
+    site = _site_block(caddyfile_text, "8447")
     assert re.search(r"log \{\s+output stdout", site), "the Hermes site has no access log"
     query = re.search(r"request>uri query \{([^}]*)\}", site)
     assert query, "the logged URI is not filtered"

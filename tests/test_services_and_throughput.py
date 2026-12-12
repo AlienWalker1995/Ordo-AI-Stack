@@ -107,11 +107,9 @@ def test_model_gateway_open_url_prefers_its_subdomain(client, monkeypatch):
     """model-gateway stays in the main grid (user-facing) and its Open link is the
     llm.<domain> subdomain's admin UI at /ui/ - the same shape as every other service.
 
-    It must NOT be the edge's `/llm/` route. That route strips its prefix, and the admin UI
-    (and swagger) HTML then requests root-absolute `/ui/_next/*` (or `/swagger/*`) assets,
-    which escape the handler and 404: the document returns 200 and the page renders blank.
-    `/llm/*` stays the SSO-bypassing API base for programmatic bearer clients, not a browser
-    entry."""
+    It must NOT be the edge's `/llm/` route. That route proxies only `/v1/*` and answers 404
+    for the admin UI, swagger and everything else: it is the SSO-bypassing API base for
+    programmatic bearer clients, not a browser entry."""
     monkeypatch.delenv("MANIFEST_PATH", raising=False)
     monkeypatch.setenv("CADDY_TAILNET_HOSTNAME", "ordo.example.ts.net")
     monkeypatch.setenv("CADDY_TAILNET_DOMAIN", "example.ts.net")
