@@ -28,7 +28,7 @@ def wrapper_with_stub_cli(tmp_path: Path) -> Path:
     source = WRAPPER.read_text(encoding="utf-8")
     assert source.count(REAL_CLI) == 1
     copy = tmp_path / "claude"
-    copy.write_text(source.replace(REAL_CLI, str(stub)), newline="\n")
+    copy.write_text(source.replace(REAL_CLI, stub.as_posix()), newline="\n")
     return copy
 
 
@@ -48,7 +48,9 @@ def test_runs_the_cli_with_the_token_from_the_file_and_only_the_subscription(tmp
     assert "args=-p hello" in out
     assert "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-example" in out
     assert "DISABLE_AUTOUPDATER=1" in out
-    assert f"CLAUDE_CONFIG_DIR={tmp_path}/claude-code" in out
+    # Derived from the HOME the CLI received: the sh of Git for Windows rewrites HOME to its own path form.
+    home = next(line.removeprefix("HOME=") for line in out if line.startswith("HOME="))
+    assert f"CLAUDE_CONFIG_DIR={home}/claude-code" in out
     assert not any(line.startswith(("ANTHROPIC_API_KEY=", "ANTHROPIC_BASE_URL=", "CLAUDE_CODE_OAUTH_TOKEN_FILE="))
                    for line in out)
 

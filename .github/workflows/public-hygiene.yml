@@ -20,16 +20,23 @@ on:
 permissions:
   contents: read
 
+# A new push or edit cancels the same pull request's superseded run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   hygiene:
     name: Public hygiene
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       # The head commit, not GitHub's merge commit: the check walks the PR's own commits.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       # The base commit's objects, when the head's full history does not already contain them (a
       # stale pull request: the target branch moved on). A plain fetch, no --depth: marking the
@@ -47,18 +54,16 @@ jobs:
       # steps below scope the denylist secret to the base-checker step only, so a pull request is
       # judged by the checker its target branch already carries, and a branch that edits the
       # script cannot turn it into a printer for its own environment (GitHub masks only the
-      # literal secret value, not a transform). The base script is materialized two directories
-      # down so its ROOT resolves to this checkout; the scan reads only tracked files, so the
-      # materialized copy is invisible to it.
+      # literal secret value, not a transform). The base script is materialized under the runner's
+      # temp directory, outside this checkout, so no file of the pull request sits beside it.
       - name: Select the checker source
         env:
           ORDO_HYGIENE_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          mkdir -p tools/hygiene-checker
+          checker="${RUNNER_TEMP}/hygiene-checker/scripts/ci/public_hygiene.py"
           if git cat-file -e "${ORDO_HYGIENE_BASE}:scripts/ci/public_hygiene.py" 2>/dev/null; then
-              git show "${ORDO_HYGIENE_BASE}:scripts/ci/public_hygiene.py" > tools/hygiene-checker/public_hygiene.py
-          fi
-          if [ -f tools/hygiene-checker/public_hygiene.py ]; then
+              mkdir -p "$(dirname "${checker}")"
+              git show "${ORDO_HYGIENE_BASE}:scripts/ci/public_hygiene.py" > "${checker}"
               echo "HYGIENE_CHECKER_SOURCE=base" >> "$GITHUB_ENV"
           else
               echo "HYGIENE_CHECKER_SOURCE=head" >> "$GITHUB_ENV"
@@ -71,10 +76,18 @@ jobs:
           ORDO_HYGIENE_PR_TITLE: ${{ github.event.pull_request.title }}
           ORDO_HYGIENE_PR_BODY: ${{ github.event.pull_request.body }}
           ORDO_HYGIENE_BASE: ${{ github.event.pull_request.base.sha }}
+          # The script takes the directory two above its own as the repository, which here is not
+          # one: GIT_DIR points its git calls at this checkout.
+          GIT_DIR: ${{ github.workspace }}/.git
         # ORDO_HYGIENE_BASE is the only event value the script sees in its command line; it is a
         # 40-hex sha from GitHub's own payload and is always double-quoted. The title and body
         # stay in the environment and are read by the script, never by the shell.
-        run: python3 tools/hygiene-checker/public_hygiene.py --base "${ORDO_HYGIENE_BASE}"
+        # -I is Python's isolated mode: neither the script's directory nor any PYTHON* variable
+        # or user site directory joins the import path. `--at HEAD` reads the files from the
+        # checked-out head commit itself, since the script is no longer inside the working tree.
+        run: >-
+          python3 -I "${RUNNER_TEMP}/hygiene-checker/scripts/ci/public_hygiene.py"
+          --base "${ORDO_HYGIENE_BASE}" --at HEAD
 
       # The base predates the script (the PR that introduces it): the head's TRACKED copy stands
       # in, but that is the PR's own code, so this step deliberately omits the denylist from its
