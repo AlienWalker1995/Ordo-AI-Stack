@@ -323,5 +323,96 @@ def test_doctor_reports_a_secret_file_others_can_read(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
+def _others_may_read(path: Path) -> None:
+    """Give accounts other than the owner read access, as each platform expresses it."""
+    if os.name == "nt":
+        _grant_users_read(path)
+    else:
+        os.chmod(path, 0o644)
+
+
+def test_doctor_reports_the_notes_sync_settings_file_others_can_read(tmp_path):
+    """out/notes-sync/settings.json is a second clear-text copy of two secrets (the LiveSync CLI reads
+    them from it), so it is held to the same rule as out/secrets.env."""
+    out = tmp_path / "out"
+    settings = out / "notes-sync" / "settings.json"
+    owner_only.write_owner_only(settings, "{}")
+    assert doctor.secret_access_check(out) == (True, "secrets : 1 secret path(s) reachable by their owner only")
+    _others_may_read(settings)
+    ok, line = doctor.secret_access_check(out)
+    assert not ok and str(settings) in line
+    assert "`ordo notes-sync`" in line, "the command that rewrites that file is named"
+
+
+def _fake_windows_tools(monkeypatch, *, icacls_exit=0, missing=()):
+    """Stand in for `whoami` and `icacls`, so the Windows restriction runs on every platform's CI.
+    Returns the list the argv of each call is appended to."""
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(list(argv))
+        if argv[0] in missing:
+            raise FileNotFoundError(2, "The system cannot find the file specified", argv[0])
+        if argv[0] == "whoami":
+            return subprocess.CompletedProcess(argv, 0, stdout=f'"HOST\\operator","{OPERATOR_SID}"\r\n', stderr="")
+        return subprocess.CompletedProcess(argv, icacls_exit, stdout="", stderr="Access is denied." if icacls_exit else "")
+
+    monkeypatch.setattr(owner_only.subprocess, "run", run)
+    owner_only._current_user_sid.cache_clear()
+    monkeypatch.setattr(owner_only, "_current_user_sid", owner_only._current_user_sid.__wrapped__)
+    return calls
+
+
+def test_the_windows_restriction_resets_the_path_then_grants_the_current_user_by_sid(tmp_path, monkeypatch):
+    """The exact commands, pinned on every platform. /reset first, because /inheritance:r alone
+    leaves an entry set on the path itself. The grant names the SID the access check compares with,
+    not a user name, which two accounts (a local and a domain one) can share."""
+    file = tmp_path / "secrets.env"
+    file.write_text("", encoding="utf-8")
+    calls = _fake_windows_tools(monkeypatch)
+    assert owner_only._restrict_windows(file) is None
+    assert calls == [["whoami", "/user", "/fo", "csv", "/nh"],
+                     ["icacls", str(file), "/reset"],
+                     ["icacls", str(file), "/inheritance:r", "/grant:r", f"*{OPERATOR_SID}:F"]]
+
+
+def test_the_windows_restriction_of_a_directory_is_inherited_by_what_is_created_in_it(tmp_path, monkeypatch):
+    calls = _fake_windows_tools(monkeypatch)
+    assert owner_only._restrict_windows(tmp_path) is None
+    assert calls[-1] == ["icacls", str(tmp_path), "/inheritance:r", "/grant:r", f"*{OPERATOR_SID}:(OI)(CI)F"]
+
+
+def test_the_windows_restriction_stops_at_the_first_command_icacls_refuses(tmp_path, monkeypatch):
+    calls = _fake_windows_tools(monkeypatch, icacls_exit=5)
+    assert owner_only._restrict_windows(tmp_path) == "Access is denied."
+    assert [argv[2:] for argv in calls if argv[0] == "icacls"] == [["/reset"]]
+
+
+@pytest.mark.parametrize("missing", ["icacls", "whoami"])
+def test_a_windows_tool_that_cannot_be_started_is_a_reason_not_an_error(tmp_path, monkeypatch, missing):
+    """A missing icacls or whoami must reach the caller as the same "could not restrict" text a
+    refusal does: the warn-and-go-on writers print it, and only the backup archive stops on it."""
+    _fake_windows_tools(monkeypatch, missing=(missing,))
+    reason = owner_only._restrict_windows(tmp_path)
+    assert reason is not None and missing in reason
+
+
+def test_acl_trustees_leaves_out_an_entry_that_only_applies_to_what_is_created_later():
+    """CREATOR OWNER (`CO`) entries are inherit-only (`IO`): they grant nothing on the path itself."""
+    saved = f"d\r\nD:PAI(A;OICIIO;FA;;;CO)(A;OICI;FA;;;{OPERATOR_SID})\r\n"
+    assert owner_only.acl_trustees(saved) == [OPERATOR_SID]
+
+
+def test_the_owner_rights_entry_is_the_owner_not_someone_else():
+    assert owner_only.accounts_besides(OPERATOR_SID, ["OW", OPERATOR_SID, "BU", "SY", "BU"]) == ["Users", "SYSTEM"]
+    assert owner_only.accounts_besides(OPERATOR_SID, ["OW", OPERATOR_SID]) == []
+
+
+def test_the_built_in_administrator_is_recognised_by_its_sddl_alias():
+    administrator = "S-1-5-21-1111111111-2222222222-3333333333-500"
+    assert owner_only.accounts_besides(administrator, ["LA"]) == []
+    assert owner_only.accounts_besides(OPERATOR_SID, ["LA"]) == ["LA"]
+
+
 def test_doctor_passes_when_nothing_is_materialized(tmp_path):
     assert doctor.secret_access_check(tmp_path / "out") == (True, "secrets : nothing materialized yet")

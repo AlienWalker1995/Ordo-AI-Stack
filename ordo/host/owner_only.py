@@ -23,24 +23,33 @@ from pathlib import Path
 
 def _restrict(path: Path) -> str | None:
     """Limit `path` to its owner. Returns None when done, else why it could not be done."""
-    if os.name != "nt":
-        try:
-            path.chmod(0o700 if path.is_dir() else 0o600)
-        except OSError as e:  # another account owns it, a read-only mount
-            return str(e)
-        return None
-    user = os.environ.get("USERNAME", "")
-    if not user:
-        return "USERNAME is not set"
-    # (OI)(CI): what is created in the directory later inherits the same single entry.
-    grant = f"{user}:(OI)(CI)F" if path.is_dir() else f"{user}:F"
-    # Two steps, because neither does it alone: /reset drops the entries set on the path itself,
-    # then /inheritance:r drops the inherited ones and /grant:r leaves the one entry.
-    for arguments in (["/reset"], ["/inheritance:r", "/grant:r", grant]):
-        proc = subprocess.run(["icacls", str(path), *arguments],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if proc.returncode != 0:
-            return (proc.stderr or proc.stdout).strip()
+    if os.name == "nt":
+        return _restrict_windows(path)
+    try:
+        path.chmod(0o700 if path.is_dir() else 0o600)
+    except OSError as e:  # another account owns it, a read-only mount
+        return str(e)
+    return None
+
+
+def _restrict_windows(path: Path) -> str | None:
+    """`_restrict` on Windows: replace the path's access control list with one entry, for the current
+    user. Every failure is returned as text, a tool that cannot be started included."""
+    try:
+        # By SID, as the access check compares: a user name can belong to two accounts (a local and
+        # a domain one), and icacls would pick one of them.
+        user = f"*{_current_user_sid()}"
+        # (OI)(CI): what is created in the directory later inherits the same single entry.
+        grant = f"{user}:(OI)(CI)F" if path.is_dir() else f"{user}:F"
+        # Two steps, because neither does it alone: /reset drops the entries set on the path itself,
+        # then /inheritance:r drops the inherited ones and /grant:r leaves the one entry.
+        for arguments in (["/reset"], ["/inheritance:r", "/grant:r", grant]):
+            proc = subprocess.run(["icacls", str(path), *arguments],
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if proc.returncode != 0:
+                return (proc.stderr or proc.stdout).strip()
+    except OSError as e:  # icacls or whoami is not on PATH, or the current user is unknown
+        return str(e)
     return None
 
 
@@ -52,7 +61,7 @@ def restrict_to_owner(path: Path) -> str:
     if failure is not None:
         return f"WARNING: could not restrict {path} to its owner ({failure}); restrict it by hand"
     if os.name == "nt":
-        return f"access limited to {os.environ.get('USERNAME', '')} (NTFS ACL)"
+        return "access limited to the current user (NTFS ACL)"
     return "access limited to the owner (mode 700/600)"
 
 
@@ -99,7 +108,7 @@ def write_owner_only(path: Path, content: str | bytes, mode: int = 0o600) -> Non
 _SDDL_ALIASES = {"SY": "SYSTEM", "BA": "Administrators", "BU": "Users", "AU": "Authenticated Users",
                  "WD": "Everyone"}
 # The start of one entry, `(type;flags;rights;object;inherited object;trustee`.
-_SDDL_ENTRY = re.compile(r"\((\w+);[^;()]*;[^;()]*;[^;()]*;[^;()]*;([\w-]+)")
+_SDDL_ENTRY = re.compile(r"\((\w+);([^;()]*);[^;()]*;[^;()]*;[^;()]*;([\w-]+)")
 # The entry types that grant access (plain, object and callback allow). A deny entry grants nothing.
 _SDDL_ALLOW_TYPES = {"A", "OA", "XA"}
 
@@ -111,12 +120,30 @@ def acl_trustees(saved_acl: str) -> list[str]:
     Only the SDDL line is read: it holds no account or path name, so it reads the same whatever the
     language of Windows or of those names."""
     sddl = saved_acl.strip().splitlines()[-1] if saved_acl.strip() else ""
-    return [trustee for kind, trustee in _SDDL_ENTRY.findall(sddl) if kind in _SDDL_ALLOW_TYPES]
+    trustees = []
+    for kind, flags, trustee in _SDDL_ENTRY.findall(sddl):
+        # Flags are two letters each. `IO` is inherit-only: the entry is a template for what is
+        # created under the path later (CREATOR OWNER entries are), and grants nothing on the path.
+        inherit_only = "IO" in (flags[i:i + 2] for i in range(0, len(flags), 2))
+        if kind in _SDDL_ALLOW_TYPES and not inherit_only:
+            trustees.append(trustee)
+    return trustees
+
+
+def accounts_besides(current_user_sid: str, trustees: list[str]) -> list[str]:
+    """The `trustees` of an access control list that are not the current user, each once, with the
+    well-known ones named. The owner-rights entry (`OW`) is the owner, not someone else."""
+    owner = {current_user_sid, "OW"}
+    if current_user_sid.endswith("-500"):
+        owner.add("LA")  # SDDL writes the built-in Administrator account (relative id 500) as `LA`
+    others = [trustee for trustee in trustees if trustee not in owner]
+    return [_SDDL_ALIASES.get(trustee, trustee) for trustee in dict.fromkeys(others)]
 
 
 @functools.cache
 def _current_user_sid() -> str:
-    """The SID of the account running this process (`whoami /user`). Raises OSError when unknown."""
+    """The SID of the account running this process (`whoami /user`). Raises OSError when unknown,
+    as it does by itself when whoami cannot be started."""
     proc = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True,
                           encoding="ascii", errors="replace")
     sid = re.search(r"S-1-[0-9-]+", proc.stdout)
@@ -145,8 +172,4 @@ def others_with_access(path: Path) -> list[str]:
     if os.name != "nt":
         mode = path.stat().st_mode
         return [who for who, bits in (("group", stat.S_IRWXG), ("others", stat.S_IRWXO)) if mode & bits]
-    sid = _current_user_sid()
-    # SDDL writes the built-in Administrator account (relative id 500) as `LA`.
-    current_user = {sid, "LA"} if sid.endswith("-500") else {sid}
-    others = [trustee for trustee in acl_trustees(_saved_acl(path)) if trustee not in current_user]
-    return [_SDDL_ALIASES.get(trustee, trustee) for trustee in dict.fromkeys(others)]
+    return accounts_besides(_current_user_sid(), acl_trustees(_saved_acl(path)))

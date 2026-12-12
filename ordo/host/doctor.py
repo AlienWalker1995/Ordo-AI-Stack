@@ -197,7 +197,10 @@ def secret_access_check(out_dir: str | Path) -> tuple[bool, str]:
     their owner only (ordo/host/owner_only.py). Paths and account names, never a value."""
     out = Path(out_dir)
     directory = out / "secrets"
-    paths = [out / "secrets.env", out / secret_files.DIGESTS_ENV_FILE, directory]
+    # The notes sync's settings file is a second clear-text copy of two secrets: the LiveSync CLI reads
+    # them from it (`ordo notes-sync` writes it, ordo/host/notes_sync.py).
+    notes_settings = out / "notes-sync" / "settings.json"
+    paths = [out / "secrets.env", out / secret_files.DIGESTS_ENV_FILE, directory, notes_settings]
     if os.name == "nt" and directory.is_dir():
         # Windows does not check the directories on the way to a file, so a file secret with its own
         # entries is reachable past an owner-only directory. On POSIX the directory's mode decides,
@@ -216,8 +219,8 @@ def secret_access_check(out_dir: str | Path) -> tuple[bool, str]:
             exposed.append(f"{path} ({', '.join(others)})")
     if exposed:
         return False, (f"! secrets: reachable by others: {'; '.join(exposed)}. "
-                       f"Run `ordo secrets materialize`, which limits each to its owner and warns "
-                       f"about a path it cannot limit")
+                       f"Run `ordo secrets materialize` (`ordo notes-sync` for its settings file): each "
+                       f"limits what it writes to its owner and warns about a path it cannot limit")
     return True, f"secrets : {len(paths)} secret path(s) reachable by their owner only"
 
 
