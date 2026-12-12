@@ -1026,6 +1026,18 @@ Register-ScheduledTask -TaskName $env:ORDO_TASK_NAME -Action $action -Trigger $t
     return 0
 
 
+def restart_note(out: Path) -> str | None:
+    """What to tell an operator who just stopped the stack on a host where `ordo deploy` has run,
+    or None where it never has. There is no way to pause the schedule from here: a pass deploys
+    the next commit on origin/main, and `ordo apply` then creates every service that has no
+    container, which is the whole stack."""
+    if not (Path(out) / "deploy" / "state.json").exists():
+        return None
+    return (f"note: `ordo deploy` has run on this host. If it is still scheduled, the next change on "
+            f"{REMOTE}/{BRANCH} starts the stack again. To keep the stack down, disable the scheduled "
+            f"task '{SCHEDULED_TASK_NAME}' (Windows) or remove its crontab line.")
+
+
 def print_status(out: Path) -> int:
     state = State.load(Path(out) / "deploy" / "state.json")
     print(json.dumps(dataclasses.asdict(state), indent=2))

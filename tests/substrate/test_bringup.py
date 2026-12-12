@@ -9,6 +9,7 @@ subprocess.run are replaced.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -488,3 +489,241 @@ def test_a_race_that_persists_fails_after_the_retries(monkeypatch):
     calls = _runs(monkeypatch, [race] * (bringup.COMPOSE_RETRIES + 1))
     assert bringup.run_compose(["docker", "compose", "up"]) == 1
     assert len(calls) == bringup.COMPOSE_RETRIES + 1
+
+
+# --- `ordo down`: the whole stack, volumes kept ---
+
+
+@pytest.fixture
+def out_dir_with_volumes(tmp_path) -> Path:
+    """A render that declares named volumes, as the real one does."""
+    compose = yaml.safe_load(yaml.safe_dump(COMPOSE))
+    compose["volumes"] = {"models-gguf": None, "hermes-home": None}
+    (tmp_path / "docker-compose.yml").write_text(yaml.safe_dump(compose), encoding="utf-8")
+    return tmp_path
+
+
+def test_down_is_a_whole_project_down_with_every_env_file_and_profile(monkeypatch, out_dir, recorded):
+    _status(monkeypatch, IDLE)
+    assert cli.main(["down", "--out", str(out_dir)]) == 0
+    cmd = recorded[-1]
+    d = out_dir.resolve().as_posix()
+    assert cmd[:6] == ["docker", "compose", "-p", "ordo", "-f", f"{d}/docker-compose.yml"]
+    assert _profiles(cmd) == ["edge", "hermes-ui", "rag", "webui"]
+    assert cmd.count("--env-file") == 4
+    assert cmd[cmd.index("down"):] == ["down", "--remove-orphans"]
+
+
+def test_down_never_asks_compose_to_remove_volumes_or_images(monkeypatch, out_dir, recorded):
+    _status(monkeypatch, IDLE)
+    assert cli.main(["down", "--out", str(out_dir)]) == 0
+    assert len(recorded) == 1
+    assert not {"-v", "--volumes", "--rmi"} & set(recorded[0])
+
+
+def test_down_says_what_it_removes_and_names_every_volume_it_keeps(monkeypatch, out_dir_with_volumes, recorded,
+                                                                  capsys):
+    _status(monkeypatch, IDLE)
+    assert cli.main(["down", "--out", str(out_dir_with_volumes), "--project", "demo"]) == 0
+    printed = capsys.readouterr().out
+    assert "removes: every container of project 'demo' and its network" in printed
+    assert "keeps: 2 named volume(s)" in printed
+    assert "  demo_hermes-home\n  demo_models-gguf\n" in printed
+    assert recorded[-1][:4] == ["docker", "compose", "-p", "demo"]
+
+
+def test_down_dry_run_prints_the_argv_and_runs_nothing(monkeypatch, out_dir, recorded, capsys):
+    _status(monkeypatch, IDLE)
+    assert cli.main(["down", "--out", str(out_dir), "--dry-run"]) == 0
+    assert recorded == []
+    printed = capsys.readouterr().out
+    assert "docker compose -p ordo" in printed and "bind-configs.env down --remove-orphans" in printed
+
+
+def test_down_is_refused_during_a_lease(monkeypatch, out_dir, recorded, capsys):
+    """As ops-controller's own whole-stack down: it would end the lease holder's work."""
+    _status(monkeypatch, LEASED)
+    assert cli.main(["down", "--out", str(out_dir)]) == 2
+    assert recorded == []
+    err = capsys.readouterr().err
+    assert "gate-comfyui" in err and "--force" in err
+
+
+def test_down_is_refused_when_the_lease_cannot_be_read(monkeypatch, out_dir, recorded, capsys):
+    _status(monkeypatch, bringup.LeaseUnknown("ops-controller is running but /status failed"))
+    assert cli.main(["down", "--out", str(out_dir)]) == 2
+    assert recorded == []
+    err = capsys.readouterr().err
+    assert "/status failed" in err and "--force" in err
+
+
+def test_down_is_refused_by_a_status_without_the_leased_verdict(monkeypatch, out_dir, recorded):
+    _status(monkeypatch, LEASED_OLD_IMAGE)
+    assert cli.main(["down", "--out", str(out_dir)]) == 2
+    assert recorded == []
+
+
+@pytest.mark.parametrize("gpu", [LEASED, bringup.LeaseUnknown("unreadable")])
+def test_forced_down_runs_without_reading_the_lease(monkeypatch, out_dir, recorded, gpu):
+    """The way out when the control plane is broken: the stack can always be stopped."""
+    asked = []
+
+    def reader(project):
+        asked.append(project)
+        if isinstance(gpu, Exception):
+            raise gpu
+        return gpu
+
+    monkeypatch.setattr("ordo.host.bringup.read_gpu_status", reader)
+    assert cli.main(["down", "--out", str(out_dir), "--force"]) == 0
+    assert asked == []
+    assert recorded[-1][-2:] == ["down", "--remove-orphans"]
+
+
+def test_down_with_no_ops_controller_running_proceeds(monkeypatch, out_dir, recorded):
+    _status(monkeypatch, None)
+    monkeypatch.setattr("ordo.host.bringup.find_stopped_ops_controller", lambda project: None)
+    assert cli.main(["down", "--out", str(out_dir)]) == 0
+    assert recorded[-1][-2:] == ["down", "--remove-orphans"]
+
+
+def test_down_without_a_render_is_refused(monkeypatch, tmp_path, recorded, capsys):
+    _status(monkeypatch, IDLE)
+    assert cli.main(["down", "--out", str(tmp_path / "nope")]) == 1
+    assert recorded == []
+    assert "render first" in capsys.readouterr().err
+
+
+def test_down_takes_no_service_names():
+    """Stopping one service is not this command: a named down removes a container the GPU
+    scheduler may have to restore."""
+    with pytest.raises(SystemExit):
+        cli.main(["down", "agent"])
+
+
+def test_down_returns_composes_exit_code(monkeypatch, out_dir):
+    _status(monkeypatch, IDLE)
+    _runs(monkeypatch, [(17, "network ordo_default has active endpoints")])
+    assert cli.main(["down", "--out", str(out_dir)]) == 17
+
+
+def test_down_warns_that_a_scheduled_deploy_starts_the_stack_again(monkeypatch, out_dir, recorded, capsys):
+    """Nothing pauses `ordo deploy`: on a host where it has run, the operator is told once the
+    stack is down. A dry run stopped nothing, so it says nothing."""
+    _status(monkeypatch, None)
+    monkeypatch.setattr("ordo.host.bringup.find_stopped_ops_controller", lambda project: None)
+    assert cli.main(["down", "--out", str(out_dir)]) == 0
+    assert "ordo deploy" not in capsys.readouterr().out
+
+    (out_dir / "deploy").mkdir()
+    (out_dir / "deploy" / "state.json").write_text("{}", encoding="utf-8")
+    assert cli.main(["down", "--out", str(out_dir), "--dry-run"]) == 0
+    assert "ordo deploy" not in capsys.readouterr().out
+    assert cli.main(["down", "--out", str(out_dir)]) == 0
+    printed = capsys.readouterr().out
+    assert "note: `ordo deploy` has run on this host" in printed and "Ordo deploy" in printed
+
+
+def test_a_failed_down_does_not_print_the_deploy_note(monkeypatch, out_dir, capsys):
+    _status(monkeypatch, IDLE)
+    (out_dir / "deploy").mkdir()
+    (out_dir / "deploy" / "state.json").write_text("{}", encoding="utf-8")
+    _runs(monkeypatch, [(17, "network has active endpoints")])
+    assert cli.main(["down", "--out", str(out_dir)]) == 17
+    assert "ordo deploy" not in capsys.readouterr().out
+
+
+# --- `ordo down` through the real status reader: only `docker` itself is replaced ---
+
+
+def _down_docker(monkeypatch, *, running: str = "", every: str = "", exec_: _Proc | None = None) -> list[list[str]]:
+    """Answer the `docker ps` for a running ops-controller (`running`), the `docker ps --all` for
+    one in any state (`every`), and the `docker exec` that reads /status. Returns every argv run;
+    a compose call is recorded and succeeds."""
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, *a, **kw):
+        calls.append(list(cmd))
+        if cmd[:2] == ["docker", "ps"]:
+            return _Proc(stdout=every if "--all" in cmd else running)
+        if cmd[:2] == ["docker", "exec"] and exec_ is not None:
+            return exec_
+        if cmd[:2] == ["docker", "compose"]:
+            return _Proc()
+        raise AssertionError(f"unexpected command {cmd}")
+
+    monkeypatch.setattr("ordo.host.bringup.subprocess.run", fake_run)
+    return calls
+
+
+def _compose_calls(calls: list[list[str]]) -> list[list[str]]:
+    return [cmd for cmd in calls if cmd[:2] == ["docker", "compose"]]
+
+
+@pytest.mark.parametrize("state", ["restarting", "created", "exited", "paused", "dead"])
+def test_down_is_refused_when_ops_controller_exists_but_is_not_running(monkeypatch, out_dir, capsys, state):
+    """Its lease state is on disk and survives its restart: a container that is not running is
+    not "no control plane", so the lease is unknown, not absent."""
+    calls = _down_docker(monkeypatch, running="", every=f"ordo-ops-controller-1 ({state})\n")
+    assert cli.main(["down", "--out", str(out_dir)]) == 2
+    assert _compose_calls(calls) == []
+    err = capsys.readouterr().err
+    assert f"ordo-ops-controller-1 ({state}) exists but is not running" in err and "--force" in err
+
+
+def test_down_looks_for_a_stopped_ops_controller_by_compose_labels(monkeypatch, out_dir):
+    calls = _down_docker(monkeypatch, running="", every="demo-ops-controller-1 (exited)\n")
+    assert cli.main(["down", "--out", str(out_dir), "--project", "demo"]) == 2
+    ps_all = next(cmd for cmd in calls if cmd[:2] == ["docker", "ps"] and "--all" in cmd)
+    assert "label=com.docker.compose.project=demo" in ps_all
+    assert "label=com.docker.compose.service=ops-controller" in ps_all
+    assert "status=running" not in ps_all
+
+
+def test_down_proceeds_when_no_ops_controller_container_exists(monkeypatch, out_dir):
+    calls = _down_docker(monkeypatch, running="", every="")
+    assert cli.main(["down", "--out", str(out_dir)]) == 0
+    assert _compose_calls(calls)[-1][-2:] == ["down", "--remove-orphans"]
+
+
+@pytest.mark.parametrize("exec_", [
+    _Proc(returncode=1, stderr="HTTP Error 401: Unauthorized"),
+    _Proc(stdout="not json"),
+    _Proc(stdout="[]"),
+])
+def test_down_is_refused_when_the_running_ops_controller_cannot_report_its_status(monkeypatch, out_dir, capsys,
+                                                                                 exec_):
+    calls = _down_docker(monkeypatch, running="ordo-ops-controller-1\n",
+                         every="ordo-ops-controller-1 (running)\n", exec_=exec_)
+    assert cli.main(["down", "--out", str(out_dir)]) == 2
+    assert _compose_calls(calls) == []
+    assert "--force" in capsys.readouterr().err
+
+
+def test_down_through_the_real_reader_is_refused_during_a_lease_and_runs_when_idle(monkeypatch, out_dir):
+    leased = _down_docker(monkeypatch, running="ordo-ops-controller-1\n", exec_=_Proc(stdout=json.dumps(LEASED)))
+    assert cli.main(["down", "--out", str(out_dir)]) == 2
+    assert _compose_calls(leased) == []
+    idle = _down_docker(monkeypatch, running="ordo-ops-controller-1\n", exec_=_Proc(stdout=json.dumps(IDLE)))
+    assert cli.main(["down", "--out", str(out_dir)]) == 0
+    assert _compose_calls(idle)[-1][-2:] == ["down", "--remove-orphans"]
+
+
+def test_down_is_refused_when_docker_cannot_list_the_stopped_ops_controller(monkeypatch, out_dir):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, *a, **kw):
+        calls.append(list(cmd))
+        if "--all" in cmd:
+            return _Proc(returncode=1, stderr="Cannot connect to the Docker daemon")
+        return _Proc()
+
+    monkeypatch.setattr("ordo.host.bringup.subprocess.run", fake_run)
+    assert cli.main(["down", "--out", str(out_dir)]) == 2
+    assert _compose_calls(calls) == []
+
+
+def test_forced_down_asks_docker_nothing_about_ops_controller(monkeypatch, out_dir):
+    calls = _down_docker(monkeypatch, running="", every="ordo-ops-controller-1 (restarting)\n")
+    assert cli.main(["down", "--out", str(out_dir), "--force"]) == 0
+    assert [cmd[:2] for cmd in calls] == [["docker", "compose"]]
