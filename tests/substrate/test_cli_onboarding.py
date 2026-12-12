@@ -93,6 +93,16 @@ def test_install_script_installs_the_cli_editable():
     assert "pip install --quiet ." not in script
 
 
+def test_the_declared_python_floor_matches_the_code_the_linter_and_the_installers():
+    """`ordo/` uses `datetime.UTC` (new in 3.11). A lower `requires-python` lets pip install the
+    CLI on an interpreter where it fails on import, so the four statements of the floor agree."""
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["project"]["requires-python"] == ">=3.11"
+    assert pyproject["tool"]["ruff"]["target-version"] == "py311"
+    for installer in ("install.sh", "install.ps1"):
+        assert "sys.version_info >= (3, 11)" in (ROOT / installer).read_text(encoding="utf-8")
+
+
 def test_render_names_missing_required_site_keys_and_writes_nothing(tmp_path, capsys):
     # An explicit plugin list naming a plugin whose required site keys are unset fails at render,
     # naming the plugin and keys, instead of at `docker compose` interpolation.
