@@ -41,7 +41,7 @@ wizard that configures the whole stack. The virtualenv is not on your `PATH`: th
 2. **Features**: chat only, chat + tools, or everything this hardware supports (default).
 3. **Start now?**: render, run the host checks, and `ordo up --all`.
 
-It writes `out/ordo.yaml` + `out/secrets.env` (chmod 600, never committed; internal secrets
+It writes `out/ordo.yaml` + `out/secrets.env` (readable by its owner only, never committed; internal secrets
 generated; with `--secrets-source FILE` they go to that SOPS file and `out/secrets.env` is
 materialized from it, see [secrets runbook](runbooks/secrets.md)) and prints the model and plugins it chose, also under `--yes`. With the edge off, the
 chat UI and dashboard publish on `127.0.0.1:8443` / `:8444` only. Remote access (Tailscale + Google
@@ -267,10 +267,11 @@ The rendered services run under compose project `ordo` from the checkout, all re
 the edge: Caddy is the **only** service that publishes host ports, one port per UI surface on
 `${CADDY_TAILNET_HOSTNAME}`. The port map (which service, which port, how each signs in) lives in [configuration.md's Network Ports](configuration.md#network-ports).
 
-One Google sign-in covers every oauth2-proxy-gated port (all but Hermes, which signs in itself) **and the clean per-service tailnet names** - the
+One Google sign-in covers every oauth2-proxy-gated port (all but Hermes and Immich, which sign users in themselves) **and the clean per-service tailnet names** - the
 oauth2-proxy cookie is domain-scoped and the SSO gate's `rd=` carries `{host}` (portless), so a
-single wildcard `--whitelist-domain=.<domain>` covers every port and sidecar name at once; the Google
-OAuth client needs no new redirect URIs. Old subpath URLs (`/chat`, `/dash`, `/comfy`,
+single wildcard `--whitelist-domain=.<domain>` covers every port and sidecar name at once; that sign-in needs no
+new redirect URIs on the Google OAuth client (Immich's own Google sign-in does:
+[services/immich](../services/immich/README.md#signing-in)). Old subpath URLs (`/chat`, `/dash`, `/comfy`,
 `/hermes`, `/grafana`) 302 from `:443` to their new ports, so bookmarks keep
 working. This
 retires the subpath-rewrite class of workaround (Open WebUI root-catchall, Hermes header-based

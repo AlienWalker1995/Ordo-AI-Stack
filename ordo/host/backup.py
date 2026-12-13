@@ -29,7 +29,6 @@ import datetime
 import hashlib
 import io
 import json
-import os
 import re
 import shlex
 import shutil
@@ -46,6 +45,7 @@ from ..render import backup_policy, stack
 from ..render.changed_set import OPS_CONTROLLER_SERVICE
 from ..render.models_volume import HELPER_IMAGE
 from . import bringup, parity
+from .owner_only import require_owner_only, restrict_to_owner, write_owner_only
 
 ARCHIVE_FORMAT = 1
 MANIFEST_MEMBER = "manifest.json"
@@ -293,22 +293,6 @@ def check_destination(dest: Path, stack_dir: Path) -> None:
                               f"secrets. Pass --out with a directory outside it (default {DEFAULT_BACKUP_DIR})")
 
 
-def restrict_to_owner(path: Path) -> str:
-    """Make `path` readable by its owner only, and say how. On Windows `chmod` sets no access
-    control, so the file's ACL is replaced with one granting the current user alone (icacls)."""
-    if os.name == "nt":  # pragma: no cover - Windows only
-        user = os.environ.get("USERNAME", "")
-        grant = f"{user}:(OI)(CI)F" if path.is_dir() else f"{user}:F"
-        proc = subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", grant],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if not user or proc.returncode != 0:
-            return (f"WARNING: could not restrict {path} to {user or 'the current user'} "
-                    f"({(proc.stderr or proc.stdout).strip()}); restrict it by hand")
-        return f"access limited to {user} (NTFS ACL)"
-    path.chmod(0o700 if path.is_dir() else 0o600)
-    return "access limited to the owner (mode 700/600)"
-
-
 # ── the archive ─────────────────────────────────────────────────────────────────────────────────
 
 
@@ -376,9 +360,12 @@ def restore_config(archive: Path, manifest: Mapping[str, Any], stack_dir: Path, 
             lines.append(f"  [config] {name}: {'would restore' if dry_run else 'restored'} to {target}")
             if not dry_run:
                 stack_dir.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
                 if name in SECRET_CONFIG_FILES:
-                    restrict_to_owner(target)
+                    # Restricted before the secrets are written; a restriction that cannot be set
+                    # is a warning on stderr, and `ordo doctor` reports the file.
+                    write_owner_only(target, data)
+                else:
+                    target.write_bytes(data)
     return lines
 
 
@@ -729,7 +716,11 @@ def run_backup(*, stack_dir: Path, project: str, dest: Path, only: Sequence[str]
     }
     try:
         with tarfile.open(partial, "w:") as tar:
-            restrict_to_owner(partial)
+            try:
+                require_owner_only(partial)  # before the first secret is written into it
+            except OSError as e:
+                raise BackupError(f"{e}: refusing to write the stack's secrets into it. Pass --out with a "
+                                  f"directory where a file's access can be limited") from e
             for name in config:
                 manifest["config"].append({"file": name, **_add_file(tar, stack_dir / name, f"config/{name}")})
             # Online dumps and live snapshots first, then the ones that stop services.

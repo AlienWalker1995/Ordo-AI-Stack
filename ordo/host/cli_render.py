@@ -118,6 +118,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     print(alerting_line)
     sso_ok, sso_line = doctor.sso_allowlist_check(rc)
     print(sso_line)
+    secrets_ok, secrets_line = doctor.secret_access_check(args.out)
+    print(secrets_line)
     cpu_fallback_rendered = doctor.CPU_FALLBACK_SERVICE in rc.compose_dict()["services"]
     cpu_fallback_ok, cpu_fallback_line = doctor.cpu_fallback_check(
         args.project, int(rc.env["LLAMACPP_CPU_THREADS"]) if cpu_fallback_rendered else None)
@@ -128,7 +130,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if args.bundle:
         doctor.write_bundle(bundle, args.bundle)
         print(f"support bundle -> {args.bundle} (secrets redacted)")
-    return 0 if substrate_ok and open_webui_ok and alerting_ok and cpu_fallback_ok and sso_ok and containers_ok else 1
+    checks_ok = (substrate_ok and open_webui_ok and alerting_ok and cpu_fallback_ok and sso_ok and secrets_ok
+                 and containers_ok)
+    return 0 if checks_ok else 1
 
 
 def cmd_native(args: argparse.Namespace) -> int:

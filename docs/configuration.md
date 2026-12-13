@@ -117,6 +117,33 @@ fail-open: with the plugin off, the keys are empty and the bundled Hermes plugin
 Hermes tags its traces `HERMES_LANGFUSE_ENV=hermes`; the gateway traces the same LLM calls again
 under `gateway`, so filter Langfuse dashboards by environment.
 
+### Immich photo library (`--profile immich`, opt-in)
+
+Self-hosted [Immich](../services/immich/README.md): a photo and video library that indexes existing
+photo folders read-only. **Opt-in**: add `immich` to `plugins:` in `ordo.yaml`; `plugins: auto`
+never enables it. Four containers (`immich-server`, `immich-machine-learning`, `immich-db`,
+`immich-redis`), CPU only, reached through Caddy `:8451` / `https://photos.<tailnet>` with Immich's
+own sign-in.
+
+Each storage key is an absolute host path or the name of a Docker volume the operator created (the
+form for NFS; the render declares it `external`, so a missing volume stops the start instead of
+being replaced by local disk). Storage setup, sizes and ownership: the service README.
+
+| Key | Default | Purpose |
+|---|---|---|
+| `IMMICH_UPLOAD_LOCATION` | (required) | Where Immich writes: phone uploads, thumbnails, encoded video, profile images, its database dumps. The render is refused without it |
+| `IMMICH_LIBRARIES` | (none) | The existing photo folders, `name=source` comma-separated; each is mounted read-only at `/libraries/<name>` |
+| `IMMICH_THUMBS_LOCATION` | (in the upload location) | Other storage for thumbnails |
+| `IMMICH_ENCODED_VIDEO_LOCATION` | (in the upload location) | Other storage for encoded video |
+| `IMMICH_PUBLIC_URL` | derived from the edge | The address browsers and phones use, which Immich builds its Google sign-in redirects from: `https://photos.<CADDY_TAILNET_DOMAIN>` with the tailnet-names sidecars, `https://<CADDY_TAILNET_HOSTNAME>:8451` without. Set it only for another front door |
+
+| Secret | Purpose |
+|---|---|
+| `IMMICH_DB_PASSWORD` | Immich's Postgres password (generated: `ordo secrets set IMMICH_DB_PASSWORD --generate`) |
+| `OAUTH2_PROXY_CLIENT_ID` / `OAUTH2_PROXY_CLIENT_SECRET` | The edge's Google client, reused for Immich's own Google sign-in; read from files |
+
+Job concurrency and the other Immich settings live in `services/immich/immich-config.json`.
+
 ### LiteLLM admin UI Google SSO
 
 Lets the operator sign into the LiteLLM admin UI (`https://llm.<tailnet>/ui/`) with the same
@@ -560,6 +587,8 @@ Named volumes (state; back up via a helper container, see [data.md](data.md)):
 | `langfuse-clickhouse-data` / `langfuse-clickhouse-logs` | Langfuse traces + observations (the high-volume half) |
 | `langfuse-redis-data` | Langfuse ingestion queue |
 | `langfuse-minio-data` | Langfuse raw event/media blobs |
+| `immich-db-data` | Immich Postgres (always on the Docker host's local disk) |
+| `immich-model-cache` | Immich machine learning models (re-downloadable) |
 
 `/tmp` inside containers is tmpfs; nothing there survives a restart.
 
@@ -625,7 +654,7 @@ carrying the MiniMax Music3 nodes that `services/song-gen` declares, so never ro
 
 With the edge on, Caddy is the **only** service with published host ports (with it off, Open WebUI and the dashboard publish on `127.0.0.1` only), every other service (dashboard, open-webui, model-gateway, litellm-db, comfyui, langfuse-web, the `mcp-*` servers, qdrant, ops-controller, etc.) has no `ports:` entry and is reachable only from other containers on the internal `ordo-net` network. But since 2026-07-24 Caddy itself is **port-per-service**: it publishes the SSO-gated host ports below on `${CADDY_TAILNET_HOSTNAME}` (all bound to `CADDY_BIND`) instead of routing every UI under subpaths of a single `:443`. Each prebuilt SPA is served at the root it was compiled for, ending the subpath-rewrite workarounds (Open WebUI root-catchall 404s, Hermes header-based base injection, codebase-memory nginx rewrites).
 
-One Google sign-in covers every port except Hermes's `:8447` (its own sign-in) **and the clean per-service tailnet names** - the oauth2-proxy session cookie is domain-scoped, the one OAuth callback stays on `:443`, and the SSO gate's `rd=` redirect carries `{host}` (portless), so a single wildcard `--whitelist-domain=.<domain>` in the edge plugin covers every port and every sidecar name. A first sign-in through a bare `:844x` port lands on the `:443` hub and the domain-scoped cookie then covers everything (one extra click); the clean tailnet names (`chat`/`dash`/… `.<tailnet>.ts.net`) return you straight to the service. No new Google OAuth redirect URIs are needed. See [deployment-models.md](deployment-models.md) for the clean-URL sidecar layer.
+One Google sign-in covers every port except Hermes's `:8447` and Immich's `:8451` (each has its own sign-in) **and the clean per-service tailnet names** - the oauth2-proxy session cookie is domain-scoped, the one OAuth callback stays on `:443`, and the SSO gate's `rd=` redirect carries `{host}` (portless), so a single wildcard `--whitelist-domain=.<domain>` in the edge plugin covers every port and every sidecar name. A first sign-in through a bare `:844x` port lands on the `:443` hub and the domain-scoped cookie then covers everything (one extra click); the clean tailnet names (`chat`/`dash`/… `.<tailnet>.ts.net`) return you straight to the service. That sign-in needs no Google OAuth redirect URI beyond the one `:443` callback; Immich's own Google sign-in needs its redirect URIs registered on the same Google client ([services/immich](../services/immich/README.md#signing-in)). See [deployment-models.md](deployment-models.md) for the clean-URL sidecar layer.
 
 | Port | Service | Notes |
 |---|---|---|
@@ -636,6 +665,7 @@ One Google sign-in covers every port except Hermes's `:8447` (its own sign-in) *
 | `8447` | Hermes | Served at root; Hermes's own Google OIDC sign-in, not oauth2-proxy ([runbooks/auth.md](runbooks/auth.md)) |
 | `8449` | LiteLLM admin UI | Served at root; the admin UI lives at `/ui/` and swagger at `/`. Distinct from the `/llm/*` API route on `:443`, which stays the SSO-bypassing programmatic base: it proxies `/v1/*` (key required) and never serves the admin UI, swagger or any path outside `/v1/` |
 | `8450` | Langfuse | Served at root; the only route into `langfuse-web` (agent traces, datasets, evals). Hermes ingests directly over `ordo-net`, not through this port |
+| `8451` | Immich | Served at root; Immich's own sign-in, not oauth2-proxy, because its phone apps use this address ([services/immich](../services/immich/README.md#signing-in)) |
 | (none) | Everything else | Reachable service-to-service by container DNS name (e.g. `http://ops-controller:9000`), never from the host or LAN directly |
 
 Old subpath URLs (`/chat`, `/dash`, `/comfy`, `/hermes`, `/grafana`) still work - Caddy 302s them from `:443` to the matching port - so existing bookmarks don't break.

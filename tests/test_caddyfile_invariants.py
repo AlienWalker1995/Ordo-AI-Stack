@@ -10,6 +10,7 @@ security guarantee — not a refactor opportunity.
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -99,6 +100,11 @@ SERVICE_PORTS = {str(site.port): site.upstream for site in _declared_sites().val
 # A numbered site that is not a UI: plain-HTTP healthz for the container healthcheck.
 NON_UI_PORT_SITES = {"80"}
 
+# The sites that are not behind the SSO gate because the service signs its users in itself:
+# Hermes (:8447) and Immich (:8451). test_only_hermes_and_immich_skip_the_sso_gate holds each
+# one's own login in place.
+SELF_AUTHENTICATING_PORTS = ["8447", "8451"]
+
 
 def _port_sites(text: str) -> list[str]:
     """The port of every `:<port> {` site block, in file order (duplicates kept)."""
@@ -141,10 +147,13 @@ def test_sso_gate_is_shared_and_host_based(caddyfile_text: str) -> None:
     assert "rd={scheme}://{host}{uri}" in caddyfile_text, "rd= must carry {host}"
     assert "rd={scheme}://{hostport}" not in caddyfile_text, (
         "rd= must NOT use {hostport} — it breaks the Tailscale sidecar clean URLs")
-    # every service site pulls the gate in
-    assert caddyfile_text.count("import sso_forward_auth") + \
-        caddyfile_text.count("import sso_service") >= len(SERVICE_PORTS) + 1, (
-        "fewer SSO-gate imports than SSO-gated sites — a ported UI lost its gate")
+    # every service site pulls the gate in, except the ones that sign users in themselves
+    for port in SERVICE_PORTS:
+        if port in SELF_AUTHENTICATING_PORTS:
+            continue
+        block = _site_block(caddyfile_text, port)
+        assert "import sso_service" in block or "import sso_forward_auth" in block, (
+            f":{port} lost its SSO gate")
 
 
 def test_root_no_longer_serves_a_ui_catchall(caddyfile_text: str) -> None:
@@ -367,12 +376,16 @@ def test_llm_route_blocks_litellm_metrics(caddyfile_text: str) -> None:
         assert not _llm_route_proxies(caddyfile_text, path), f"/llm{path} must not reach model-gateway"
 
 
-def test_only_the_hermes_site_skips_the_sso_gate_and_its_own_login_is_configured(caddyfile_text: str) -> None:
+def test_only_hermes_and_immich_skip_the_sso_gate_and_their_own_logins_are_configured(caddyfile_text: str) -> None:
     """Every UI port sits behind oauth2-proxy except Hermes (:8447), whose desktop app cannot pass
     a browser SSO gate, so the dashboard authenticates itself with Google OIDC. Skipping the edge
     gate is only safe while that login is configured: Hermes engages its gate on a loopback bind
     only for a non-loopback public URL, and an OIDC issuer is what gives it a provider. Drop either
-    and the dashboard would be served to the tailnet with no login at all."""
+    and the dashboard would be served to the tailnet with no login at all.
+
+    Immich (:8451) is the second: its phone apps cannot pass the gate either, and it requires a
+    login for every request by itself. What must hold there is that Google sign-in cannot create
+    an account."""
     import yaml
 
     start = caddyfile_text.index("(self_authenticating_service) {")
@@ -382,7 +395,7 @@ def test_only_the_hermes_site_skips_the_sso_gate_and_its_own_login_is_configured
         "Hermes validates Host and Origin against its public URL; the edge must pass them through")
     users = [port for port, upstream in SERVICE_PORTS.items()
              if f"import self_authenticating_service {upstream}" in _site_block(caddyfile_text, port)]
-    assert users == ["8447"], f"only Hermes may skip the SSO gate, found {users}"
+    assert users == SELF_AUTHENTICATING_PORTS, f"only Hermes and Immich may skip the SSO gate, found {users}"
 
     # The gateway in the agent container serves the Webapp.
     agent = yaml.safe_load((REPO_ROOT / "services" / "hermes" / "agent.yaml").read_text(encoding="utf-8"))
@@ -393,6 +406,11 @@ def test_only_the_hermes_site_skips_the_sso_gate_and_its_own_login_is_configured
     assert "HERMES_DASHBOARD_OIDC_CLIENT_SECRET" in agent["secret_files"]
     plugin = yaml.safe_load((REPO_ROOT / "services" / "hermes-dashboard" / "plugin.yaml").read_text(encoding="utf-8"))
     assert {"HERMES_DASHBOARD_OIDC_CLIENT_ID", "HERMES_DASHBOARD_OIDC_CLIENT_SECRET"} <= set(plugin["secrets"])
+
+    # Immich: the tracked config template its server starts from.
+    immich = json.loads((REPO_ROOT / "services" / "immich" / "immich-config.json").read_text(encoding="utf-8"))
+    assert immich["oauth"]["autoRegister"] is False, "Google sign-in must not create Immich accounts"
+    assert immich["oauth"]["issuerUrl"] == "https://accounts.google.com"
 
 
 # The upstream commit HERMES_FILE_ROUTES was read from: the one services/hermes/Dockerfile pins.
@@ -500,3 +518,26 @@ def test_the_hermes_site_log_carries_nothing_that_grants_access(caddyfile_text: 
     assert "replace token REDACTED" in query.group(1), "the session token in the query is logged"
     assert "replace ticket REDACTED" in query.group(1), "the download ticket in the query is logged"
     assert "request>headers>X-Hermes-Session-Token delete" in site, "the session token header is logged"
+
+
+def test_every_other_log_line_drops_the_request_query_and_headers(caddyfile_text: str) -> None:
+    """A site's `log` filter covers that site's access lines only. The line Caddy writes when it
+    cannot serve a request (an upstream that is down: a 502) goes through the default logger with
+    the request in it, and Caddy redacts only Authorization, Cookie, Set-Cookie and
+    Proxy-Authorization there: the query string and every other header are written as sent. The
+    default logger therefore drops the query and all request headers, for every site.
+    tests/test_edge_log_redaction.py runs the pinned Caddy and reads the lines it writes."""
+    global_options = _block_after(caddyfile_text, "{")
+    assert caddyfile_text.lstrip().startswith("{"), "the Caddyfile no longer opens with its global options"
+    assert "log default {" in global_options, "the default logger is not configured: it writes requests as sent"
+    default_log = _block_after(global_options, "log default {")
+    assert re.search(r"format filter \{\s+wrap json\s+fields \{", default_log), (
+        "the default logger no longer filters its lines")
+    fields = _block_after(default_log, "fields {")
+    assert re.search(r"^\s*request>uri regexp \\\?\.\* \?REDACTED\s*$", fields, flags=re.MULTILINE), (
+        "the default logger writes the request's query string")
+    assert re.search(r"^\s*request>headers delete\s*$", fields, flags=re.MULTILINE), (
+        "the default logger writes the request's headers")
+    # A second logger would need its own filter: the Hermes site's access log is the only other one.
+    assert len(re.findall(r"^\s*log (?:\w+ )?\{", caddyfile_text, flags=re.MULTILINE)) == 2, (
+        "a new `log` block writes through its own logger: give it a filter, then count it here")

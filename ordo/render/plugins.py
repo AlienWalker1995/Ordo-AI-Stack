@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from . import backup_policy
+from . import backup_policy, operator_mounts
 from .bind_configs import parse_config_mounts
 from .buildspec import BuildSpec
 from .engines import Serves
@@ -133,6 +133,10 @@ class PluginService:
     env: dict[str, str] = dataclasses.field(default_factory=dict)
     command: list[str] = dataclasses.field(default_factory=list)
     volumes: list[str] = dataclasses.field(default_factory=list)
+    # Storage the operator owns, named by a `site:` key and mounted at a container path: a host
+    # folder or a Docker volume the operator created (ordo/render/operator_mounts.py). The render
+    # adds the resolved mounts to `volumes`.
+    operator_mounts: tuple[operator_mounts.OperatorMount, ...] = ()
     # The container paths of the read-only checkout binds this service reads as config at start.
     # Each is labelled with its content digest, so an edit to the file recreates the service
     # (ordo/render/bind_configs.py). A bind it re-reads live (watched docs, a cert it re-reads on
@@ -254,6 +258,7 @@ class PluginService:
             env={str(k): str(v) for k, v in (d.get("env", {}) or {}).items()},
             command=[str(c) for c in (d.get("command", []) or [])],
             volumes=[str(v) for v in (d.get("volumes", []) or [])],
+            operator_mounts=operator_mounts.parse(where, d.get("operator_mounts")),
             config_mounts=parse_config_mounts(where, d.get("config_mounts"), d.get("volumes", []) or []),
             healthcheck=dict(d.get("healthcheck", {}) or {}),
             depends_on=depends_on,

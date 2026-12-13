@@ -212,6 +212,8 @@ def _doctor(monkeypatch, capsys, running):
     monkeypatch.setattr(doctor, "read_cpu_fallback_limits", lambda project: None)
     # The alert-delivery check reads out/secrets/; this file tests the substrate check alone.
     monkeypatch.setattr(doctor, "alerting_check", lambda compose, out_dir: (True, "alerting: stubbed"))
+    # The same directory holds the secret files the access check reads.
+    monkeypatch.setattr(doctor, "secret_access_check", lambda out_dir: (True, "secrets : stubbed"))
     code = cli.main(["doctor"])
     return code, capsys.readouterr().out
 

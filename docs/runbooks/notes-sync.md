@@ -192,8 +192,8 @@ database / passphrase). On-tailnet clients can keep using `.../couchdb`.
 **The CLI's settings file holds secrets in clear text.** `out/notes-sync/settings.json` carries the CouchDB
 password and the E2EE passphrase, because the CLI reads them from it and the daemon needs it to run. It is
 a second copy of what `out/secrets.env` already holds, in the same tree. `ordo notes-sync` writes it with an
-NTFS ACL that removes the inherited entries and grants the operator only (`icacls`; mode 0600 elsewhere),
-before the secrets go in. Rotating either secret rewrites it on the next pass. The CLI (pinned 1.0.53) has no other way to be given them: its only environment variable is `LIVESYNC_P2P_STATS_JSONL`, its options are `--vault`, `--settings`, `--force`, `--interval`, `--write-settings` and the like, and it reads `couchDB_PASSWORD` and `passphrase` as literals from the settings file, which it also rewrites itself (so a file without them would get them back from a `remote-add` or a settings migration). Do not copy it off the host.
+NTFS ACL that removes every other entry and grants the operator only (`icacls`; mode 0600 elsewhere),
+before the secrets go in, and `ordo doctor` fails when anyone else can reach it. Rotating either secret rewrites it on the next pass. The CLI (pinned 1.0.53) has no other way to be given them: its only environment variable is `LIVESYNC_P2P_STATS_JSONL`, its options are `--vault`, `--settings`, `--force`, `--interval`, `--write-settings` and the like, and it reads `couchDB_PASSWORD` and `passphrase` as literals from the settings file, which it also rewrites itself (so a file without them would get them back from a `remote-add` or a settings migration). Do not copy it off the host.
 
 ## 5. Large files
 

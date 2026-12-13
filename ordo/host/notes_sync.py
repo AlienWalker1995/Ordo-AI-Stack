@@ -50,6 +50,7 @@ from pathlib import Path
 
 from . import deploy, notes_resolve, parity
 from .notes_children import RootLost, children
+from .owner_only import write_owner_only
 
 TASK_NAME = "Ordo notes sync"
 COMMAND = "notes-sync"
@@ -283,8 +284,9 @@ def with_stop_request(argv: Sequence[str]) -> list[str]:
 
 def write_settings(state_dir: Path, bundle: Path, node: str, pin: Pin, settings: Settings, *,
                    run: Runner = subprocess.run) -> None:
-    """Write <state>/settings.json (owner-only where the OS has modes). The CLI refuses a database
-    folder that does not exist, so this makes it."""
+    """Write <state>/settings.json, reachable by the operator only (ordo/host/owner_only.py): the
+    file holds the CouchDB password and the E2EE passphrase in clear text, because the CLI reads them
+    from it. The CLI refuses a database folder that does not exist, so this makes it."""
     (state_dir / "db").mkdir(parents=True, exist_ok=True)
     defaults = state_dir / "defaults.json"
     defaults.unlink(missing_ok=True)
@@ -296,11 +298,9 @@ def write_settings(state_dir: Path, bundle: Path, node: str, pin: Pin, settings:
     previous = read_previous_settings(target)
     rendered = render_cli_settings(json.loads(defaults.read_text(encoding="utf-8")), pin, settings, previous)
     defaults.unlink()
-    tmp = target.with_suffix(".tmp")
-    tmp.write_text("", encoding="utf-8")
-    restrict_to_operator(tmp, run=run)   # before the secrets are written into it
-    tmp.write_text(json.dumps(rendered, indent=1), encoding="utf-8")
-    os.replace(tmp, target)
+    # Limited to the operator before the secrets are written into it. A failure is a warning, not a
+    # failed sync: the file is a second copy of what out/secrets.env already holds.
+    write_owner_only(target, json.dumps(rendered, indent=1))
 
 
 def read_previous_settings(target: Path) -> dict[str, object] | None:
@@ -318,26 +318,6 @@ def read_previous_settings(target: Path) -> dict[str, object] | None:
         reason = "not a JSON object"
     raise RuntimeError(f"{target} cannot be read ({reason}): repair it. It holds what the CLI recorded about its "
                        f"local database ({', '.join(CLI_OWNED_SETTINGS)}), which a fresh file would not carry")
-
-
-def restrict_to_operator(path: Path, *, run: Runner = subprocess.run) -> None:
-    """Make `path` readable by the operator only: mode 0600, and on Windows an NTFS ACL that drops the
-    inherited entries (chmod there changes nothing but the read-only flag). The settings file holds the
-    CouchDB password and the E2EE passphrase in clear text, because the CLI reads them from it. A failure
-    is printed, not raised: the file is a second copy of what out/secrets.env already holds."""
-    try:
-        path.chmod(0o600)
-    except OSError:
-        pass
-    if os.name != "nt":
-        return
-    domain, user = os.environ.get("USERDOMAIN", ""), os.environ.get("USERNAME", "")
-    account = domain + chr(92) + user if domain else user
-    proc = run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{account}:(F)"],
-               capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
-    if proc.returncode != 0:
-        print(f"ordo notes-sync: could not restrict {path} to {account}: {(proc.stdout or proc.stderr).strip()[:200]}",
-              file=sys.stderr)
 
 
 def is_adopted(state_dir: Path) -> bool:

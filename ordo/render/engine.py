@@ -16,7 +16,17 @@ from typing import Any
 
 import yaml
 
-from . import backup_policy, bind_configs, compose, extra_catalogs, gpu, secret_files, substrate, vault_readonly
+from . import (
+    backup_policy,
+    bind_configs,
+    compose,
+    extra_catalogs,
+    gpu,
+    operator_mounts,
+    secret_files,
+    substrate,
+    vault_readonly,
+)
 from .agents import AgentRegistry
 from .catalog import DEFAULT_VRAM_RESERVE_GB, LOAD_MODES, Catalog, Model
 from .config import Source
@@ -62,6 +72,10 @@ GATED_SERVICE_URL_ENV: dict[str, str] = {"comfyui": "COMFYUI_URL"}
 LANGFUSE_TAILNET_LABEL = "langfuse"
 # Fallback login identity for the headless Langfuse init. A site `LANGFUSE_ADMIN_EMAIL` overrides it.
 LANGFUSE_DEFAULT_ADMIN_EMAIL = "admin@ordo.local"
+
+# The clean tailnet label Immich's sidecar registers (services/tailnet-names). Its edge port is
+# immich's `edge_site` (services/immich/plugin.yaml), read by render().
+IMMICH_TAILNET_LABEL = "photos"
 
 # model-gateway's edge site: the LiteLLM admin UI's own SSO-gated port. model-gateway is a core
 # service with no manifest (ordo/render/compose.py renders it), so this is its `edge_site`
@@ -399,6 +413,9 @@ class RenderedConfig:
     # {volume: method}: how `ordo backup` saves each named volume, as the core, the agent and the
     # enabled plugins declare it (ordo/render/backup_policy.py).
     backup: dict[str, str] = dataclasses.field(default_factory=dict)
+    # The Docker volumes the operator created and named in `site:` (ordo/render/operator_mounts.py).
+    # compose declares each `external`, and `backup` holds each as `skip`.
+    operator_volumes: tuple[str, ...] = ()
     # What the chat window costs the CPU fallback (_cpu_fallback_window); None when it is not rendered.
     cpu_fallback: dict[str, Any] | None = None
     # The operator's cards for services outside the stack ([{source, cards}], validated:
@@ -587,7 +604,8 @@ class RenderedConfig:
             # The keys this render wrote to .env: a service's declared derived key renders as a
             # `${KEY?}` reference only when the render produced it.
             available_env=frozenset(self.env),
-            model_gateway_config_digest=compose.rendered_config_digest(self.model_gateway_config_files()))
+            model_gateway_config_digest=compose.rendered_config_digest(self.model_gateway_config_files()),
+            operator_volumes=self.operator_volumes)
         pin_first_party(doc["services"], self.first_party_images, image_tags or {})
         if "dashboard" in doc["services"]:
             # The dashboard loads its card list once, at start, through a bind compose does not hash:
@@ -793,13 +811,45 @@ def langfuse_public_url(env: dict[str, str], plugins_enabled: list[str], edge_po
     Empty is a valid answer, not a failure: Langfuse boots and serves the API with an empty
     NEXTAUTH_URL; only the interactive browser sign-in needs the origin to match.
     """
+    return _edge_origin(env, plugins_enabled, LANGFUSE_TAILNET_LABEL, edge_port)
+
+
+def _edge_origin(env: dict[str, str], plugins_enabled: list[str], tailnet_label: str,
+                 edge_port: int | None) -> str:
+    """The browser-facing origin of a UI behind the edge: its clean sidecar name with tailnet-names,
+    its port root on the edge hostname with the edge alone, "" without either (see
+    langfuse_public_url for why each branch checks the plugin that serves the URL)."""
     domain = str(env.get("CADDY_TAILNET_DOMAIN", "") or "").strip()
     hostname = str(env.get("CADDY_TAILNET_HOSTNAME", "") or "").strip()
     if "tailnet-names" in plugins_enabled and domain:
-        return f"https://{LANGFUSE_TAILNET_LABEL}.{domain}"
+        return f"https://{tailnet_label}.{domain}"
     if "edge" in plugins_enabled and hostname and edge_port is not None:
         return f"https://{hostname}:{edge_port}"
     return ""
+
+
+def immich_public_url(env: dict[str, str], plugins_enabled: list[str], edge_port: int | None) -> str:
+    """The browser-facing origin of Immich, derived like LANGFUSE_PUBLIC_URL. Immich builds its
+    Google sign-in redirects from it (services/immich/write-config.mjs): the web redirect
+    `<origin>/auth/login` and the phone apps' `<origin>/api/oauth/mobile-redirect`, the URIs the
+    operator registers in Google Cloud. Empty (no edge) leaves Google sign-in off."""
+    return _edge_origin(env, plugins_enabled, IMMICH_TAILNET_LABEL, edge_port)
+
+
+def _add_operator_mounts(plugin_services: list[tuple[Plugin, Any]],
+                         env: dict[str, str]) -> tuple[list[tuple[Plugin, Any]], tuple[str, ...]]:
+    """Resolve every service's `operator_mounts` against the site values in `env` and add the
+    mounts to its volumes. Returns the (plugin, service) pairs and the operator volumes they
+    mount, sorted (ordo/render/operator_mounts.py)."""
+    resolved_services = []
+    volumes: set[str] = set()
+    for plugin, service in plugin_services:
+        mounts = operator_mounts.resolve(service.operator_mounts, env)
+        if mounts:
+            service = dataclasses.replace(service, volumes=[*service.volumes, *(m.compose() for m in mounts)])
+            volumes.update(m.source for m in mounts if m.is_volume)
+        resolved_services.append((plugin, service))
+    return resolved_services, tuple(sorted(volumes))
 
 
 def litellm_google_sso_env(env: dict[str, str], plugins_enabled: list[str], admin_identity: str) -> dict[str, str]:
@@ -1076,6 +1126,10 @@ def render(source: Source, catalog: Catalog,
     for k, v in (source.site or {}).items():
         env.setdefault(str(k), str(v))
 
+    # Operator storage (a service's `operator_mounts:`): each named site value becomes a mount of a
+    # host folder or of a Docker volume the operator created.
+    plugin_services, operator_volumes = _add_operator_mounts(plugin_services, env)
+
     # The vault's read-only folders (site: MEMORY_VAULT_READONLY_DIRS), mounted over the read-write
     # vault binds of the MCP server and the agent. Unset: nothing is added.
     warnings = warnings + _mount_vault_readonly_dirs(env, hermes, mcp_servers)
@@ -1093,6 +1147,12 @@ def render(source: Source, catalog: Catalog,
         env.setdefault("LANGFUSE_PUBLIC_URL", langfuse_public_url(
             env, [p.id for p in services], langfuse_site.port if langfuse_site else None))
         env.setdefault("LANGFUSE_ADMIN_EMAIL", LANGFUSE_DEFAULT_ADMIN_EMAIL)
+
+    # Immich's browser-facing origin: a default like LANGFUSE_PUBLIC_URL, emitted only with the plugin.
+    if "immich" in [p.id for p in services]:
+        immich_site = edge_sites.get("immich")
+        env.setdefault("IMMICH_PUBLIC_URL", immich_public_url(
+            env, [p.id for p in services], immich_site.port if immich_site else None))
 
     # LiteLLM admin UI Google SSO: model-gateway is core (always rendered), so - unlike Langfuse -
     # this is gated on the edge wiring alone, not on a plugin of its own. `LITELLM_ADMIN_IDENTITY`
@@ -1156,7 +1216,9 @@ def render(source: Source, catalog: Catalog,
             ("core", compose.CORE_BACKUP),
             *([(f"agent {agent.id}", agent.backup)] if agent is not None else []),
             *((f"plugin {p.id}", p.backup) for p in enabled),
+            operator_mounts.backup_declaration(operator_volumes),
         ]),
+        operator_volumes=operator_volumes,
     )
     if extra_service_catalogs:
         # Refuse a card whose id is a stack card's or a stack service's here, so every caller of

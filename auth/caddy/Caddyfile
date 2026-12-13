@@ -2,6 +2,26 @@
     # Listen only on the interface compose gives us; the bind address is
     # controlled at compose level via CADDY_BIND.
     auto_https off
+
+    # Every line that is not the Hermes site's access log (that one has its own filter, at :8447)
+    # goes through this logger. Caddy writes an error line for each request it could not serve (an
+    # upstream that is down or resets: a 502), and that line carries the request. Caddy itself
+    # redacts four headers there (Authorization, Cookie, Set-Cookie, Proxy-Authorization) and
+    # nothing else, so the query string and every other header were written as sent: the Hermes
+    # session token and download ticket, an API key sent as X-Api-Key or Api-Key, an OAuth code.
+    # An allowlist, never a list of credential names to keep up with each upstream: the logged
+    # request keeps its client address, method, host and path, loses its query string and loses
+    # all of its headers. A site-level `log` filter does not do this: it covers access lines only.
+    # tests/test_caddyfile_invariants.py pins it, and tests/test_edge_log_redaction.py runs it.
+    log default {
+        format filter {
+            wrap json
+            fields {
+                request>uri regexp \?.* ?REDACTED
+                request>headers delete
+            }
+        }
+    }
 }
 
 # Plain-HTTP healthz on :80 for the in-container Docker healthcheck
@@ -85,22 +105,16 @@
     }
 }
 
-# Same as (sso_service), but rewrites Host to the loopback upstream.
-# Required for an upstream bound to 127.0.0.1 that validates the Host header against
-# its bound interface (anti-DNS-rebinding, GHSA-ppp5-vxwm-4cf7). Hermes >= v0.20.0 does
-# exactly this: on a loopback bind it accepts ONLY loopback Host values, so the inherited
-# `Host: <service>.<tailnet>` is rejected with 400 "Invalid Host header". A 0.0.0.0 bind
-# skips the check entirely — which is why this only appears once a service moves to
-# loopback. Use ONLY for loopback upstreams; everything else keeps (sso_service) so the
-# origin Host reaches the app.
+# The whole site for a service that signs its users in itself: TLS + /healthz +
+# proxy-everything, with NO SSO gate in front (no forward_auth, no /oauth2 routes).
+# Use ONLY for a service that authenticates every request on its own and whose clients
+# cannot pass a browser SSO gate (Hermes's desktop app on :8447, Immich's phone apps on
+# :8451); everything else keeps (sso_service).
 #
-# The same bind also makes the upstream check a browser's Origin against loopback, so its
-# websockets (Hermes's chat terminal and side panel) were refused with origin_mismatch for
-# every browser. The check guards against cross-site websocket hijacking, so it moves here
-# instead of being dropped: an Origin other than this service's own public names (the
-# tailnet sidecar `{args[1]}.<tailnet>` and the host's `:{args[2]}`) is refused with 403,
-# and an allowed one is rewritten to loopback like Host.
-# Args: <loopback upstream> <tailnet sidecar name> <edge port>.
+# Host and Origin reach the upstream untouched (no header_up): each of these services
+# checks them against, or builds its sign-in redirects from, its own public URL.
+# tests/test_caddyfile_invariants.py holds which sites may import this, and the pass-through.
+# Args: <upstream>.
 (self_authenticating_service) {
     import tls_tailnet
     handle /healthz {
@@ -181,6 +195,9 @@
     # What grants access is kept out of the line: the two query values (the session token on
     # /api/files/download and the path-bound ticket) are replaced in the logged URI, the session
     # token header the desktop app sends is deleted, and Caddy already redacts cookies.
+    # This filter covers the access line only. A request the agent could not answer (a 502) also
+    # gets an error line, for any route of this site, logged or not; that line goes through the
+    # default logger, which drops the query string and every header (global options, top of file).
     @not_file_routes not path /api/fs/* /api/files /api/files/* /api/git/*
     log_skip @not_file_routes
     log {
@@ -234,6 +251,16 @@
 # project network, never through the edge - so this port carries browser traffic only.
 :8450 {
     import sso_service langfuse-web:3000
+}
+
+# ---- :8451 - Immich (photo library) ----
+# Not behind oauth2-proxy, like Hermes: Immich's phone apps talk to this origin directly and
+# cannot pass a browser SSO gate, so Immich authenticates every request itself (its own accounts,
+# and Google sign-in through its own OAuth with the same Google client; services/immich).
+# Served at its origin root with Host passed through: Immich builds its OAuth redirects from the
+# public URL the render derives for this site (IMMICH_PUBLIC_URL).
+:8451 {
+    import self_authenticating_service immich-server:2283
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
