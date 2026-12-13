@@ -278,16 +278,21 @@ def test_a_changed_or_removed_extra_catalog_changes_the_dashboards_definition(tm
 
 def test_a_render_without_catalogs_removes_the_record_of_the_last_one(tmp_path):
     out = tmp_path / "out"
-    render_with(write_catalog(tmp_path / "cards.json", EXAMPLE_APP)).write(out)
+    render_with(write_catalog(tmp_path / "cards.json", EXAMPLE_APP)).write(out, refresh_bind_configs=True)
     record = json.loads((out / extra_catalogs.SNAPSHOT_FILE).read_text(encoding="utf-8"))
     assert record["catalogs"] == [{"source": str(tmp_path / "cards.json"), "cards": [EXAMPLE_APP]}]
-    render_with().write(out)
+    render_with().write(out, refresh_bind_configs=True)
     assert not (out / extra_catalogs.SNAPSHOT_FILE).exists()
 
 
 # --------------------------------------------------------------------------- #
 # the control plane renders from the host's record
 # --------------------------------------------------------------------------- #
+
+def host_write(rendered, out_dir: Path) -> None:
+    """Write a render the way the host's commands do: only that path writes the record."""
+    rendered.write(out_dir, refresh_bind_configs=True)
+
 
 def control_plane_source(tmp_path: Path, *catalog_paths: str) -> StackSource:
     out = tmp_path / "out"
@@ -305,7 +310,7 @@ def test_a_control_plane_render_merges_the_cards_the_host_recorded(tmp_path):
     path = write_catalog(tmp_path / "cards.json", EXAMPLE_APP)
     host = render(source(path), CATALOG, REGISTRY)
     stack_source = control_plane_source(tmp_path, path)
-    host.write(stack_source.out_dir)
+    host_write(host, stack_source.out_dir)
     Path(path).unlink()  # out of the control plane's reach
 
     control = stack_source.render()
@@ -321,11 +326,39 @@ def test_a_control_plane_render_before_any_host_render_has_only_the_stacks_cards
     assert not any(card.get("external") for card in cards_by_id(stack_source.render()).values())
 
 
-def test_a_control_plane_render_ignores_the_record_once_the_source_lists_no_catalog(tmp_path):
-    path = write_catalog(tmp_path / "cards.json", EXAMPLE_APP)
-    stack_source = control_plane_source(tmp_path)
-    render(source(path), CATALOG, REGISTRY).write(stack_source.out_dir)
-    assert "example-app" not in cards_by_id(stack_source.render())
+@pytest.mark.parametrize("edited_list", [
+    ["second.json"],                # another file
+    ["first.json", "second.json"],  # one more file
+    [],                             # none
+])
+def test_a_control_plane_render_keeps_the_record_when_the_sources_list_changed(tmp_path, edited_list):
+    """The list was edited since the host's last render and a model switch renders before
+    `ordo apply`. The edit takes effect at the next host render: until then the control plane
+    serves the recorded cards and leaves the record alone, or the cards would vanish from the
+    dashboard and stay gone even after the edit is reverted."""
+    first = write_catalog(tmp_path / "first.json", EXAMPLE_APP)
+    write_catalog(tmp_path / "second.json", EXAMPLE_API)
+    host = render(source(first), CATALOG, REGISTRY)
+    stack_source = control_plane_source(tmp_path, *[str(tmp_path / name) for name in edited_list])
+    host_write(host, stack_source.out_dir)
+    record_path = stack_source.out_dir / extra_catalogs.SNAPSHOT_FILE
+    recorded = record_path.read_text(encoding="utf-8")
+
+    control = stack_source.render()
+    control.write(stack_source.out_dir)
+
+    assert record_path.exists(), "a control-plane render deleted the host's record"
+    assert record_path.read_text(encoding="utf-8") == recorded
+    assert control.services_catalog_text() == host.services_catalog_text()
+    assert dashboard_label(control) == dashboard_label(host)
+    assert "example-app" in cards_by_id(stack_source.render())
+
+
+def test_a_control_plane_render_never_writes_a_record(tmp_path):
+    """Only a host render knows what the operator's files hold."""
+    stack_source = control_plane_source(tmp_path, str(tmp_path / "never-rendered.json"))
+    stack_source.render().write(stack_source.out_dir)
+    assert not (stack_source.out_dir / extra_catalogs.SNAPSHOT_FILE).exists()
 
 
 def test_a_control_plane_render_still_refuses_an_id_the_stack_has_since_taken(tmp_path):
@@ -368,17 +401,6 @@ def test_a_malformed_record_is_a_render_error_naming_the_fix(tmp_path, record):
         stack_source.render()
 
 
-def test_a_record_of_other_files_than_the_source_lists_is_not_merged(tmp_path):
-    """The source's list changed since the host's last render (an edit through the control plane):
-    the recorded cards belong to files it no longer names, so they wait for the next host render."""
-    first = write_catalog(tmp_path / "first.json", EXAMPLE_APP)
-    second = write_catalog(tmp_path / "second.json", EXAMPLE_API)
-    stack_source = control_plane_source(tmp_path, second)
-    render(source(first), CATALOG, REGISTRY).write(stack_source.out_dir)
-    cards = cards_by_id(stack_source.render())
-    assert "example-app" not in cards and "example-api" not in cards
-
-
 # --------------------------------------------------------------------------- #
 # review: credentials, tailnet names and the services of disabled plugins
 # --------------------------------------------------------------------------- #
@@ -399,6 +421,33 @@ def test_a_url_with_credentials_or_no_host_is_refused(tmp_path, field, value):
     with pytest.raises(ValueError) as refused:
         render_with(path)
     assert "secret" not in str(refused.value)
+
+
+@pytest.mark.parametrize("field", ["url", "check"])
+@pytest.mark.parametrize("suffix", ["?token=secret", "#token=secret", "?a=1#secret"])
+def test_a_url_with_a_query_string_or_fragment_is_refused(tmp_path, field, suffix):
+    """A token in the query string or fragment would be served to every dashboard reader, like a
+    password in the URL."""
+    path = write_catalog(tmp_path / "cards.json", {**EXAMPLE_APP, field: "https://example-app.example.com/" + suffix})
+    with pytest.raises(ValueError, match=f"cards.json: .*'example-app'\\): `{field}` must not carry a query "
+                                         "string or fragment") as refused:
+        render_with(path)
+    assert "secret" not in str(refused.value)
+
+
+@pytest.mark.parametrize("field", ["url", "check"])
+def test_a_url_of_another_scheme_is_refused_without_repeating_it(tmp_path, field):
+    """The value may hold a token, so no refusal of a `url` or `check` repeats it."""
+    path = write_catalog(tmp_path / "cards.json", {**EXAMPLE_APP, field: "example-app.example.com/?token=secret"})
+    with pytest.raises(ValueError, match=f"`{field}` must start with http") as refused:
+        render_with(path)
+    assert "secret" not in str(refused.value)
+
+
+@pytest.mark.parametrize("value", ["https://example-app.example.com/health?", "https://example-app.example.com/#"])
+def test_an_empty_query_string_or_fragment_is_accepted(tmp_path, value):
+    path = write_catalog(tmp_path / "cards.json", {**EXAMPLE_APP, "check": value})
+    assert cards_by_id(render_with(path))["example-app"]["check"] == value
 
 
 def test_a_tailnet_label_a_stack_card_uses_is_refused(tmp_path):

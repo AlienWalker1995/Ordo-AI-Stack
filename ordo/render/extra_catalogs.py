@@ -21,8 +21,9 @@ dashboard would otherwise show the card as that service, with its start and stop
 Only a render on the host can read the files: ops-controller renders inside its container, where
 the operator's paths do not exist. The host's render therefore records the validated cards in
 out/extra-service-cards.json (SNAPSHOT_FILE), and a control-plane render (a model switch) merges
-that record, so both renders write the same catalog. A changed file takes effect at the next host
-render (`ordo apply`).
+that record, so both renders write the same catalog. A changed file, or a changed list in the
+source, takes effect at the next host render (`ordo apply`): only a host render writes or removes
+the record, and a control-plane render merges it as it is, whatever the source lists by then.
 """
 from __future__ import annotations
 
@@ -100,15 +101,18 @@ def _validate_card(where: str, card: Any) -> dict[str, Any]:
         value = card.get(field)
         if value is None:
             continue
+        # The value is left out of every message below: it may hold a credential or a token.
         if not isinstance(value, str) or not value.startswith(("http://", "https://")):
-            raise ValueError(f"{where}: `{field}` must start with http:// or https://, got {value!r}")
+            raise ValueError(f"{where}: `{field}` must start with http:// or https://")
         url = urlsplit(value)
         if url.username is not None or url.password is not None:
-            # The value is left out of the message: it holds a credential.
             raise ValueError(f"{where}: `{field}` must not carry a user name or password (user:password@host). "
                              "The probe sends no credentials, and the dashboard serves the link to every reader")
+        if url.query or url.fragment:
+            raise ValueError(f"{where}: `{field}` must not carry a query string or fragment (?key=value, #name). "
+                             "The dashboard serves the card to every reader, so a token there would be public")
         if not url.hostname:
-            raise ValueError(f"{where}: `{field}` must name a host, got {value!r}")
+            raise ValueError(f"{where}: `{field}` must name a host")
     if "order" in card and not _is_int(card["order"]):
         raise ValueError(f"{where}: `order` must be a whole number, got {card['order']!r}")
     port = card.get("port")
@@ -155,16 +159,18 @@ def snapshot_text(catalogs: list[dict[str, Any]]) -> str:
     return json.dumps({"version": SNAPSHOT_VERSION, "catalogs": catalogs}, indent=2) + "\n"
 
 
-def recorded_catalogs(paths: list[str], out_dir: str | Path) -> list[dict[str, Any]]:
+def recorded_catalogs(out_dir: str | Path) -> list[dict[str, Any]]:
     """The catalogs the host's last render recorded in `out_dir`, for a render that cannot read the
-    operator's files (ops-controller). Empty when the source lists none, when no host render has
-    recorded them yet, or when the record is of other files than the source now lists (the list was
-    edited since): the cards then appear at the next host render.
+    operator's files (ops-controller). Empty when there is no record: the last host render listed
+    no catalog, or there has been none yet.
+
+    The source's list is not consulted. A list edited since the last host render is an edit that
+    render has not applied yet, so the recorded cards stay until it does.
 
     The record is validated like the files it was read from, so a hand-edited one, or one another
     version wrote, is a ValueError naming the fix and never a card the host's render would refuse."""
     snapshot = Path(out_dir) / SNAPSHOT_FILE
-    if not paths or not snapshot.exists():
+    if not snapshot.exists():
         return []
     fix = "re-render from the host checkout"
     try:
@@ -188,8 +194,6 @@ def recorded_catalogs(paths: list[str], out_dir: str | Path) -> list[dict[str, A
         except ValueError as e:
             raise ValueError(f"{e}; {fix}") from None
         catalogs.append({"source": entry["source"], "cards": cards})
-    if [catalog["source"] for catalog in catalogs] != list(paths):
-        return []
     return catalogs
 
 

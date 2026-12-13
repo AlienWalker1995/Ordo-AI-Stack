@@ -45,8 +45,9 @@ class StackSource:
     def render_source(self, source: Source) -> Any:
         """The render of a source that is not (yet) on disk."""
         # The operator's extra service catalogs are files on the host, out of this container's
-        # reach: merge the cards the host's last render recorded in out/.
-        recorded = recorded_catalogs(source.extra_service_catalogs, self.out_dir)
+        # reach: merge the cards the host's last render recorded in out/, whatever the source
+        # lists now (a changed list takes effect at the next host render).
+        recorded = recorded_catalogs(self.out_dir)
         return render(source, self.catalog, self.registry, extra_service_catalogs=recorded)
 
     def read_text(self) -> str:

@@ -605,7 +605,8 @@ class RenderedConfig:
         """Write the render to `out_dir`. `refresh_bind_configs` (the host's renders only) also writes
         out/bind-configs.env from the checkout; a control-plane render keeps the digests the host
         last wrote, so a checkout edit never makes it recreate a service (the exact cases are in
-        ordo/render/bind_configs.py)."""
+        ordo/render/bind_configs.py). The same holds for out/extra-service-cards.json: only a host
+        render reads the operator's card files, so only it writes or removes their record."""
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
         # .env (derived — regenerated every time; hand-edits here do not survive)
@@ -618,15 +619,17 @@ class RenderedConfig:
         # card(s) next to its other manifests). Mounted read-only into the dashboard like the
         # manifest; services_catalog.py loads it (SERVICES_CATALOG_PATH) and React renders it.
         (out / "services-catalog.json").write_text(self.services_catalog_text(), encoding="utf-8")
-        # extra-service-cards.json: the operator's cards for services outside the stack, as this
-        # render merged them. A control-plane render cannot read the operator's files, so it merges
-        # this record (ordo/render/extra_catalogs.py). No file when the source lists no catalog.
-        extra_cards_record = out / extra_catalogs.SNAPSHOT_FILE
-        if self.extra_service_catalogs:
-            extra_cards_record.write_text(extra_catalogs.snapshot_text(self.extra_service_catalogs),
-                                          encoding="utf-8")
-        else:
-            extra_cards_record.unlink(missing_ok=True)
+        # extra-service-cards.json: the operator's cards for services outside the stack, as a host
+        # render read them. A control-plane render cannot read the operator's files, so it merges
+        # this record and never changes it (ordo/render/extra_catalogs.py). No file when the source
+        # listed no catalog at the last host render.
+        if refresh_bind_configs:
+            extra_cards_record = out / extra_catalogs.SNAPSHOT_FILE
+            if self.extra_service_catalogs:
+                extra_cards_record.write_text(extra_catalogs.snapshot_text(self.extra_service_catalogs),
+                                              encoding="utf-8")
+            else:
+                extra_cards_record.unlink(missing_ok=True)
         # secrets.env.example: the KEYS the enabled stack needs, values EMPTY. A reference, never
         # copied by hand. `ordo secrets materialize` writes secrets.env from the secret store (the SOPS
         # file `site: SECRETS_SOURCE` names, or secrets.env itself without one). Derived config (.env)

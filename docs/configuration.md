@@ -445,9 +445,9 @@ extra_service_catalogs:
 | `description` | Text shown with the card's link in the Overview's launcher |
 | `category`, `hint`, `notes` | Text, carried with the card |
 | `order` | A whole number: where the card sorts among the stack's cards. Without one it sorts last |
-| `url` | The card's Open link, `http://` or `https://`, with no user name or password in it |
+| `url` | The card's Open link, `http://` or `https://`, with no user name, password, query string or fragment in it |
 | `tailnet_label` | One DNS label that no stack card uses. With the `tailnet-names` plugin enabled the Open link is `https://<label>.<CADDY_TAILNET_DOMAIN>/`; otherwise the card falls back to `url` |
-| `check` | The health URL, `http://` or `https://`, with no user name or password in it. Without one the card's state is unknown |
+| `check` | The health URL, `http://` or `https://`, with no user name, password, query string or fragment in it. Without one the card's state is unknown |
 | `port` | The service's port, `1` to `65535`, carried with the card |
 | `background` | `true` leaves the card out of the Overview's launcher (a service with no UI to open) |
 
@@ -462,7 +462,9 @@ nothing else. `ordo render` refuses, naming the file and the card:
 - an id that another extra card, a stack card or a stack service already has (the dashboard shows a
   card as the container named like its id), and a `tailnet_label` a stack card already has (the
   card's link would open that stack service);
-- a `url` or `check` that carries a user name or password (`user:password@host`).
+- a `url` or `check` that carries a user name or password (`user:password@host`), a query string
+  (`?key=value`) or a fragment (`#name`): the dashboard serves the card to every reader, so a token
+  there would be public. The refusal never repeats the value.
 
 **The health probe.** The dashboard container sends `GET <check>` itself, every time a page asks for
 the service list: a 3 second timeout, no redirects followed, no credentials, and only the result
@@ -480,9 +482,9 @@ carries the catalog's digest, so the apply recreates the dashboard. ops-controll
 renders inside its container, where the files do not exist: a host render records the validated
 cards in `out/extra-service-cards.json`, and a control-plane render (a model switch, a plugin
 toggle) merges that record, so it writes the same catalog. An edit to a listed file therefore never
-takes effect through the control plane alone. A record of other files than `ordo.yaml` now lists
-(the list was edited since the last host render) is not merged: the cards return at the next
-`ordo apply`.
+takes effect through the control plane alone, and neither does an edit to the list in `ordo.yaml`:
+only a host render writes or removes the record, so until the next `ordo apply` a control-plane
+render keeps serving the cards the last host render recorded.
 
 ## Compute Configuration
 
