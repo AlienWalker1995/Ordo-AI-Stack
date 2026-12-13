@@ -893,7 +893,8 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
                    publish_local_ports: bool = False,
                    available_env: frozenset[str] | None = None,
                    edge_ports: list[int] | None = None,
-                   model_gateway_config_digest: str | None = None) -> dict[str, Any]:
+                   model_gateway_config_digest: str | None = None,
+                   operator_volumes: tuple[str, ...] = ()) -> dict[str, Any]:
     """`available_env` is the set of keys in the rendered .env (RenderedConfig.env): a declared
     derived key renders only when the render produced it. None emits every declared key.
 
@@ -901,7 +902,11 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
     published on the one service that declares `edge_listener`.
 
     `model_gateway_config_digest` (`rendered_config_digest` of out/model-gateway/) is stamped on
-    MODEL_GATEWAY_CONFIG_READERS; None leaves the label off."""
+    MODEL_GATEWAY_CONFIG_READERS; None leaves the label off.
+
+    `operator_volumes` are the Docker volumes the operator created and named in `site:`
+    (ordo/render/operator_mounts.py). Each is declared `external`: compose uses the volume of exactly
+    that name, never creates it, and refuses to start a service that mounts a missing one."""
     net = f"{project}-net"
     # the agent is swappable (Hermes is the default); a registry manifest may pin any image,
     # else fall back to the <project>/agent-<id> convention (render tags it, see ordo/host/images.py).
@@ -1074,7 +1079,7 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
     # name, not a ./bind or absolute path) — compose requires them in the top-level `volumes:`.
     named = _named_volumes(svcs)
     if named:
-        out["volumes"] = {v: None for v in named}
+        out["volumes"] = {v: ({"name": v, "external": True} if v in operator_volumes else None) for v in named}
     return out
 
 

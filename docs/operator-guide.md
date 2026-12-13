@@ -267,10 +267,11 @@ The rendered services run under compose project `ordo` from the checkout, all re
 the edge: Caddy is the **only** service that publishes host ports, one port per UI surface on
 `${CADDY_TAILNET_HOSTNAME}`. The port map (which service, which port, how each signs in) lives in [configuration.md's Network Ports](configuration.md#network-ports).
 
-One Google sign-in covers every oauth2-proxy-gated port (all but Hermes, which signs in itself) **and the clean per-service tailnet names** - the
+One Google sign-in covers every oauth2-proxy-gated port (all but Hermes and Immich, which sign users in themselves) **and the clean per-service tailnet names** - the
 oauth2-proxy cookie is domain-scoped and the SSO gate's `rd=` carries `{host}` (portless), so a
-single wildcard `--whitelist-domain=.<domain>` covers every port and sidecar name at once; the Google
-OAuth client needs no new redirect URIs. Old subpath URLs (`/chat`, `/dash`, `/comfy`,
+single wildcard `--whitelist-domain=.<domain>` covers every port and sidecar name at once; that sign-in needs no
+new redirect URIs on the Google OAuth client (Immich's own Google sign-in does:
+[services/immich](../services/immich/README.md#signing-in)). Old subpath URLs (`/chat`, `/dash`, `/comfy`,
 `/hermes`, `/grafana`) 302 from `:443` to their new ports, so bookmarks keep
 working. This
 retires the subpath-rewrite class of workaround (Open WebUI root-catchall, Hermes header-based

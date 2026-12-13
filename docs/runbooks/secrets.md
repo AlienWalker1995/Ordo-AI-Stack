@@ -212,7 +212,7 @@ ordo secrets rotate --internal     # or name keys: ordo secrets rotate OPS_CONTR
 `OPS_CONTROLLER_TOKEN`, `THROUGHPUT_RECORD_TOKEN`, `OAUTH2_PROXY_COOKIE_SECRET`,
 `HERMES_API_SERVER_KEY`, and the Langfuse infra credentials
 (`LANGFUSE_DB_PASSWORD`, `_CLICKHOUSE_PASSWORD`, `_REDIS_AUTH`,
-`_MINIO_SECRET`, `_NEXTAUTH_SECRET`). It never touches:
+`_MINIO_SECRET`, `_NEXTAUTH_SECRET`) and `IMMICH_DB_PASSWORD`. It never touches:
 
 - `LITELLM_SALT_KEY`, `LANGFUSE_SALT`, `LANGFUSE_ENCRYPTION_KEY`,
   `LIVESYNC_E2EE_PASSPHRASE`: each hashes or encrypts stored data, so a new
@@ -230,6 +230,8 @@ own copy of a password, so run the `ALTER USER` it names first:
   `docker exec -it ordo-litellm-db-1 psql -U litellm -d litellm`.
 - `LANGFUSE_DB_PASSWORD` / `LANGFUSE_CLICKHOUSE_PASSWORD`: the same inside
   `langfuse-db` / `langfuse-clickhouse`.
+- `IMMICH_DB_PASSWORD`: `ALTER USER postgres PASSWORD '<new>';` in `psql -U postgres`
+  inside `immich-db`.
 
 The new value is in `out/secrets.env` (`grep KEY out/secrets.env` on the host).
 Then run the printed `ordo recreate --reading KEY...` outside a GPU lease: it

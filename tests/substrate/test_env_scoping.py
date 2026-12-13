@@ -37,7 +37,8 @@ SITE = {"CADDY_BIND": "127.0.0.1", "CADDY_TAILNET_HOSTNAME": "host.example.ts.ne
         "CADDY_TAILNET_DOMAIN": "example.ts.net", "SSO_ALLOWED_EMAILS": "me@example.com", "MEMORY_VAULT_PATH": "/srv/vault",
         "HERMES_MAX_TOKENS": "32768",
         "HERMES_COMPRESSION_THRESHOLD_PERCENT": "0.8", "LLAMACPP_OVERRIDE_KV": "x=int:1",
-        "LLAMACPP_CPU_MODEL": "cpu.gguf", "LLAMACPP_EMBED_MODEL": "embed.gguf"}
+        "LLAMACPP_CPU_MODEL": "cpu.gguf", "LLAMACPP_EMBED_MODEL": "embed.gguf",
+        "IMMICH_UPLOAD_LOCATION": "/srv/immich"}
 # A model placement (catalog n_cpu_moe, cpu_threads, load_mode), which the auto-picked model does not
 # declare: set here so its keys render, like the optional `site:` knobs above.
 PLACEMENT = {"n_cpu_moe": 4, "threads": 8, "load_mode": "mmap-lazy"}
@@ -53,7 +54,7 @@ NINFER_HW = {**HW, "gpus": [{**HW["gpus"][0], "compute_cap": "12.0"}, HW["gpus"]
 PLUGINS = ["comfyui", "song-gen", "image-gen", "voice", "rag", "qdrant-rag", "inference-engine-cpu", "open-webui",
            "searxng-web", "searxng", "comfyui-mcp",
            "orchestration", "hermes-dashboard", "monitoring", "memory-vault", "edge", "tailnet-names",
-           "obsidian-livesync", "langfuse", "evals"]
+           "obsidian-livesync", "langfuse", "evals", "immich"]
 
 SPEC: dict[str, set[str]] = {
     # scripts/llamacpp/run-llama-server.sh builds the llama-server argv from these.
@@ -80,6 +81,8 @@ SPEC: dict[str, set[str]] = {
               "HERMES_COMPRESSION_THRESHOLD_PERCENT"},
     # The official couchdb image's docker-entrypoint.sh creates the admin from COUCHDB_USER.
     "couchdb": {"COUCHDB_USER"},
+    # services/immich/write-config.mjs builds the Google sign-in redirect and the external domain from it.
+    "immich-server": {"IMMICH_PUBLIC_URL"},
 }
 
 

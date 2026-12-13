@@ -78,7 +78,7 @@ def test_the_declared_edge_sites_are_the_shipped_ui_ports():
     assert {owner: site.port for owner, site in sites.items()} == {
         "open-webui": 8443, "dashboard": 8444, "comfyui": 8446,
         "hermes-dashboard": 8447, "model-gateway": 8449,
-        "langfuse": 8450,
+        "langfuse": 8450, "immich": 8451,
     }
 
 

@@ -192,6 +192,7 @@ With remote access on, every UI is published only through the front door, behind
 - **Unified dashboard**: five pages (Overview, Services, Models, Performance, Logs) covering stack health, per-container actions and logs, one safe GPU model switch, and an embedded Grafana performance view; plus a Ctrl/Cmd K command palette.
 - **Ops controller** - the render/scheduler control plane (internal, token-auth).
 - **Agent tracing**: optional self-hosted [Langfuse](services/langfuse/README.md): every agent turn, LLM call and tool call as a searchable trace, plus datasets and evals, with unattended first-boot setup. Opt-in; the agent fails open when it is off or down.
+- **Photo library**: optional self-hosted [Immich](services/immich/README.md): timeline, albums, search by content and face, and phone backup, over the photo folders you already have, mounted read-only. CPU only, its own sign-in with optional Google sign-in. Opt-in; it needs storage you name.
 - **Optional, hardware-gated plugins** - voice (STT + TTS), RAG (Qdrant retrieval), and monitoring (Grafana + Prometheus + GPU exporter, Alertmanager alerting to Discord, and every container's logs in Loki through Alloy, kept 7 days) enable when your hardware supports them.
 
 ## Security
