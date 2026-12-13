@@ -218,6 +218,21 @@ deprecated in Hermes 1.0 and is no longer started). So:
 
   So it is a record of the file routes, not of every file read through the Webapp. The families
   are pinned to the routes of the pinned agent image by `tests/test_caddyfile_invariants.py`.
+
+  What is redacted in which line of `docker compose -p ordo logs caddy`:
+
+  | Line | Written for | Query string | Request headers |
+  |---|---|---|---|
+  | File route log (`http.log.access.*`) | every request to the file route families | kept, with the values of `token` and `ticket` replaced by `REDACTED` | kept, without `X-Hermes-Session-Token`; `Cookie` and `Authorization` read `REDACTED` |
+  | Error line (`http.log.error*`) | any request, on any site of the edge, that an upstream could not answer (a 502 while the agent restarts, for example) | replaced by `?REDACTED` | none |
+
+  The error line used to carry the request as sent. Caddy redacts `Authorization`, `Cookie`,
+  `Set-Cookie` and `Proxy-Authorization` on its own and nothing else, and the file route log's
+  filter applies to access lines only, so the session token (as a query value and as a header) and
+  the download ticket were written whenever the agent was unreachable. The edge's default logger
+  now drops the query string and every request header from every line it writes
+  (`auth/caddy/Caddyfile`, global options); `tests/test_edge_log_redaction.py` runs the pinned
+  Caddy against an unreachable upstream and reads its log.
 - Sign-in: Google, through Hermes's bundled OIDC provider (setup: [runbooks/auth.md](runbooks/auth.md)).
   Only `/api/status` answers without signing in. The stack dashboard's Hermes card probes it through Caddy (`edge_check`), so the card goes red when the site does.
 
