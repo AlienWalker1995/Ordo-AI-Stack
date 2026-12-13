@@ -38,7 +38,9 @@ SITE = {"CADDY_BIND": "127.0.0.1", "CADDY_TAILNET_HOSTNAME": "host.example.ts.ne
         "HERMES_MAX_TOKENS": "32768",
         "HERMES_COMPRESSION_THRESHOLD_PERCENT": "0.8", "LLAMACPP_OVERRIDE_KV": "x=int:1",
         "LLAMACPP_CPU_MODEL": "cpu.gguf", "LLAMACPP_EMBED_MODEL": "embed.gguf",
-        "IMMICH_UPLOAD_LOCATION": "/srv/immich", "GOOGLE_WORKSPACE_MCP_USER": "auditor@example.com"}
+        "IMMICH_UPLOAD_LOCATION": "/srv/immich", "GOOGLE_WORKSPACE_MCP_USER": "auditor@example.com",
+        # The operator's own address for Immich, which renders the keys of its Google-only lock.
+        "IMMICH_PUBLIC_URL": "https://photos.example.com", "IMMICH_TRUSTED_PROXIES": "192.0.2.10"}
 # A model placement (catalog n_cpu_moe, cpu_threads, load_mode), which the auto-picked model does not
 # declare: set here so its keys render, like the optional `site:` knobs above.
 PLACEMENT = {"n_cpu_moe": 4, "threads": 8, "load_mode": "mmap-lazy"}
@@ -82,7 +84,7 @@ SPEC: dict[str, set[str]] = {
     # The official couchdb image's docker-entrypoint.sh creates the admin from COUCHDB_USER.
     "couchdb": {"COUCHDB_USER"},
     # services/immich/write-config.mjs builds the Google sign-in redirect and the external domain from it.
-    "immich-server": {"IMMICH_PUBLIC_URL"},
+    "immich-server": {"IMMICH_PUBLIC_URL", "IMMICH_SSO_ONLY", "IMMICH_ALLOW_SETUP", "IMMICH_TRUSTED_PROXIES"},
 }
 
 

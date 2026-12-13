@@ -30,7 +30,7 @@ removes the SSO gate. See [Security note](#security-note) below.
 
 | | Model 1 - Tailscale | Model 2 - Self-hosted domain | Model 3 - Cloud VM (AWS/equiv.) |
 |---|---|---|---|
-| **Exposure** | Private tailnet only; zero public surface | Public internet (your NAT/router or tunnel) | Public internet (cloud provider network) |
+| **Exposure** | Private tailnet only; zero public surface, unless you opt in to a public address for Immich ([services/immich](../services/immich/README.md#serving-it-on-a-public-address)) | Public internet (your NAT/router or tunnel) | Public internet (cloud provider network) |
 | **DNS** | MagicDNS (`host.tailnet.ts.net` + `chat\|dash\|comfy\|hermes.<tailnet>.ts.net`) | Your domain - public A/AAAA or split-horizon (`ordo.example.com`) | Route 53 / any DNS → the VM's elastic IP |
 | **Cert mechanism** | `tailscale cert` (front door) + per-node MagicDNS certs via `tailscale serve` (sidecars); both auto-renew | Wildcard `*.example.com` via ACME **DNS-01** (no inbound `:80` needed) | ACM behind an ALB, **or** Caddy DNS-01 on the instance |
 | **NAT / tunnel** | None - WireGuard mesh | Port-forward `:443` (+`:8443`–`:8451`) **or** an outbound tunnel | Security group allowing inbound `:443` only; ALB optional |

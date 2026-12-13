@@ -135,12 +135,14 @@ being replaced by local disk). Storage setup, sizes and ownership: the service R
 | `IMMICH_LIBRARIES` | (none) | The existing photo folders, `name=source` comma-separated; each is mounted read-only at `/libraries/<name>` |
 | `IMMICH_THUMBS_LOCATION` | (in the upload location) | Other storage for thumbnails |
 | `IMMICH_ENCODED_VIDEO_LOCATION` | (in the upload location) | Other storage for encoded video |
-| `IMMICH_PUBLIC_URL` | derived from the edge | The address browsers and phones use, which Immich builds its Google sign-in redirects from: `https://photos.<CADDY_TAILNET_DOMAIN>` with the tailnet-names sidecars, `https://<CADDY_TAILNET_HOSTNAME>:8451` without. Set it only for another front door |
+| `IMMICH_PUBLIC_URL` | derived from the edge | The address browsers and phones use, which Immich builds its Google sign-in redirects from: `https://photos.<CADDY_TAILNET_DOMAIN>` with the tailnet-names sidecars, `https://<CADDY_TAILNET_HOSTNAME>:8451` without. Set it only to serve Immich on an https address of your own (`https://photos.example.com`: no path, query or credentials), which **locks sign-in to Google**: password login, passkeys and admin setup are turned off, the Google client becomes required, and share links use that address. The stack publishes no port for it; your own ingress points at `http://immich-server:2283` on `ordo-net` ([services/immich](../services/immich/README.md#serving-it-on-a-public-address)) |
+| `IMMICH_ALLOW_SETUP` | (Immich's default: `true`); always `false` with `IMMICH_PUBLIC_URL` set | Immich's own switch: `false` disables admin sign-up and the database restore of the first-visit screen |
+| `IMMICH_TRUSTED_PROXIES` | (Immich's default: loopback, link-local and private-range peers) | The peers whose `X-Forwarded-For` Immich believes when it records a client address: comma-separated IP addresses or CIDR ranges |
 
 | Secret | Purpose |
 |---|---|
 | `IMMICH_DB_PASSWORD` | Immich's Postgres password (generated: `ordo secrets set IMMICH_DB_PASSWORD --generate`) |
-| `OAUTH2_PROXY_CLIENT_ID` / `OAUTH2_PROXY_CLIENT_SECRET` | The edge's Google client, reused for Immich's own Google sign-in; read from files |
+| `OAUTH2_PROXY_CLIENT_ID` / `OAUTH2_PROXY_CLIENT_SECRET` | The edge's Google client, reused for Immich's own Google sign-in; read from files. Required once `IMMICH_PUBLIC_URL` is set in `site:` |
 
 Job concurrency and the other Immich settings live in `services/immich/immich-config.json`.
 

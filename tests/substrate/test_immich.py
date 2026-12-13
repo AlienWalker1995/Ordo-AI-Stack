@@ -10,7 +10,9 @@ What is locked here, because none of it fails loudly at render time:
   * no service reserves a GPU, and transcoding is software,
   * no secret is in a container's environment: the database password and the Google OAuth client
     are files, and the config file that carries the client secret is written inside the container,
-  * the edge serves it without the SSO gate, and only because it has a sign-in of its own.
+  * the edge serves it without the SSO gate, and only because it has a sign-in of its own,
+  * an address the operator serves it on (`site: IMMICH_PUBLIC_URL`) allows Google sign-in only,
+    and never starts without the Google client.
 """
 from __future__ import annotations
 
@@ -245,19 +247,31 @@ def test_password_login_stays_on_and_google_registers_nobody_new():
     assert config["oauth"]["enabled"] is False, "write-config.mjs turns it on, only with a client and a public URL"
 
 
-def _write_config(tmp_path: Path, *, public_url: str, client_id: str, client_secret: str) -> tuple[dict, str]:
+def _run_write_config(tmp_path: Path, *, public_url: str, client_id: str, client_secret: str,
+                      sso_only: bool = False) -> tuple[subprocess.CompletedProcess, Path]:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed")
     (tmp_path / "id").write_text(client_id, encoding="utf-8")
     (tmp_path / "secret").write_text(client_secret, encoding="utf-8")
     output = tmp_path / "config.json"
+    env = {**os.environ, "IMMICH_CONFIG_FILE": str(output), "IMMICH_PUBLIC_URL": public_url,
+           "OAUTH2_PROXY_CLIENT_ID_FILE": str(tmp_path / "id"),
+           "OAUTH2_PROXY_CLIENT_SECRET_FILE": str(tmp_path / "secret")}
+    env.pop("IMMICH_SSO_ONLY", None)
+    if sso_only:
+        env["IMMICH_SSO_ONLY"] = "1"
     done = subprocess.run(
         [node, str(SERVICE_DIR / "write-config.mjs"), str(SERVICE_DIR / "immich-config.json")],
-        env={**os.environ, "IMMICH_CONFIG_FILE": str(output), "IMMICH_PUBLIC_URL": public_url,
-             "OAUTH2_PROXY_CLIENT_ID_FILE": str(tmp_path / "id"),
-             "OAUTH2_PROXY_CLIENT_SECRET_FILE": str(tmp_path / "secret")},
-        capture_output=True, text=True, check=True)
+        env=env, capture_output=True, text=True)
+    return done, output
+
+
+def _write_config(tmp_path: Path, *, public_url: str, client_id: str, client_secret: str,
+                  sso_only: bool = False) -> tuple[dict, str]:
+    done, output = _run_write_config(tmp_path, public_url=public_url, client_id=client_id,
+                                     client_secret=client_secret, sso_only=sso_only)
+    assert done.returncode == 0, done.stderr
     return json.loads(output.read_text(encoding="utf-8")), done.stdout
 
 
@@ -301,9 +315,6 @@ def test_public_url_is_the_edge_port_without_the_sidecars_and_empty_without_the_
     assert _render().env["IMMICH_PUBLIC_URL"] == ""
 
 
-def test_site_can_override_the_public_url():
-    rc = _render(site={**STORAGE, "IMMICH_PUBLIC_URL": "https://photos.example.com"})
-    assert rc.env["IMMICH_PUBLIC_URL"] == "https://photos.example.com"
 
 
 def test_the_server_reads_the_public_url_and_publishes_only_through_the_edge():
@@ -340,6 +351,165 @@ def test_the_database_and_redis_are_reachable_by_the_server_alone():
     assert doc["services"]["immich-server"]["networks"] == ["ordo-net", private]
     assert doc["services"]["immich-server"]["depends_on"] == {
         "immich-db": {"condition": "service_healthy"}, "immich-redis": {"condition": "service_healthy"}}
+
+
+# ── an address the operator serves it on ────────────────────────────────────────
+
+PUBLIC_URL = "https://photos.example.com"
+GOOGLE_CLIENT = ("OAUTH2_PROXY_CLIENT_ID", "OAUTH2_PROXY_CLIENT_SECRET")
+SSO_ONLY_KEYS = ("IMMICH_SSO_ONLY", "IMMICH_ALLOW_SETUP")
+
+
+def _render_public(plugins=("immich",), **site):
+    return _render(plugins=plugins, site={**STORAGE, "IMMICH_PUBLIC_URL": PUBLIC_URL, **site})
+
+
+def test_without_an_operator_address_nothing_of_the_lock_is_rendered():
+    for plugins, site in ((("immich",), STORAGE), (("immich", "edge", "tailnet-names"), {**STORAGE, **EDGE_SITE})):
+        rc = _render(plugins=plugins, site=site)
+        server_env = _services(rc)["immich-server"]["environment"]
+        for key in (*SSO_ONLY_KEYS, "IMMICH_TRUSTED_PROXIES"):
+            assert key not in rc.env and key not in server_env, key
+
+
+def test_a_blank_operator_address_is_no_address():
+    rc = _render(site={**STORAGE, "IMMICH_PUBLIC_URL": ""})
+    assert rc.env["IMMICH_PUBLIC_URL"] == ""
+    assert not set(SSO_ONLY_KEYS) & set(rc.env)
+
+
+def test_an_operator_address_is_the_public_url_and_turns_the_lock_on():
+    rc = _render_public()
+    assert rc.env["IMMICH_PUBLIC_URL"] == PUBLIC_URL
+    assert rc.env["IMMICH_SSO_ONLY"] == "1"
+    assert rc.env["IMMICH_ALLOW_SETUP"] == "false", "no first-visitor admin sign-up on a public address"
+    assert "IMMICH_TRUSTED_PROXIES" not in rc.env, "unset: Immich's own default (private-range peers)"
+    server_env = _services(rc)["immich-server"]["environment"]
+    for key in ("IMMICH_PUBLIC_URL", *SSO_ONLY_KEYS):
+        assert server_env[key].startswith(f"${{{key}?"), key
+
+
+def test_the_operator_address_wins_over_the_edge_and_the_private_name_stays():
+    """The stack keeps serving the tailnet name; the operator's address is the one Immich is told."""
+    rc = _render_public(plugins=("immich", "edge", "tailnet-names"), **EDGE_SITE)
+    assert rc.env["IMMICH_PUBLIC_URL"] == PUBLIC_URL
+    services = _services(rc)
+    assert services["tailnet-photos"]["environment"]["TS_HOSTNAME"] == IMMICH_TAILNET_LABEL
+    assert any(port.endswith(":8451:8451") for port in services["caddy"]["ports"])
+
+
+def test_an_operator_address_publishes_no_port_and_adds_no_service():
+    """The operator's own ingress reaches immich-server on the stack network; the stack opens nothing."""
+    private = _render(plugins=("immich", "edge"), site={**STORAGE, **EDGE_SITE})
+    public = _render_public(plugins=("immich", "edge"), **EDGE_SITE)
+    assert sorted(_services(public)) == sorted(_services(private))
+    assert _services(public)["caddy"]["ports"] == _services(private)["caddy"]["ports"]
+    for name in IMMICH_SERVICES:
+        assert "ports" not in _services(public)[name], name
+    assert _services(public)["immich-server"]["networks"] == ["ordo-net", "ordo-immich-data"]
+    assert _services(_render_public())["immich-server"]["ports"] == ["127.0.0.1:8451:2283"], (
+        "without the edge, only the loopback port it already had")
+
+
+def test_an_operator_address_makes_the_google_client_required():
+    """Google sign-in is the only way in on that address, so a blank client must stop the bring-up
+    (preflight blocks on a blank required secret) instead of being a note."""
+    rc = _render_public()
+    assert set(GOOGLE_CLIENT) <= set(rc.required_secrets)
+    assert not set(GOOGLE_CLIENT) & set(rc.optional_secrets)
+    assert not set(GOOGLE_CLIENT) & set(rc.manifest()["optional_secrets"])
+
+
+def test_the_operator_can_name_the_proxies_immich_trusts():
+    rc = _render_public(IMMICH_TRUSTED_PROXIES="192.0.2.10, 198.51.100.0/24,2001:db8::/32")
+    server_env = _services(rc)["immich-server"]["environment"]
+    assert server_env["IMMICH_TRUSTED_PROXIES"].startswith("${IMMICH_TRUSTED_PROXIES?")
+    assert rc.env["IMMICH_TRUSTED_PROXIES"] == "192.0.2.10, 198.51.100.0/24,2001:db8::/32"
+
+
+@pytest.mark.parametrize("value", ["uniquelocal", "192.0.2.10,ingress", "192.0.2.0/40"])
+def test_trusted_proxies_that_immich_would_not_start_with_are_refused(value):
+    """Immich accepts IP addresses and CIDR ranges only, and exits at start on anything else."""
+    with pytest.raises(ValueError, match="IMMICH_TRUSTED_PROXIES must be comma-separated IP addresses"):
+        _render_public(IMMICH_TRUSTED_PROXIES=value)
+
+
+def test_admin_setup_stays_off_on_an_operator_address_whatever_the_site_says():
+    assert _render_public(IMMICH_ALLOW_SETUP="true").env["IMMICH_ALLOW_SETUP"] == "false"
+
+
+@pytest.mark.parametrize("value", [
+    "http://photos.example.com",                 # not https
+    "photos.example.com",                        # no scheme
+    "https://photos.example.com/",               # a path
+    "https://photos.example.com/photos",
+    "https://photos.example.com?x=1",            # a query
+    "https://photos.example.com#top",            # a fragment
+    "https://user@photos.example.com",           # credentials
+    "https://",
+    " https://photos.example.com",
+    "https://photos.example.com:port",
+])
+def test_an_operator_address_that_is_not_an_https_origin_is_refused(value):
+    with pytest.raises(ValueError, match="IMMICH_PUBLIC_URL must be an https origin") as refusal:
+        _render(site={**STORAGE, "IMMICH_PUBLIC_URL": value})
+    assert "https://photos.example.com" in str(refusal.value), "the message shows the accepted form"
+
+
+def test_an_operator_address_with_a_port_is_accepted():
+    assert _render(site={**STORAGE, "IMMICH_PUBLIC_URL": "https://photos.example.com:8443"}).env[
+        "IMMICH_SSO_ONLY"] == "1"
+
+
+def test_the_lock_cannot_be_set_by_hand():
+    """One source of truth: the lock follows the address. A hand-set flag on the private address
+    would turn password login off with nothing saying why."""
+    with pytest.raises(ValueError, match="IMMICH_SSO_ONLY is derived"):
+        _render(site={**STORAGE, "IMMICH_SSO_ONLY": "1"})
+
+
+def test_write_config_locks_sign_in_to_google_on_an_operator_address(tmp_path):
+    config, log = _write_config(tmp_path, public_url=PUBLIC_URL, client_id="client-id",
+                                client_secret="client-secret", sso_only=True)
+    assert config["passwordLogin"]["enabled"] is False
+    assert config["passkey"]["enabled"] is False
+    assert config["oauth"]["enabled"] is True
+    assert config["oauth"]["autoRegister"] is False, "only accounts an admin created can sign in"
+    assert config["oauth"]["autoLaunch"] is True
+    assert config["server"]["externalDomain"] == PUBLIC_URL
+    assert config["oauth"]["mobileOverrideEnabled"] is True
+    assert config["oauth"]["mobileRedirectUri"] == f"{PUBLIC_URL}/api/oauth/mobile-redirect"
+    assert "Google sign-in only" in log and "client-secret" not in log
+
+
+def test_write_config_leaves_password_login_on_without_the_lock(tmp_path):
+    config, _log = _write_config(tmp_path, public_url="https://photos.example.ts.net",
+                                 client_id="client-id", client_secret="client-secret")
+    assert config["passwordLogin"]["enabled"] is True
+    assert config["oauth"]["autoLaunch"] is False
+    assert "passkey" not in config, "upstream's default (off) stands"
+
+
+@pytest.mark.parametrize("public_url, client_id, client_secret, missing", [
+    ("", "client-id", "client-secret", "IMMICH_PUBLIC_URL"),
+    (PUBLIC_URL, "", "client-secret", "OAUTH2_PROXY_CLIENT_ID"),
+    (PUBLIC_URL, "client-id", "", "OAUTH2_PROXY_CLIENT_SECRET"),
+])
+def test_write_config_refuses_to_start_locked_without_google_sign_in(tmp_path, public_url, client_id,
+                                                                     client_secret, missing):
+    """Password login off and no Google client would be a locked door; password login on would be
+    an open one on a public address. Neither: the command fails and Immich is never started."""
+    done, output = _run_write_config(tmp_path, public_url=public_url, client_id=client_id,
+                                     client_secret=client_secret, sso_only=True)
+    assert done.returncode != 0
+    assert not output.exists(), "no config file, so nothing can start from a half-written one"
+    assert "refusing to start" in done.stderr and missing in done.stderr
+
+
+def test_the_start_command_stops_when_write_config_fails():
+    """`&&`: a refused config never reaches upstream's start.sh."""
+    command, = next(s for s in PLUGIN.services if s.name == "immich-server").command
+    assert " && exec start.sh" in command and ";" not in command
 
 
 # ── the dashboard card ──────────────────────────────────────────────────────────
