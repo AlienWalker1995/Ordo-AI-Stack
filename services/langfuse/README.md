@@ -33,7 +33,8 @@ same profile (see [Retention](#retention)):
 `https://langfuse.<your tailnet>.ts.net/` when the `tailnet-names` sidecar plugin is enabled,
 otherwise `https://<CADDY_TAILNET_HOSTNAME>:8450/`. Either way it is behind the same Google SSO gate
 as every other UI: `langfuse-web` publishes no host port, so the Caddy `:8450` listener is the only
-route in.
+route in. The `langfuse` tailnet node (the `tailnet-langfuse` sidecar) exists only while both
+plugins are enabled.
 
 That URL is **derived, not configured**: `ordo/render/engine.py::langfuse_public_url` builds
 `LANGFUSE_PUBLIC_URL` from the edge identity already in the render, and Langfuse uses it as

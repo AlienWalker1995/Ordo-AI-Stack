@@ -1060,8 +1060,11 @@ def render(source: Source, catalog: Catalog,
     edge_sites.update({p.id: p.edge_site for p in services if p.edge_site is not None})
     _refuse_shared_edge_ports(edge_sites)
     compose_profiles = sorted({p.compose_profile for p in services if p.compose_profile})
-    # flatten to (plugin, service) pairs — compose builds each declared service from data
-    plugin_services = [(p, ps) for p in services for ps in p.services]
+    # flatten to (plugin, service) pairs — compose builds each declared service from data. A service
+    # that names other plugins (`requires_plugins:`) is left out while any of them is disabled.
+    enabled_ids = {p.id for p in enabled}
+    plugin_services = [(p, ps) for p in services for ps in p.services
+                       if enabled_ids.issuperset(ps.requires_plugins)]
     mcp_servers, mcp_notes = _render_mcp(mcps)
     # server_id → plugin_id for EVERY registered kind=mcp plugin, not just the enabled ones. The
     # server_id defaults to the plugin id (mirrors _render_mcp), decoupled only when a plugin sets

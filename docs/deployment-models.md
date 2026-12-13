@@ -57,8 +57,10 @@ tailnet; there is no public DNS record and no port open to the internet.
   [configuration → Network Ports](configuration.md#network-ports).)
 - **Clean per-service hostnames** via the [`tailnet-names`](../services/tailnet-names/plugin.yaml)
   plugin: one minimal Tailscale sidecar per UI joins the tailnet as its own node -
-  `chat|dash|comfy|hermes.<tailnet>.ts.net` - and `tailscale serve` forwards its clean host
-  into the *existing* SSO-gated Caddy port over loopback (`network_mode: service:caddy`). So
+  `chat|dash|comfy|hermes|llm.<tailnet>.ts.net` - and `tailscale serve` forwards its clean host
+  into the *existing* SSO-gated Caddy port over loopback (`network_mode: service:caddy`). The sidecar of an
+  opt-in plugin's UI (`langfuse.<tailnet>.ts.net`, `photos.<tailnet>.ts.net` for Immich) is rendered
+  only while that plugin is enabled too, so a stack without the plugin registers no node for it. So
   `https://chat.<tailnet>.ts.net/` and `https://host.tailnet.ts.net:8443/` are the same Open WebUI
   behind the same gate.
 - **Auto-issued, auto-renewed TLS.** The front-door cert comes from `tailscale cert` (mounted at
@@ -141,7 +143,7 @@ membership.
 | `CADDY_TAILNET_HOSTNAME` / `_DOMAIN` | `host.tailnet.ts.net` / `tailnet.ts.net` | your real host/domain (the Caddyfile site block `{$CADDY_TAILNET_HOSTNAME}` and the oauth2-proxy `--whitelist-domain=.${CADDY_TAILNET_DOMAIN}` / `--cookie-domain` reuse these keys verbatim) |
 | Cert source | `tailscale cert` + `serve` MagicDNS certs | ACME DNS-01 wildcard (custom Caddy build) |
 | `auto_https` | `off` (static `tls` mount) | managed issuance or mounted wildcard |
-| `tailnet-names` plugin | 6 MagicDNS sidecars | not applicable - replaced by public/wildcard DNS |
+| `tailnet-names` plugin | 5 MagicDNS sidecars, plus one each for Langfuse and Immich while enabled | not applicable - replaced by public/wildcard DNS |
 | Google redirect URI | one, on the tailnet `:443` | one, on `https://ordo.example.com/oauth2/callback` |
 
 ### Tradeoffs

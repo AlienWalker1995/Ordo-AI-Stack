@@ -19,12 +19,19 @@
 # Operator prerequisites (one-time): a reusable auth key tagged tag:ordo-edge (tagOwners
 # entry in the tailnet ACL), stored as TS_AUTHKEY in out/secrets.env (SOPS-backed; this
 # repo is public). Each sidecar consumes ~1 of the plan's 50 free tagged resources.
+#
+# A sidecar that fronts an OPT-IN plugin's UI (langfuse, photos) declares `requires_plugins:` and
+# is rendered only while that plugin is enabled too. Without it, a stack that never enabled the
+# plugin would register a tailnet node for a service it does not run: a tagged device spent on
+# nothing, and a first login that fails for good once the stored auth key has expired
+# (TS_AUTH_ONCE reads the key only on first login), which leaves the stack with an unhealthy
+# container.
 id: tailnet-names
 # Opt-in: it needs the tagged TS_AUTHKEY and ACL setup above, which `ordo remote enable` does not
 # collect, so `plugins: auto` leaves it out. List it in `plugins:` once the key is in secrets.env.
 default: false
 name: Tailnet service names (clean URLs)
-description: Per-service Tailscale sidecar nodes - chat/dash/comfy/hermes/llm/langfuse/photos.<tailnet>.ts.net, TLS auto-managed, proxying to the SSO-gated Caddy ports.
+description: Per-service Tailscale sidecar nodes - chat/dash/comfy/hermes/llm.<tailnet>.ts.net, plus langfuse and photos with those plugins, TLS auto-managed, proxying to the SSO-gated Caddy ports.
 requires:
   nvidia: false
   ram_gb: 1
@@ -161,10 +168,8 @@ services:
   # rather than the :8450 port root (ordo/render/engine.py::langfuse_public_url reads the same
   # TAILNET_NAMES_ENABLED signal), and Langfuse's own post-login redirect is built from that
   # value - so the name here and the derived URL must stay the same word: `langfuse`.
-  # Harmless when the langfuse plugin is disabled: the sidecar rides the edge profile and
-  # proxies a Caddy port that simply has no upstream, exactly like any other sidecar whose
-  # service is off.
   - name: tailnet-langfuse
+    requires_plugins: [langfuse]
     image: tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
     secret_files: [{key: TS_AUTHKEY, env: TS_AUTHKEY, prefix: "file:"}]
     depends_on: [caddy]
@@ -188,8 +193,8 @@ services:
   # photos.<tailnet> - Immich (services/immich), fronting caddy :8451. The name is the label the
   # render derives IMMICH_PUBLIC_URL from (ordo/render/engine.py IMMICH_TAILNET_LABEL), and Immich
   # builds its Google sign-in redirects from that URL, so the two must stay the same word.
-  # Harmless when the immich plugin is disabled, like the langfuse sidecar above.
   - name: tailnet-photos
+    requires_plugins: [immich]
     image: tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
     secret_files: [{key: TS_AUTHKEY, env: TS_AUTHKEY, prefix: "file:"}]
     depends_on: [caddy]

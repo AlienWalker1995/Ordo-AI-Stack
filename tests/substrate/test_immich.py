@@ -350,3 +350,28 @@ def test_the_dashboard_card_links_the_clean_name_and_probes_the_ping_endpoint():
     assert card["check"] == "http://immich-server:2283/api/server/ping"
     assert card["port"] == PLUGIN.edge_site.port and card["has_gpu"] is False
     assert "ops_service" not in card
+
+
+# ── the tailnet sidecar follows the plugin ──────────────────────────────────────
+
+def test_the_sidecar_is_rendered_only_with_immich_and_tailnet_names():
+    """`photos.<tailnet>` is a tailnet node of its own: a stack that has tailnet-names without
+    immich must not register one for a service it does not run."""
+    without = _render(plugins=("edge", "tailnet-names"), site=EDGE_SITE)
+    doc = without.compose_dict()
+    assert "tailnet-chat" in doc["services"]
+    assert "tailnet-photos" not in doc["services"]
+    assert "ts-state-photos" not in doc["volumes"]
+    assert "ts-state-photos" not in without.manifest()["backup"]
+
+    both = _render(plugins=("immich", "edge", "tailnet-names"), site={**STORAGE, **EDGE_SITE})
+    doc = both.compose_dict()
+    assert doc["services"]["tailnet-photos"]["environment"]["TS_HOSTNAME"] == IMMICH_TAILNET_LABEL
+    assert "ts-state-photos" in doc["volumes"]
+    assert both.manifest()["backup"]["ts-state-photos"] == "live"
+
+
+def test_immich_without_tailnet_names_renders_no_sidecar():
+    doc = _render(plugins=("immich", "edge"), site={**STORAGE, **EDGE_SITE}).compose_dict()
+    assert not [name for name in doc["services"] if name.startswith("tailnet-")]
+    assert not [name for name in doc["volumes"] if name.startswith("ts-state-")]

@@ -598,8 +598,9 @@ SERVE_DIR = Path(__file__).resolve().parents[2] / "assets" / "tailscale-serve"
 
 
 def test_tailscale_sidecars_have_their_own_netns(tmp_path):
-    c = _render_with_plugins(["edge", "tailnet-names", "obsidian-livesync", "obsidian-livesync-funnel"],
-                             tmp_path)
+    # langfuse and immich are listed so the sidecars that require them are rendered too
+    c = _render_with_plugins(["edge", "tailnet-names", "obsidian-livesync", "obsidian-livesync-funnel",
+                              "langfuse", "immich"], tmp_path)
     sidecars = {n: s for n, s in c["services"].items() if n.startswith("tailnet-") or n == "notes-funnel"}
     assert len(sidecars) == 8, sorted(sidecars)
     for name, svc in sidecars.items():
