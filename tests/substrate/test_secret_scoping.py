@@ -69,7 +69,8 @@ FILE_SPEC: dict[str, set[str]] = {
     "langfuse-minio": {"LANGFUSE_MINIO_SECRET"},
     "langfuse-minio-lifecycle": {"LANGFUSE_MINIO_SECRET"},
     "langfuse-retention": LANGFUSE_PAIR,
-    **{f"tailnet-{n}": TAILNET for n in ("chat", "comfy", "dash", "hermes", "langfuse", "llm", "photos")},
+    # no tailnet-photos: its sidecar requires the immich plugin, which is not in PLUGINS
+    **{f"tailnet-{n}": TAILNET for n in ("chat", "comfy", "dash", "hermes", "langfuse", "llm")},
 }
 # Secrets still delivered in the environment (`KEY: ${KEY}`), each for a stated reason: the
 # software has no file variant (langfuse, couchdb, searxng, open-webui, the oauth2-proxy and
