@@ -30,9 +30,12 @@ import json
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 # The host render's record of the validated cards, in out/. Absent when the source lists no catalog.
 SNAPSHOT_FILE = "extra-service-cards.json"
+# The record's format. A record of another version is refused, not guessed at.
+SNAPSHOT_VERSION = 1
 
 REQUIRED_FIELDS = ("id", "name")
 # Everything an external card may carry.
@@ -95,8 +98,17 @@ def _validate_card(where: str, card: Any) -> dict[str, Any]:
             raise ValueError(f"{where}: `{field}` must be a non-empty string")
     for field in _URL_FIELDS:
         value = card.get(field)
-        if value is not None and (not isinstance(value, str) or not value.startswith(("http://", "https://"))):
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.startswith(("http://", "https://")):
             raise ValueError(f"{where}: `{field}` must start with http:// or https://, got {value!r}")
+        url = urlsplit(value)
+        if url.username is not None or url.password is not None:
+            # The value is left out of the message: it holds a credential.
+            raise ValueError(f"{where}: `{field}` must not carry a user name or password (user:password@host). "
+                             "The probe sends no credentials, and the dashboard serves the link to every reader")
+        if not url.hostname:
+            raise ValueError(f"{where}: `{field}` must name a host, got {value!r}")
     if "order" in card and not _is_int(card["order"]):
         raise ValueError(f"{where}: `order` must be a whole number, got {card['order']!r}")
     port = card.get("port")
@@ -140,45 +152,76 @@ def load_catalogs(paths: list[str], repo_root: str | Path) -> list[dict[str, Any
 
 def snapshot_text(catalogs: list[dict[str, Any]]) -> str:
     """out/extra-service-cards.json: what the host's render read, for the control plane's renders."""
-    return json.dumps({"version": 1, "catalogs": catalogs}, indent=2) + "\n"
+    return json.dumps({"version": SNAPSHOT_VERSION, "catalogs": catalogs}, indent=2) + "\n"
 
 
 def recorded_catalogs(paths: list[str], out_dir: str | Path) -> list[dict[str, Any]]:
     """The catalogs the host's last render recorded in `out_dir`, for a render that cannot read the
-    operator's files (ops-controller). Empty when the source lists none, or when no host render
-    has recorded them yet: the cards then appear at the next host render."""
+    operator's files (ops-controller). Empty when the source lists none, when no host render has
+    recorded them yet, or when the record is of other files than the source now lists (the list was
+    edited since): the cards then appear at the next host render.
+
+    The record is validated like the files it was read from, so a hand-edited one, or one another
+    version wrote, is a ValueError naming the fix and never a card the host's render would refuse."""
     snapshot = Path(out_dir) / SNAPSHOT_FILE
     if not paths or not snapshot.exists():
         return []
+    fix = "re-render from the host checkout"
     try:
-        catalogs = json.loads(snapshot.read_text(encoding="utf-8")).get("catalogs")
-    except (OSError, ValueError, AttributeError) as e:
-        raise ValueError(f"cannot read {snapshot} ({e}); re-render from the host checkout") from None
-    if not isinstance(catalogs, list):
-        raise ValueError(f"{snapshot} has no `catalogs` list; re-render from the host checkout")
+        record = json.loads(snapshot.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"cannot read {snapshot} ({e}); {fix}") from None
+    if not isinstance(record, dict) or record.get("version") != SNAPSHOT_VERSION:
+        raise ValueError(f"{snapshot} is not a version {SNAPSHOT_VERSION} record; {fix}")
+    entries = record.get("catalogs")
+    if not isinstance(entries, list):
+        raise ValueError(f"{snapshot} has no `catalogs` list; {fix}")
+    catalogs: list[dict[str, Any]] = []
+    for index, entry in enumerate(entries):
+        where = f"{snapshot}: catalogs[{index}]"
+        if not isinstance(entry, dict) or not isinstance(entry.get("source"), str) \
+                or not isinstance(entry.get("cards"), list):
+            raise ValueError(f"{where} must be {{source, cards}}; {fix}")
+        try:
+            cards = [_validate_card(f"{where} ({entry['source']}): cards[{card_index}]", card)
+                     for card_index, card in enumerate(entry["cards"])]
+        except ValueError as e:
+            raise ValueError(f"{e}; {fix}") from None
+        catalogs.append({"source": entry["source"], "cards": cards})
+    if [catalog["source"] for catalog in catalogs] != list(paths):
+        return []
     return catalogs
 
 
-def merged_cards(catalogs: list[dict[str, Any]], stack_card_ids: set[str]) -> list[dict[str, Any]]:
+def merged_cards(catalogs: list[dict[str, Any]], stack_cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The cards as the rendered catalog carries them: never gated by a plugin (`plugin: null`) and
     marked `external`, which the dashboard reads to link the card to its own `url`. Raises
-    ValueError when a card's id is a stack card's."""
+    ValueError when a card's id or `tailnet_label` is a stack card's: the label is the card's Open
+    link, so a stack card's would point the external card at that stack service."""
+    stack_card_ids = {str(card.get("id")) for card in stack_cards}
+    stack_labels = {card["tailnet_label"] for card in stack_cards if card.get("tailnet_label")}
     cards: list[dict[str, Any]] = []
     for catalog in catalogs:
         for card in catalog["cards"]:
             if card["id"] in stack_card_ids:
                 raise ValueError(f"extra_service_catalogs: {catalog['source']}: card {card['id']!r} has the id "
                                  "of one of the stack's own cards; give it another id")
+            if card.get("tailnet_label") in stack_labels:
+                raise ValueError(f"extra_service_catalogs: {catalog['source']}: card {card['id']!r} has the "
+                                 f"`tailnet_label` {card['tailnet_label']!r} of the stack's own service; "
+                                 "give it another label")
             cards.append({**card, "plugin": None, "external": True})
     return cards
 
 
 def reject_stack_service_ids(catalogs: list[dict[str, Any]], stack_services: Any) -> None:
-    """Raise ValueError when a card's id is the name of a compose service the stack renders: the
-    dashboard binds a card to the container of that name, lifecycle buttons included."""
+    """Raise ValueError when a card's id is the name of a compose service of the stack: the
+    dashboard binds a card to the container of that name, lifecycle buttons included.
+    `stack_services` holds the services of every registered plugin, enabled or not, so enabling a
+    plugin later never collides with a card accepted today."""
     for catalog in catalogs:
         for card in catalog["cards"]:
             if card["id"] in stack_services:
                 raise ValueError(f"extra_service_catalogs: {catalog['source']}: card {card['id']!r} has the name "
-                                 "of a service the stack runs, so the dashboard would show it as that service "
+                                 "of a service of the stack, so the dashboard would show it as that service "
                                  "(with its start and stop buttons); give it another id")

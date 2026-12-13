@@ -743,7 +743,7 @@ def aggregate_services_catalog(services_dir: str | Path = DEFAULT_PLUGINS_DIR,
 
     `extra_service_catalogs` are the operator's cards for services outside the stack
     (ordo/render/extra_catalogs.py): merged as they are, with no edge site, and refused when an id
-    is a stack card's.
+    or a `tailnet_label` is a stack card's.
     """
     services = Path(services_dir)
     sites = declared_edge_sites(PluginRegistry.load(services), DashboardRegistry.load(services))
@@ -761,8 +761,7 @@ def aggregate_services_catalog(services_dir: str | Path = DEFAULT_PLUGINS_DIR,
             if gpu_engine and card.get("id") == GPU_CHAT_CARD:
                 card["name"] = f"{gpu_engine_label(gpu_engine)} (GPU)"
             cards.append(card)
-    stack_card_ids = {str(card.get("id")) for card in cards}
-    cards.extend(extra_catalogs.merged_cards(extra_service_catalogs or [], stack_card_ids))
+    cards.extend(extra_catalogs.merged_cards(extra_service_catalogs or [], list(cards)))
     cards.sort(key=lambda c: (int(c.get("order", 1000)), str(c.get("id", ""))))
     return {"version": 1, "services": cards}
 
@@ -1160,7 +1159,14 @@ def render(source: Source, catalog: Catalog,
         # Refuse a card whose id is a stack card's or a stack service's here, so every caller of
         # render() gets the one error before anything is written.
         rendered.services_catalog_text()
-        extra_catalogs.reject_stack_service_ids(extra_service_catalogs, rendered.compose_dict()["services"])
+        # Every compose service the stack can render: this render's, and those of the plugins that
+        # are registered but not enabled.
+        stack_services = set(rendered.compose_dict()["services"])
+        for plugin in plugins.plugins:
+            stack_services.update(service.name for service in plugin.services)
+            if plugin.mcp is not None and plugin.mcp.service_name:
+                stack_services.add(plugin.mcp.service_name)
+        extra_catalogs.reject_stack_service_ids(extra_service_catalogs, stack_services)
     return rendered
 
 

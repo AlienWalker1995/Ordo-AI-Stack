@@ -440,14 +440,14 @@ extra_service_catalogs:
 
 | Field | Meaning |
 |---|---|
-| `id` (required) | Lowercase letters, digits and hyphens. Unique across every extra catalog, and not the id of a stack card or the name of a stack service |
+| `id` (required) | Lowercase letters, digits and hyphens. Unique across every extra catalog, and not the id of a stack card or the name of a stack service (of any registered plugin, enabled or not) |
 | `name` (required) | The name shown on the card |
 | `description` | Text shown with the card's link in the Overview's launcher |
 | `category`, `hint`, `notes` | Text, carried with the card |
 | `order` | A whole number: where the card sorts among the stack's cards. Without one it sorts last |
-| `url` | The card's Open link, `http://` or `https://` |
-| `tailnet_label` | One DNS label. With the `tailnet-names` plugin enabled the Open link is `https://<label>.<CADDY_TAILNET_DOMAIN>/`; otherwise the card falls back to `url` |
-| `check` | The health URL, `http://` or `https://`. Without one the card's state is unknown |
+| `url` | The card's Open link, `http://` or `https://`, with no user name or password in it |
+| `tailnet_label` | One DNS label that no stack card uses. With the `tailnet-names` plugin enabled the Open link is `https://<label>.<CADDY_TAILNET_DOMAIN>/`; otherwise the card falls back to `url` |
+| `check` | The health URL, `http://` or `https://`, with no user name or password in it. Without one the card's state is unknown |
 | `port` | The service's port, `1` to `65535`, carried with the card |
 | `background` | `true` leaves the card out of the Overview's launcher (a service with no UI to open) |
 
@@ -460,7 +460,9 @@ nothing else. `ordo render` refuses, naming the file and the card:
   Services page's start, stop and restart), `plugin`, `sso_port`, `sso_path`, `edge_check` and
   `has_gpu`; and any field not in the table above;
 - an id that another extra card, a stack card or a stack service already has (the dashboard shows a
-  card as the container named like its id).
+  card as the container named like its id), and a `tailnet_label` a stack card already has (the
+  card's link would open that stack service);
+- a `url` or `check` that carries a user name or password (`user:password@host`).
 
 **The health probe.** The dashboard container sends `GET <check>` itself, every time a page asks for
 the service list: a 3 second timeout, no redirects followed, no credentials, and only the result
@@ -478,7 +480,9 @@ carries the catalog's digest, so the apply recreates the dashboard. ops-controll
 renders inside its container, where the files do not exist: a host render records the validated
 cards in `out/extra-service-cards.json`, and a control-plane render (a model switch, a plugin
 toggle) merges that record, so it writes the same catalog. An edit to a listed file therefore never
-takes effect through the control plane alone.
+takes effect through the control plane alone. A record of other files than `ordo.yaml` now lists
+(the list was edited since the last host render) is not merged: the cards return at the next
+`ordo apply`.
 
 ## Compute Configuration
 

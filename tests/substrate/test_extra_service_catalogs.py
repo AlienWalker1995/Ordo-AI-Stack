@@ -247,7 +247,7 @@ def test_the_name_of_a_stack_service_without_a_card_is_refused(tmp_path):
     `ops-controller` would show as that service and offer its lifecycle buttons."""
     assert "ops-controller" not in {card["id"] for card in aggregate_services_catalog()["services"]}
     path = write_catalog(tmp_path / "cards.json", {**EXAMPLE_APP, "id": "ops-controller"})
-    with pytest.raises(ValueError, match="cards.json: card 'ops-controller' has the name of a service the stack"):
+    with pytest.raises(ValueError, match="cards.json: card 'ops-controller' has the name of a service of the stack"):
         render_with(path)
 
 
@@ -344,3 +344,90 @@ def test_an_unreadable_record_is_an_error_not_an_empty_catalog(tmp_path):
     (stack_source.out_dir / extra_catalogs.SNAPSHOT_FILE).write_text("{not json", encoding="utf-8")
     with pytest.raises(ValueError, match="re-render from the host checkout"):
         stack_source.render()
+
+
+# --------------------------------------------------------------------------- #
+# the record is validated like the files it was read from
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("record", [
+    {"version": 1, "catalogs": [{"source": "cards.json"}]},
+    {"version": 1, "catalogs": ["cards.json"]},
+    {"version": 1, "catalogs": [{"source": "cards.json", "cards": ["example-app"]}]},
+    {"version": 1, "catalogs": [{"source": "cards.json", "cards": [{"name": "Example App"}]}]},
+    {"version": 1, "catalogs": [{"source": "cards.json", "cards": [{**EXAMPLE_APP, "ops_service": "open-webui"}]}]},
+    {"version": 2, "catalogs": [{"source": "cards.json", "cards": [EXAMPLE_APP]}]},
+    {"catalogs": [{"source": "cards.json", "cards": [EXAMPLE_APP]}]},
+])
+def test_a_malformed_record_is_a_render_error_naming_the_fix(tmp_path, record):
+    """A hand-edited record, or one written by another version, must not reach the catalog or
+    stop ops-controller with a KeyError: it is refused like a malformed file."""
+    stack_source = control_plane_source(tmp_path, "cards.json")
+    (stack_source.out_dir / extra_catalogs.SNAPSHOT_FILE).write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(ValueError, match="extra-service-cards.json.*re-render from the host checkout"):
+        stack_source.render()
+
+
+def test_a_record_of_other_files_than_the_source_lists_is_not_merged(tmp_path):
+    """The source's list changed since the host's last render (an edit through the control plane):
+    the recorded cards belong to files it no longer names, so they wait for the next host render."""
+    first = write_catalog(tmp_path / "first.json", EXAMPLE_APP)
+    second = write_catalog(tmp_path / "second.json", EXAMPLE_API)
+    stack_source = control_plane_source(tmp_path, second)
+    render(source(first), CATALOG, REGISTRY).write(stack_source.out_dir)
+    cards = cards_by_id(stack_source.render())
+    assert "example-app" not in cards and "example-api" not in cards
+
+
+# --------------------------------------------------------------------------- #
+# review: credentials, tailnet names and the services of disabled plugins
+# --------------------------------------------------------------------------- #
+
+# Assembled from parts: a literal URL with a password in it trips the CI secret scanner.
+URL_WITH_PASSWORD = "http://" + "user" + ":" + "secret" + "@example-app.example.com/health"
+
+
+@pytest.mark.parametrize("field", ["url", "check"])
+@pytest.mark.parametrize("value", [URL_WITH_PASSWORD,
+                                   "https://user@example-app.example.com/", "http:///health"])
+def test_a_url_with_credentials_or_no_host_is_refused(tmp_path, field, value):
+    """The probe sends no credentials, and the card's link is served to every dashboard reader."""
+    path = write_catalog(tmp_path / "cards.json", {**EXAMPLE_APP, field: value})
+    with pytest.raises(ValueError, match=f"cards.json: .*'example-app'\\): `{field}` must"):
+        render_with(path)
+    # The refusal does not repeat a password.
+    with pytest.raises(ValueError) as refused:
+        render_with(path)
+    assert "secret" not in str(refused.value)
+
+
+def test_a_tailnet_label_a_stack_card_uses_is_refused(tmp_path):
+    """The label is the card's Open link (https://<label>.<domain>/): a stack card's label would
+    send the external card's link to that stack service."""
+    stack_label = next(card["tailnet_label"] for card in aggregate_services_catalog()["services"]
+                       if card.get("tailnet_label"))
+    path = write_catalog(tmp_path / "cards.json", {**EXAMPLE_APP, "tailnet_label": stack_label})
+    with pytest.raises(ValueError, match=f"cards.json: card 'example-app' has the `tailnet_label` "
+                                         f"'{stack_label}' of the stack's own"):
+        render_with(path)
+
+
+def test_the_name_of_a_disabled_plugins_service_is_refused(tmp_path):
+    """Or enabling that plugin later would fail the render on a card accepted today."""
+    rendered_services = set(render_with().compose_dict()["services"])
+    disabled = sorted({ps.name for plugin in REGISTRY.plugins for ps in plugin.services} - rendered_services)
+    assert disabled, "every plugin's services rendered: this test needs one that did not"
+    path = write_catalog(tmp_path / "cards.json", {**EXAMPLE_APP, "id": disabled[0]})
+    with pytest.raises(ValueError, match=f"cards.json: card '{disabled[0]}' has the name of a service"):
+        render_with(path)
+
+
+def test_the_name_of_a_disabled_mcp_servers_service_is_refused(tmp_path):
+    rendered_services = set(render_with().compose_dict()["services"])
+    disabled = sorted({plugin.mcp.service_name for plugin in REGISTRY.plugins
+                       if plugin.mcp is not None and plugin.mcp.service_name} - rendered_services)
+    if not disabled:
+        pytest.skip("every registered MCP server is rendered by default")
+    path = write_catalog(tmp_path / "cards.json", {**EXAMPLE_APP, "id": disabled[0]})
+    with pytest.raises(ValueError, match=f"cards.json: card '{disabled[0]}' has the name of a service"):
+        render_with(path)
