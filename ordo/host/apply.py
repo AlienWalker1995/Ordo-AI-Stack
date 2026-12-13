@@ -30,6 +30,9 @@ post-render step. Config hashes are compared with one compose version: the host'
 the rendered hashes and recreates the changed set, and a container another compose version created
 is recreated rather than compared, because versions normalise the config differently (#237).
 
+A source that leaves a value the rendered compose requires unset (`${BASE_PATH:?...}`) is refused
+before step 1, in the words `ordo render` uses: `docker compose` would refuse the stack it renders.
+
 Every read that decides what to recreate fails closed: an unreadable lease, container list,
 compose config or substrate digest refuses the apply. `--dry-run` computes the same plan against a
 render staged in a temporary directory and changes nothing.
@@ -107,6 +110,11 @@ class RealHost:
             derived = rendered.manifest()["derived"]
             if len({str(value) for value in derived.values()}) != 1:
                 raise ValueError(f"the render's context sizes disagree ({derived}); nothing was written")
+            # What `ordo render` refuses too: a source that leaves a value the compose requires
+            # (`${BASE_PATH:?...}`) unset renders a stack `docker compose` refuses.
+            unset = stack.unset_required_values(rendered)
+            if unset:
+                raise ValueError(stack.unset_required_refusal(unset, source=self.source_path, out=self.out))
             self._rendered_config = rendered
         return self._rendered_config
 

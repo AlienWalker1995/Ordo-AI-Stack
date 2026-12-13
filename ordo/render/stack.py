@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -48,6 +50,21 @@ def unset_required_vars(doc: dict, env: Mapping[str, str]) -> list[str]:
             elif operator == "?" and name not in env:
                 missing.add(name)
     return sorted(missing)
+
+
+def unset_required_values(rendered: Any) -> list[str]:
+    """The values the compose of `rendered` (a RenderedConfig) requires that its source leaves
+    unset. Secret keys are left out: their values come from secrets.env, not from the render."""
+    return [name for name in unset_required_vars(rendered.compose_dict(), rendered.env)
+            if name not in rendered.required_secrets]
+
+
+def unset_required_refusal(names: Sequence[str], *, source: str | Path, out: str | Path) -> str:
+    """Why a render of `source` that leaves `names` unset is not written: the one message every
+    command that renders for a deploy (`ordo render`, `ordo apply`) refuses with."""
+    return (f"{source} does not set {', '.join(names)}, which the rendered stack requires: "
+            f"`docker compose` would refuse it. Run `ordo init` (it records the host paths in "
+            f"{Path(out) / 'ordo.yaml'}), or set them under `site:` in the source. Nothing was written.")
 
 
 # Docker Desktop daemon races that a bounded wait and retry get past. "did not receive an exit event":

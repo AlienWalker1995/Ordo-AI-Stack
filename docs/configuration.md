@@ -620,7 +620,7 @@ One Google sign-in covers every port except Hermes's `:8447` (its own sign-in) *
 | `8444` | Dashboard | Served at root; Grafana rides along at `/grafana/` on this port |
 | `8446` | ComfyUI | Served at root |
 | `8447` | Hermes | Served at root; Hermes's own Google OIDC sign-in, not oauth2-proxy ([runbooks/auth.md](runbooks/auth.md)) |
-| `8449` | LiteLLM admin UI | Served at root; the admin UI lives at `/ui/` and swagger at `/`. Distinct from the `/llm/*` API route on `:443`, which stays the SSO-bypassing programmatic base and never serves the admin UI, swagger or a management path |
+| `8449` | LiteLLM admin UI | Served at root; the admin UI lives at `/ui/` and swagger at `/`. Distinct from the `/llm/*` API route on `:443`, which stays the SSO-bypassing programmatic base: it proxies `/v1/*` (key required) and never serves the admin UI, swagger or any path outside `/v1/` |
 | `8450` | Langfuse | Served at root; the only route into `langfuse-web` (agent traces, datasets, evals). Hermes ingests directly over `ordo-net`, not through this port |
 | (none) | Everything else | Reachable service-to-service by container DNS name (e.g. `http://ops-controller:9000`), never from the host or LAN directly |
 
