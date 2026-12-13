@@ -64,6 +64,10 @@ site:
   # IMMICH_LIBRARIES: family=/srv/photos/family,scans=photos-scans   # name=source, mounted read-only
   # IMMICH_THUMBS_LOCATION: /srv/fast/immich-thumbs                  # optional: thumbnails elsewhere
   # IMMICH_ENCODED_VIDEO_LOCATION: /srv/fast/immich-encoded-video    # optional: encoded video elsewhere
+  # Serve Immich on an https address of your own, through an ingress you run. It puts Immich on
+  # the public internet and locks sign-in to Google (services/immich/README.md, "Serving it on a
+  # public address"). Leave it unset to keep Immich on the private address alone.
+  # IMMICH_PUBLIC_URL: https://photos.example.com
   # DATA_PATH: /srv/ordo/data           # where mutable data (agent brain, qdrant, …) is bind-mounted
   # BASE_PATH: /srv/ordo                 # the repo checkout: tracked config, scripts, rendered out/
   # CODE_ROOT: /home/me/dev              # the agent's /c/dev mirror

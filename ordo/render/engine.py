@@ -8,6 +8,7 @@ only the source (its `overrides:` for llama.cpp tuning, see `_apply_overrides`) 
 from __future__ import annotations
 
 import dataclasses
+import ipaddress
 import json
 import re
 import shutil
@@ -76,6 +77,12 @@ LANGFUSE_DEFAULT_ADMIN_EMAIL = "admin@ordo.local"
 # The clean tailnet label Immich's sidecar registers (services/tailnet-names). Its edge port is
 # immich's `edge_site` (services/immich/plugin.yaml), read by render().
 IMMICH_TAILNET_LABEL = "photos"
+# An address the operator serves Immich on (`site: IMMICH_PUBLIC_URL`): scheme, host and an optional
+# port, nothing else. Immich appends its own paths to it (sign-in redirects, share links).
+_HTTPS_ORIGIN = re.compile(r"https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?", re.IGNORECASE)
+# The Google OAuth client. With an operator address, Google sign-in is the only way in, so the
+# pair stops being optional (services/immich/plugin.yaml lists it under `optional_secrets:`).
+IMMICH_SSO_ONLY_SECRETS: tuple[str, ...] = ("OAUTH2_PROXY_CLIENT_ID", "OAUTH2_PROXY_CLIENT_SECRET")
 
 # model-gateway's edge site: the LiteLLM admin UI's own SSO-gated port. model-gateway is a core
 # service with no manifest (ordo/render/compose.py renders it), so this is its `edge_site`
@@ -836,6 +843,40 @@ def immich_public_url(env: dict[str, str], plugins_enabled: list[str], edge_port
     return _edge_origin(env, plugins_enabled, IMMICH_TAILNET_LABEL, edge_port)
 
 
+def immich_sso_only_env(operator_url: str) -> dict[str, str]:
+    """The keys that lock Immich to Google sign-in, for an address the operator set
+    (`site: IMMICH_PUBLIC_URL`). The stack does not serve that address and cannot know who reaches
+    it, so it is treated as public:
+
+      IMMICH_SSO_ONLY=1         services/immich/write-config.mjs turns password login and passkeys
+                                off, and refuses to start Immich without the Google client
+      IMMICH_ALLOW_SETUP=false  Immich's own switch: no admin sign-up by the first visitor and no
+                                database restore from the first-visit screen
+
+    Raises ValueError unless the address is an https origin."""
+    if not _HTTPS_ORIGIN.fullmatch(operator_url):
+        raise ValueError(
+            f"site: IMMICH_PUBLIC_URL must be an https origin, written like https://photos.example.com "
+            f"(https, a host name and an optional port; no path, query, fragment, credentials or "
+            f"surrounding spaces), got {operator_url!r}")
+    return {"IMMICH_SSO_ONLY": "1", "IMMICH_ALLOW_SETUP": "false"}
+
+
+def _check_immich_trusted_proxies(value: str) -> None:
+    """Refuse a `site: IMMICH_TRUSTED_PROXIES` Immich would not start with. It is the list of peers
+    whose `X-Forwarded-For` Immich believes when it records a client address: comma-separated IP
+    addresses or CIDR ranges, nothing else (Immich's own check; a name such as `uniquelocal` is
+    only its built-in default, used while the key is unset)."""
+    for entry in (part.strip() for part in value.split(",")):
+        if not entry:
+            continue
+        try:
+            ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            raise ValueError(f"site: IMMICH_TRUSTED_PROXIES must be comma-separated IP addresses or CIDR "
+                             f"ranges (for example 192.0.2.10 or 192.0.2.0/24), got {entry!r}") from None
+
+
 def _add_operator_mounts(plugin_services: list[tuple[Plugin, Any]],
                          env: dict[str, str]) -> tuple[list[tuple[Plugin, Any]], tuple[str, ...]]:
     """Resolve every service's `operator_mounts` against the site values in `env` and add the
@@ -1152,7 +1193,19 @@ def render(source: Source, catalog: Catalog,
         env.setdefault("LANGFUSE_ADMIN_EMAIL", LANGFUSE_DEFAULT_ADMIN_EMAIL)
 
     # Immich's browser-facing origin: a default like LANGFUSE_PUBLIC_URL, emitted only with the plugin.
+    immich_sso_only = False
     if "immich" in [p.id for p in services]:
+        if "IMMICH_SSO_ONLY" in env:
+            raise ValueError("site: IMMICH_SSO_ONLY is derived by the render and cannot be set by hand. "
+                             "Set `site: IMMICH_PUBLIC_URL` to the address you serve Immich on; the "
+                             "Google-sign-in-only lock follows it")
+        # Only a `site:` value can be here yet. One the operator set is an address the stack does
+        # not serve itself, so Immich is locked to Google sign-in on it (see immich_sso_only_env).
+        operator_url = env.get("IMMICH_PUBLIC_URL", "")
+        if operator_url.strip():
+            immich_sso_only = True
+            env.update(immich_sso_only_env(operator_url))
+        _check_immich_trusted_proxies(env.get("IMMICH_TRUSTED_PROXIES", ""))
         immich_site = edge_sites.get("immich")
         env.setdefault("IMMICH_PUBLIC_URL", immich_public_url(
             env, [p.id for p in services], immich_site.port if immich_site else None))
@@ -1193,6 +1246,8 @@ def render(source: Source, catalog: Catalog,
 
     def _is_optional(key: str) -> bool:
         if key in CORE_SECRET_KEYS and key not in CORE_OPTIONAL_SECRET_KEYS:
+            return False
+        if immich_sso_only and key in IMMICH_SSO_ONLY_SECRETS:
             return False
         plugin_readers = readers.get(key, [])
         if not plugin_readers:
