@@ -38,7 +38,7 @@ SITE = {"CADDY_BIND": "127.0.0.1", "CADDY_TAILNET_HOSTNAME": "host.example.ts.ne
         "HERMES_MAX_TOKENS": "32768",
         "HERMES_COMPRESSION_THRESHOLD_PERCENT": "0.8", "LLAMACPP_OVERRIDE_KV": "x=int:1",
         "LLAMACPP_CPU_MODEL": "cpu.gguf", "LLAMACPP_EMBED_MODEL": "embed.gguf",
-        "IMMICH_UPLOAD_LOCATION": "/srv/immich"}
+        "IMMICH_UPLOAD_LOCATION": "/srv/immich", "GOOGLE_WORKSPACE_MCP_USER": "auditor@example.com"}
 # A model placement (catalog n_cpu_moe, cpu_threads, load_mode), which the auto-picked model does not
 # declare: set here so its keys render, like the optional `site:` knobs above.
 PLACEMENT = {"n_cpu_moe": 4, "threads": 8, "load_mode": "mmap-lazy"}

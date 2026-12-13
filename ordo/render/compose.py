@@ -474,6 +474,11 @@ MODEL_GATEWAY_GOOGLE_SSO_SECRET_FILES: tuple[SecretFileRef, ...] = (
     SecretFileRef("OAUTH2_PROXY_CLIENT_SECRET", "GOOGLE_CLIENT_SECRET_FILE"),
 )
 
+# The names of the upstream MCP credentials the gateway reads (each enabled server's `auth.secret`),
+# space-separated. Each one is a file like every other gateway secret; this variable tells the
+# entrypoint which ones to export, so LiteLLM resolves the fragment's `os.environ/<NAME>`.
+MCP_AUTH_SECRET_NAMES_ENV = "MCP_AUTH_SECRET_NAMES"
+
 # The healthcheck runs as a fresh `docker exec`, outside the entrypoint's environment, so it reads
 # the master key from its file itself.
 MODEL_GATEWAY_HEALTHCHECK = (
@@ -487,7 +492,7 @@ MODEL_GATEWAY_HEALTHCHECK = (
 
 def _model_gateway(project: str, net: str, langfuse_tracing: bool = False,
                     google_sso_env: dict[str, str] | None = None,
-                    available_env=None) -> dict[str, Any]:
+                    available_env=None, mcp_auth_secrets: tuple[str, ...] = ()) -> dict[str, Any]:
     """LiteLLM behind the `local-chat` alias AND the MCP gateway (`/mcp`). The agent gates on
     `model-gateway: service_healthy` (audit G5), so this service MUST render a healthcheck or that
     gate is unsatisfiable and the agent never starts. Probe: GET /v1/models with the master key.
@@ -504,7 +509,11 @@ def _model_gateway(project: str, net: str, langfuse_tracing: bool = False,
     edge's OAuth client pair reaches LiteLLM as GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET through the
     files in MODEL_GATEWAY_GOOGLE_SSO_SECRET_FILES. Empty when the edge wiring can't produce a
     PROXY_BASE_URL; the admin/master-key login is unaffected either way (see
-    services/model-gateway/README.md)."""
+    services/model-gateway/README.md).
+
+    `mcp_auth_secrets` are the credentials LiteLLM presents to MCP servers (each enabled server's
+    `auth.secret`). Each is mounted as a file and named in MCP_AUTH_SECRET_NAMES_ENV, so the
+    entrypoint exports it; without that LiteLLM would dial the server with no credential."""
     s = _svc(f"{project}/model-gateway", net=net)
     s["networks"] = [net, _mcp_net(project)]
     s["depends_on"] = _depends_on({"inference-engine-gpu": "service_started", "litellm-db": "service_healthy"})
@@ -527,13 +536,17 @@ def _model_gateway(project: str, net: str, langfuse_tracing: bool = False,
         s["environment"].update(GATEWAY_LANGFUSE_ENV)
     if google_sso_env:
         s["environment"].update(google_sso_env)
+    if mcp_auth_secrets:
+        s["environment"][MCP_AUTH_SECRET_NAMES_ENV] = " ".join(mcp_auth_secrets)
     _add_derived_env(s, MODEL_GATEWAY_DERIVED_ENV, available_env)
     # Master key (admin API + healthcheck), the DB-credential salt and password, the throughput-record
-    # token the dashboard checks, the Langfuse pair only while its callback is on, and the Google
-    # client pair only while the admin UI signs in with Google.
+    # token the dashboard checks, the Langfuse pair only while its callback is on, the Google
+    # client pair only while the admin UI signs in with Google, and the upstream credential of each
+    # enabled MCP server that declares one.
     _add_secret_files(s, [*MODEL_GATEWAY_SECRET_FILES,
                           *(MODEL_GATEWAY_LANGFUSE_SECRET_FILES if langfuse_tracing else ()),
-                          *(MODEL_GATEWAY_GOOGLE_SSO_SECRET_FILES if google_sso_env else ())])
+                          *(MODEL_GATEWAY_GOOGLE_SSO_SECRET_FILES if google_sso_env else ()),
+                          *(SecretFileRef(key, f"{key}_FILE") for key in mcp_auth_secrets)])
     s["healthcheck"] = {
         "test": ["CMD-SHELL", MODEL_GATEWAY_HEALTHCHECK],
         "interval": "30s", "timeout": "10s", "retries": 3, "start_period": "60s",
@@ -972,9 +985,10 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
         "inference-engine-gpu": gpu_chat_svc,
         "litellm-db": _litellm_db(net),
         # LITELLM_MASTER_KEY + LITELLM_SALT_KEY + THROUGHPUT_RECORD_TOKEN are secrets (secrets.env).
-        "model-gateway": _model_gateway(project, net, langfuse_tracing=langfuse_tracing,
-                                         google_sso_env=litellm_google_sso_env,
-                                         available_env=available_env),
+        "model-gateway": _model_gateway(
+            project, net, langfuse_tracing=langfuse_tracing, google_sso_env=litellm_google_sso_env,
+            available_env=available_env,
+            mcp_auth_secrets=tuple(sorted({s["auth_secret"] for s in (mcp_servers or []) if s["auth_secret"]}))),
         "model-gateway-keys": _model_gateway_keys(project, net, litellm_key_envs),
         "ops-controller": _ops_controller(project, net, nvidia_gpu),
         # The dashboard is pluggable (data-driven): the selected manifest supplies image/env/

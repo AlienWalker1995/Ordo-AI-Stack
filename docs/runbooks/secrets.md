@@ -253,6 +253,8 @@ Regenerate at the provider first, then store the new value:
 | GitHub App | the app's page -> *Generate a private key* (then delete the old key there) | `GITHUB_APP_PRIVATE_KEY` (base64 of the `.pem`, one line) |
 | HuggingFace | https://huggingface.co/settings/tokens | `HF_TOKEN` |
 | Tailscale | admin console -> Settings -> Keys | `TS_AUTHKEY` |
+| Cloudflare (`cloudflare-mcp`) | My Profile -> API Tokens: roll the token, or delete it and create one with read permissions only ([services/cloudflare-mcp](../../services/cloudflare-mcp/README.md)) | `CLOUDFLARE_API_TOKEN_READONLY` |
+| Google service account (`google-workspace-mcp`) | Google Cloud -> IAM & Admin -> Service accounts -> Keys: add a JSON key, then delete the old one | `GOOGLE_WORKSPACE_SA_KEY` (the JSON key minified to one line) |
 
 ```
 ordo secrets set <KEY> --from-stdin      # then run the recreate it prints

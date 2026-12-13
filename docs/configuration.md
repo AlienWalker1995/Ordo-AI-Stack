@@ -428,6 +428,24 @@ map).
 The registered servers are `comfyui`, `orchestration`, `qdrant-rag`, `searxng`,
 and `memory-vault`: there are no `duckduckgo` or `playwright` defaults.
 
+Two more are opt-in (`default: false`, so `plugins: auto` never enables them) and read-only:
+
+| Plugin | Server | What it reads | Credential |
+|---|---|---|---|
+| [`cloudflare-mcp`](../services/cloudflare-mcp/README.md) | `cloudflare`: Cloudflare's hosted MCP server, no container | A Cloudflare account: audit logs, members, API tokens, DNS, WAF rules, Zero Trust | secret `CLOUDFLARE_API_TOKEN_READONLY`, an API token with read permissions only |
+| [`google-workspace-mcp`](../services/google-workspace-mcp/README.md) | `google-workspace`: a pinned upstream container | Gmail and Drive of one Workspace account (`site: GOOGLE_WORKSPACE_MCP_USER`, required: the render is refused without it). Not the Admin SDK, the Alert Center or Gmail settings | secret `GOOGLE_WORKSPACE_SA_KEY`, a service account key delegated `gmail.readonly` and `drive.readonly` only |
+
+A server that must be read-only takes two locks, and both are required: `allowed_tools` in its
+manifest, and an upstream credential that is itself read-only. LiteLLM applies `allowed_tools` to
+`tools/list` and to every call (a tool outside the list is refused with 403); an empty or absent
+list means no allowlist at all, so every tool of the server is exposed. The allowlist alone does
+not make a tool read-only, and the credential alone leaves the agent able to try: each plugin's
+README names the exact token permissions or OAuth scopes to grant.
+
+A manifest's `auth: {type: bearer_token|api_key, secret: <KEY>}` is the credential LiteLLM
+presents to that server. The key is required in the secret store while the plugin is enabled and
+reaches `model-gateway` as a read-only file, never as a rendered value.
+
 Enable or disable a server by editing `ordo.yaml`'s `plugins:` list (or through ops-controller's
 `POST /plugins/{id}/...`, which edits the same file). A toggle there is applied by ops-controller:
 LiteLLM reads config-file MCP servers at startup, and model-gateway's definition carries a digest of that config,

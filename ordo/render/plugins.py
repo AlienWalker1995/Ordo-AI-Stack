@@ -436,6 +436,10 @@ class McpSpec:
             raise ValueError(f"{prefix}: auth.type must be bearer_token or api_key (got {auth_type!r})")
         if auth_type and not auth_secret:
             raise ValueError(f"{prefix}: auth.secret (the secrets.env var NAME) is required with auth.type")
+        # The name reaches model-gateway's entrypoint, which exports it from its file.
+        if auth_secret and not re.fullmatch(r"[A-Z][A-Z0-9_]*", auth_secret):
+            raise ValueError(f"{prefix}: auth.secret must be a secrets.env var NAME such as SOME_TOKEN "
+                             f"(got {auth_secret!r})")
         if url and d.get("secret_files"):
             raise ValueError(f"{prefix}: a hosted (`url`) server has no container to mount `secret_files` into")
         timeout = int(d.get("timeout", 60) or 60)
