@@ -135,3 +135,14 @@ probes: []
   #   url: https://media.example.com/health
   # - name: storage-nfs
   #   tcp: 192.0.2.10:2049
+
+# Dashboard cards for services OUTSIDE the stack (another compose project on this host, a service on
+# another machine). Each entry is the path of a JSON file you keep outside this repo, shaped like a
+# services/<id>/catalog.json fragment: {"cards": [{"id": "example-app", "name": "Example App",
+# "url": "https://example-app.example.com/", "check": "https://example-app.example.com/health"}]}.
+# A relative path resolves against this checkout, like SECRETS_SOURCE. `ordo render` validates the
+# cards and merges them into the dashboard's catalog: a link and a health probe each, never a
+# start or stop button. Fields, limits and what the probe can reach: docs/configuration.md
+# (Service cards for services outside the stack). After editing a listed file: `ordo apply`.
+extra_service_catalogs: []
+  # - ../example-app/dashboard-cards.json

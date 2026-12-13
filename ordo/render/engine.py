@@ -20,6 +20,7 @@ from . import (
     backup_policy,
     bind_configs,
     compose,
+    extra_catalogs,
     gpu,
     operator_mounts,
     secret_files,
@@ -417,6 +418,9 @@ class RenderedConfig:
     operator_volumes: tuple[str, ...] = ()
     # What the chat window costs the CPU fallback (_cpu_fallback_window); None when it is not rendered.
     cpu_fallback: dict[str, Any] | None = None
+    # The operator's cards for services outside the stack ([{source, cards}], validated:
+    # ordo/render/extra_catalogs.py), merged into the dashboard's catalog.
+    extra_service_catalogs: list[dict[str, Any]] = dataclasses.field(default_factory=list)
 
     def resident_vram_gb(self) -> float:
         """The GPU footprint the resident LLM actually holds while cached: weights + KV at the
@@ -537,7 +541,9 @@ class RenderedConfig:
 
     def services_catalog_text(self) -> str:
         """out/services-catalog.json: the dashboard's service-card catalog (aggregate_services_catalog)."""
-        return json.dumps(aggregate_services_catalog(gpu_engine=self.model.backend), indent=2) + "\n"
+        catalog = aggregate_services_catalog(gpu_engine=self.model.backend,
+                                             extra_service_catalogs=self.extra_service_catalogs)
+        return json.dumps(catalog, indent=2) + "\n"
 
     def sso_allowlist_files(self) -> dict[str, str]:
         """out/oauth2-proxy/, file name -> text: the edge's Google-account allowlist, one address per
@@ -617,7 +623,8 @@ class RenderedConfig:
         """Write the render to `out_dir`. `refresh_bind_configs` (the host's renders only) also writes
         out/bind-configs.env from the checkout; a control-plane render keeps the digests the host
         last wrote, so a checkout edit never makes it recreate a service (the exact cases are in
-        ordo/render/bind_configs.py)."""
+        ordo/render/bind_configs.py). The same holds for out/extra-service-cards.json: only a host
+        render reads the operator's card files, so only it writes or removes their record."""
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
         # .env (derived — regenerated every time; hand-edits here do not survive)
@@ -630,6 +637,17 @@ class RenderedConfig:
         # card(s) next to its other manifests). Mounted read-only into the dashboard like the
         # manifest; services_catalog.py loads it (SERVICES_CATALOG_PATH) and React renders it.
         (out / "services-catalog.json").write_text(self.services_catalog_text(), encoding="utf-8")
+        # extra-service-cards.json: the operator's cards for services outside the stack, as a host
+        # render read them. A control-plane render cannot read the operator's files, so it merges
+        # this record and never changes it (ordo/render/extra_catalogs.py). No file when the source
+        # listed no catalog at the last host render.
+        if refresh_bind_configs:
+            extra_cards_record = out / extra_catalogs.SNAPSHOT_FILE
+            if self.extra_service_catalogs:
+                extra_cards_record.write_text(extra_catalogs.snapshot_text(self.extra_service_catalogs),
+                                              encoding="utf-8")
+            else:
+                extra_cards_record.unlink(missing_ok=True)
         # secrets.env.example: the KEYS the enabled stack needs, values EMPTY. A reference, never
         # copied by hand. `ordo secrets materialize` writes secrets.env from the secret store (the SOPS
         # file `site: SECRETS_SOURCE` names, or secrets.env itself without one). Derived config (.env)
@@ -726,7 +744,8 @@ def gpu_engine_label(backend: str) -> str:
 
 
 def aggregate_services_catalog(services_dir: str | Path = DEFAULT_PLUGINS_DIR,
-                               gpu_engine: str | None = None) -> dict[str, Any]:
+                               gpu_engine: str | None = None,
+                               extra_service_catalogs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Aggregate the per-service dashboard-card fragments (services/<id>/catalog.json) into
     the single catalog document the dashboard consumes (out/services-catalog.json).
 
@@ -742,6 +761,10 @@ def aggregate_services_catalog(services_dir: str | Path = DEFAULT_PLUGINS_DIR,
 
     `gpu_engine` is the active model's catalog `backend:`; the GPU chat card is named after it, so
     the Services page names the engine that actually serves chat (llama.cpp or NInfer).
+
+    `extra_service_catalogs` are the operator's cards for services outside the stack
+    (ordo/render/extra_catalogs.py): merged as they are, with no edge site, and refused when an id
+    or a `tailnet_label` is a stack card's.
     """
     services = Path(services_dir)
     sites = declared_edge_sites(PluginRegistry.load(services), DashboardRegistry.load(services))
@@ -759,6 +782,7 @@ def aggregate_services_catalog(services_dir: str | Path = DEFAULT_PLUGINS_DIR,
             if gpu_engine and card.get("id") == GPU_CHAT_CARD:
                 card["name"] = f"{gpu_engine_label(gpu_engine)} (GPU)"
             cards.append(card)
+    cards.extend(extra_catalogs.merged_cards(extra_service_catalogs or [], list(cards)))
     cards.sort(key=lambda c: (int(c.get("order", 1000)), str(c.get("id", ""))))
     return {"version": 1, "services": cards}
 
@@ -884,7 +908,14 @@ def render(source: Source, catalog: Catalog,
            plugins: PluginRegistry | None = None,
            reserve_gb: float = DEFAULT_VRAM_RESERVE_GB,
            agents: AgentRegistry | None = None,
-           dashboards: DashboardRegistry | None = None) -> RenderedConfig:
+           dashboards: DashboardRegistry | None = None,
+           extra_service_catalogs: list[dict[str, Any]] | None = None) -> RenderedConfig:
+    """`extra_service_catalogs` is for a render that cannot read the operator's files
+    (ops-controller passes the host's record, extra_catalogs.recorded_catalogs); by default the
+    files `source.extra_service_catalogs` names are read here, relative to the checkout."""
+    if extra_service_catalogs is None:
+        extra_service_catalogs = extra_catalogs.load_catalogs(source.extra_service_catalogs,
+                                                              substrate.PACKAGE_ROOT)
     hw = _resolve_hardware(source)
     backend, backend_notes = select_backend(hw)
     model, warnings = catalog.resolve(hw, source.model, source.tier, reserve_gb)
@@ -1170,7 +1201,8 @@ def render(source: Source, catalog: Catalog,
 
     optional_secrets = [key for key in required_secrets if _is_optional(key)]
 
-    return RenderedConfig(
+    rendered = RenderedConfig(
+        extra_service_catalogs=extra_service_catalogs,
         hardware=hw, model=model, ctx_size=ctx, tier=(model.tier), cpu_fallback=cpu_fallback,
         warnings=warnings + mcp_notes, env=env, hermes=hermes, model_gateway=model_gateway,
         dashboard=dashboard,
@@ -1191,6 +1223,19 @@ def render(source: Source, catalog: Catalog,
         ]),
         operator_volumes=operator_volumes,
     )
+    if extra_service_catalogs:
+        # Refuse a card whose id is a stack card's or a stack service's here, so every caller of
+        # render() gets the one error before anything is written.
+        rendered.services_catalog_text()
+        # Every compose service the stack can render: this render's, and those of the plugins that
+        # are registered but not enabled.
+        stack_services = set(rendered.compose_dict()["services"])
+        for plugin in plugins.plugins:
+            stack_services.update(service.name for service in plugin.services)
+            if plugin.mcp is not None and plugin.mcp.service_name:
+                stack_services.add(plugin.mcp.service_name)
+        extra_catalogs.reject_stack_service_ids(extra_service_catalogs, stack_services)
+    return rendered
 
 
 def _mount_vault_readonly_dirs(env: dict[str, str], hermes: dict[str, Any],
