@@ -5,9 +5,12 @@
 1. Google Cloud Console → create an OAuth 2.0 Web client.
    - Authorized origin: `https://ordo.<tailnet>.ts.net`
    - Authorized redirect: `https://ordo.<tailnet>.ts.net/oauth2/callback`
-   - This single `:443` redirect URI covers the whole stack: the
+   - This single `:443` redirect URI covers every SSO-gated port: the
      port-per-service model (`:443` front door plus `:8443`–`:8451`)
      shares one domain-scoped oauth2-proxy cookie - no per-port URIs.
+     Immich (optional, `:8451`) signs users in itself; its Google
+     sign-in needs its own redirect URIs on this client
+     ([services/immich](../../services/immich/README.md#signing-in)).
 2. Turn it on (prompts for the tailnet hostname, the Caddy bind address,
    the client ID + secret and the allowlisted emails; `--yes` takes them
    from flags, and the secret from `OAUTH2_PROXY_CLIENT_SECRET`):

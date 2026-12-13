@@ -73,10 +73,12 @@ tailnet; there is no public DNS record and no port open to the internet.
   ACL) in `TS_AUTHKEY`, held in the secret store and materialized into `out/secrets.env` (this repo is
   public: never inline it). Each
   sidecar consumes ~1 of the plan's 50 free tagged resources.
-- A Google OAuth 2.0 Web client with **exactly one** redirect URI -
+- A Google OAuth 2.0 Web client with **exactly one** redirect URI for the SSO gate -
   `https://host.tailnet.ts.net/oauth2/callback` on `:443`. One domain-scoped oauth2-proxy cookie plus
   one wildcard `--whitelist-domain=.${CADDY_TAILNET_DOMAIN}` covers every port *and* every sidecar
-  name, so no per-port or per-name redirect URIs are needed. (The gate builds `rd=` from `{host}`,
+  name, so no per-port or per-name redirect URIs are needed. Immich, when its opt-in plugin is
+  enabled, signs users in itself and adds its own redirect URIs to that client
+  ([services/immich](../services/immich/README.md#signing-in)). (The gate builds `rd=` from `{host}`,
   portless, precisely so the sidecar clean names sign in correctly; see the
   `(sso_forward_auth)` note in the [Caddyfile](../auth/caddy/Caddyfile).)
 - Env identity in `ordo.yaml`'s `site:` block: `CADDY_TAILNET_HOSTNAME`, `CADDY_TAILNET_DOMAIN`,
