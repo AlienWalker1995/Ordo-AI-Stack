@@ -70,6 +70,7 @@ INTERNAL_ROTATION: tuple[str, ...] = (
     "OAUTH2_PROXY_COOKIE_SECRET", "HERMES_API_SERVER_KEY",
     "LANGFUSE_DB_PASSWORD", "LANGFUSE_CLICKHOUSE_PASSWORD", "LANGFUSE_REDIS_AUTH",
     "LANGFUSE_MINIO_SECRET", "LANGFUSE_NEXTAUTH_SECRET",
+    "IMMICH_DB_PASSWORD",
 )
 INTERNAL_ROTATION_PREFIXES: tuple[str, ...] = ("LITELLM_KEY_",)
 
@@ -79,6 +80,7 @@ ROTATION_STEPS: dict[str, str] = {
     "LITELLM_DB_PASSWORD": "ALTER USER litellm PASSWORD '<new>';  (psql inside litellm-db)",
     "LANGFUSE_DB_PASSWORD": "ALTER USER langfuse PASSWORD '<new>';  (psql inside langfuse-db)",
     "LANGFUSE_CLICKHOUSE_PASSWORD": "ALTER USER clickhouse IDENTIFIED BY '<new>';  (inside langfuse-clickhouse)",
+    "IMMICH_DB_PASSWORD": "ALTER USER postgres PASSWORD '<new>';  (psql inside immich-db)",
 }
 
 # What a rotation does to the people using the stack, once the readers are recreated.
@@ -146,6 +148,9 @@ SECRET_GENERATORS: dict[str, Any] = {
     # silently drops every trace at flush time).
     "LANGFUSE_PUBLIC_KEY": lambda: "pk-lf-" + _secrets.token_hex(16),
     "LANGFUSE_SECRET_KEY": lambda: "sk-lf-" + _secrets.token_hex(16),
+    # ── Immich (photo library) ──
+    # The Postgres password. Hex, because upstream asks for letters and digits only in it.
+    "IMMICH_DB_PASSWORD": lambda: _secrets.token_hex(32),
     # ── Evals ──
     # The bearer for Hermes's OpenAI-compatible API server, which the evals runner drives. Hermes
     # refuses to start that listener on a key under 16 characters (its own startup guard), and a

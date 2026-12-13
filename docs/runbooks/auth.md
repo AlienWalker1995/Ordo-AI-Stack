@@ -6,7 +6,7 @@
    - Authorized origin: `https://ordo.<tailnet>.ts.net`
    - Authorized redirect: `https://ordo.<tailnet>.ts.net/oauth2/callback`
    - This single `:443` redirect URI covers the whole stack: the
-     port-per-service model (`:443` front door plus `:8443`–`:8450`)
+     port-per-service model (`:443` front door plus `:8443`–`:8451`)
      shares one domain-scoped oauth2-proxy cookie - no per-port URIs.
 2. Turn it on (prompts for the tailnet hostname, the Caddy bind address,
    the client ID + secret and the allowlisted emails; `--yes` takes them
@@ -29,7 +29,9 @@
 
 ## The Hermes dashboard: its own Google sign-in
 
-Every UI is behind oauth2-proxy except the Hermes dashboard
+Every UI is behind oauth2-proxy except Immich (the optional photo
+library, Caddy `:8451`, which has its own accounts:
+[services/immich](../../services/immich/README.md#signing-in)) and the Hermes dashboard
 (`https://hermes.<tailnet>.ts.net`, Caddy `:8447`): the Hermes desktop
 app connects to it as a remote gateway and cannot pass a browser SSO
 gate. The dashboard authenticates itself with Hermes's bundled

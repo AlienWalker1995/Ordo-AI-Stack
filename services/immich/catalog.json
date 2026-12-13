@@ -1,0 +1,19 @@
+{
+  "cards": [
+    {
+      "id": "immich",
+      "name": "Immich",
+      "description": "Photo and video library",
+      "order": 160,
+      "port": 8451,
+      "url": "http://127.0.0.1:8451",
+      "check": "http://immich-server:2283/api/server/ping",
+      "has_gpu": false,
+      "plugin": "immich",
+      "category": "media",
+      "tailnet_label": "photos",
+      "hint": "Photo library with its own sign-in. Logs: docker compose logs immich-server",
+      "notes": "No `ops_service`: the card is a link and a health probe, not a lifecycle control. Immich is four coupled containers (the server gates on a healthy database and Redis), which one start/stop button cannot express; use the compose profile. `check` is the endpoint the container's own healthcheck probes."
+    }
+  ]
+}

@@ -236,6 +236,16 @@
     import sso_service langfuse-web:3000
 }
 
+# ---- :8451 - Immich (photo library) ----
+# Not behind oauth2-proxy, like Hermes: Immich's phone apps talk to this origin directly and
+# cannot pass a browser SSO gate, so Immich authenticates every request itself (its own accounts,
+# and Google sign-in through its own OAuth with the same Google client; services/immich).
+# Served at its origin root with Host passed through: Immich builds its OAuth redirects from the
+# public URL the render derives for this site (IMMICH_PUBLIC_URL).
+:8451 {
+    import self_authenticating_service immich-server:2283
+}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # :443 — the front door. OAuth callback, API routes, external passthroughs,
 # the landing page, and legacy-path redirects. No UI app lives here anymore.

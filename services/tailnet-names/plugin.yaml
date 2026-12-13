@@ -9,7 +9,7 @@
 # shared netns made every Docker daemon restart a boot race: a member that starts before Caddy
 # cannot join its namespace and Docker never retries it (all 8 sidecars stayed down 43 hours
 # after the 2026-10-06 engine restart). Own netns = no ordering to lose. The Google SSO layer,
-# the :443 OAuth callback, and the :8443-:8450 port layer are untouched underneath.
+# the :443 OAuth callback, and the :8443-:8451 port layer are untouched underneath.
 #
 # Chosen by the 2026-07-24 clean-URLs judge panel (architect-refereed) over native VIP
 # Services (beta + cloud-side config + would tag-convert the load-bearing tailnet node)
@@ -24,7 +24,7 @@ id: tailnet-names
 # collect, so `plugins: auto` leaves it out. List it in `plugins:` once the key is in secrets.env.
 default: false
 name: Tailnet service names (clean URLs)
-description: Per-service Tailscale sidecar nodes - chat/dash/comfy/hermes/llm/langfuse.<tailnet>.ts.net, TLS auto-managed, proxying to the SSO-gated Caddy ports.
+description: Per-service Tailscale sidecar nodes - chat/dash/comfy/hermes/llm/langfuse/photos.<tailnet>.ts.net, TLS auto-managed, proxying to the SSO-gated Caddy ports.
 requires:
   nvidia: false
   ram_gb: 1
@@ -185,6 +185,31 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+  # photos.<tailnet> - Immich (services/immich), fronting caddy :8451. The name is the label the
+  # render derives IMMICH_PUBLIC_URL from (ordo/render/engine.py IMMICH_TAILNET_LABEL), and Immich
+  # builds its Google sign-in redirects from that URL, so the two must stay the same word.
+  # Harmless when the immich plugin is disabled, like the langfuse sidecar above.
+  - name: tailnet-photos
+    image: tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+    secret_files: [{key: TS_AUTHKEY, env: TS_AUTHKEY, prefix: "file:"}]
+    depends_on: [caddy]
+    env:
+      TS_HOSTNAME: photos
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_AUTH_ONCE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+    # Read at start: an edit recreates the service on the next `ordo apply` (ordo/render/bind_configs.py).
+    config_mounts: [/config/serve.json]
+    volumes:
+      - ts-state-photos:/var/lib/tailscale
+      - ${BASE_PATH:?BASE_PATH must be set (non-empty)}/assets/tailscale-serve/photos.json:/config/serve.json:ro
+    healthcheck:
+      test: ["CMD", "tailscale", "status", "--peers=false"]
+      start_period: 30s
+      interval: 30s
+      timeout: 10s
+      retries: 3
 
 # How `ordo backup` saves this manifest's named volumes (ordo/render/backup_policy.py).
 backup:                        # each sidecar's Tailscale node key
@@ -194,3 +219,4 @@ backup:                        # each sidecar's Tailscale node key
   ts-state-hermes: live
   ts-state-llm: live
   ts-state-langfuse: live
+  ts-state-photos: live

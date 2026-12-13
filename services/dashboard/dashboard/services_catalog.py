@@ -184,7 +184,7 @@ TAILNET_LABELS = {s["id"]: s["tailnet_label"] for s in SERVICES if s.get("tailne
 # their true up/down from ops-controller container health, see routes_hub) it ALSO tags the
 # infra/backend services that have a port & health check but no browsable UI a person
 # visits: inference-engine-gpu, inference-engine-cpu, mcp, qdrant, stt, tts, couchdb. The main grid is ONLY
-# the user-facing UIs (webui/comfyui/hermes/langfuse) plus
+# the user-facing UIs (webui/comfyui/hermes/langfuse/immich) plus
 # model-gateway (its Open link points at the LiteLLM admin UI at /ui/ through the edge; see
 # service_open_url() above).
 #
@@ -202,7 +202,7 @@ TAILNET_LABELS = {s["id"]: s["tailnet_label"] for s in SERVICES if s.get("tailne
 CARD_PLUGINS = frozenset({
     "open-webui", "comfyui", "rag",
     "hermes-dashboard", "voice",
-    "inference-engine-cpu", "langfuse",
+    "inference-engine-cpu", "langfuse", "immich",
 })
 
 
