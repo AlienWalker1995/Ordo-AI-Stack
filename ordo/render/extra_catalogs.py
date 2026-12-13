@@ -31,7 +31,7 @@ import json
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 # The host render's record of the validated cards, in out/. Absent when the source lists no catalog.
 SNAPSHOT_FILE = "extra-service-cards.json"
@@ -78,6 +78,15 @@ def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _has_usable_port(url: SplitResult) -> bool:
+    """True when the URL names no port, or one from 1 to 65535. Reading `port` raises ValueError
+    for a port that is not a number, or one above 65535."""
+    try:
+        return url.port is None or url.port >= 1
+    except ValueError:
+        return False
+
+
 def _validate_card(where: str, card: Any) -> dict[str, Any]:
     if not isinstance(card, dict):
         raise ValueError(f"{where} must be a mapping of card fields")
@@ -104,7 +113,11 @@ def _validate_card(where: str, card: Any) -> dict[str, Any]:
         # The value is left out of every message below: it may hold a credential or a token.
         if not isinstance(value, str) or not value.startswith(("http://", "https://")):
             raise ValueError(f"{where}: `{field}` must start with http:// or https://")
-        url = urlsplit(value)
+        try:
+            url = urlsplit(value)
+        except ValueError:
+            # The parser's own error (an unclosed IPv6 bracket) names neither the file nor the card.
+            raise ValueError(f"{where}: `{field}` is not a valid URL") from None
         if url.username is not None or url.password is not None:
             raise ValueError(f"{where}: `{field}` must not carry a user name or password (user:password@host). "
                              "The probe sends no credentials, and the dashboard serves the link to every reader")
@@ -113,6 +126,8 @@ def _validate_card(where: str, card: Any) -> dict[str, Any]:
                              "The dashboard serves the card to every reader, so a token there would be public")
         if not url.hostname:
             raise ValueError(f"{where}: `{field}` must name a host")
+        if not _has_usable_port(url):
+            raise ValueError(f"{where}: `{field}` must name a port from 1 to 65535, or none")
     if "order" in card and not _is_int(card["order"]):
         raise ValueError(f"{where}: `order` must be a whole number, got {card['order']!r}")
     port = card.get("port")
@@ -167,8 +182,9 @@ def recorded_catalogs(out_dir: str | Path) -> list[dict[str, Any]]:
     The source's list is not consulted. A list edited since the last host render is an edit that
     render has not applied yet, so the recorded cards stay until it does.
 
-    The record is validated like the files it was read from, so a hand-edited one, or one another
-    version wrote, is a ValueError naming the fix and never a card the host's render would refuse."""
+    The record is validated like the files it was read from (each card, and one id per card across
+    every entry), so a hand-edited one, or one another version wrote, is a ValueError naming the
+    fix and never a card the host's render would refuse."""
     snapshot = Path(out_dir) / SNAPSHOT_FILE
     if not snapshot.exists():
         return []
@@ -183,6 +199,7 @@ def recorded_catalogs(out_dir: str | Path) -> list[dict[str, Any]]:
     if not isinstance(entries, list):
         raise ValueError(f"{snapshot} has no `catalogs` list; {fix}")
     catalogs: list[dict[str, Any]] = []
+    owner_of_id: dict[str, str] = {}
     for index, entry in enumerate(entries):
         where = f"{snapshot}: catalogs[{index}]"
         if not isinstance(entry, dict) or not isinstance(entry.get("source"), str) \
@@ -193,6 +210,11 @@ def recorded_catalogs(out_dir: str | Path) -> list[dict[str, Any]]:
                      for card_index, card in enumerate(entry["cards"])]
         except ValueError as e:
             raise ValueError(f"{e}; {fix}") from None
+        for card in cards:
+            if card["id"] in owner_of_id:
+                raise ValueError(f"{where} ({entry['source']}): card {card['id']!r} is already declared "
+                                 f"in {owner_of_id[card['id']]}; {fix}")
+            owner_of_id[card["id"]] = entry["source"]
         catalogs.append({"source": entry["source"], "cards": cards})
     return catalogs
 
@@ -201,9 +223,12 @@ def merged_cards(catalogs: list[dict[str, Any]], stack_cards: list[dict[str, Any
     """The cards as the rendered catalog carries them: never gated by a plugin (`plugin: null`) and
     marked `external`, which the dashboard reads to link the card to its own `url`. Raises
     ValueError when a card's id or `tailnet_label` is a stack card's: the label is the card's Open
-    link, so a stack card's would point the external card at that stack service."""
+    link, so a stack card's would point the external card at that stack service. Two extra cards
+    with one `tailnet_label` are refused too: both links would open the same name."""
     stack_card_ids = {str(card.get("id")) for card in stack_cards}
     stack_labels = {card["tailnet_label"] for card in stack_cards if card.get("tailnet_label")}
+    # tailnet_label -> "card '<id>' in <source>", for the extra cards seen so far.
+    owner_of_label: dict[str, str] = {}
     cards: list[dict[str, Any]] = []
     for catalog in catalogs:
         for card in catalog["cards"]:
@@ -214,6 +239,13 @@ def merged_cards(catalogs: list[dict[str, Any]], stack_cards: list[dict[str, Any
                 raise ValueError(f"extra_service_catalogs: {catalog['source']}: card {card['id']!r} has the "
                                  f"`tailnet_label` {card['tailnet_label']!r} of the stack's own service; "
                                  "give it another label")
+            label = card.get("tailnet_label")
+            if label in owner_of_label:
+                raise ValueError(f"extra_service_catalogs: {catalog['source']}: card {card['id']!r} has the "
+                                 f"`tailnet_label` {label!r} that {owner_of_label[label]} already has; "
+                                 "give it another label")
+            if label:
+                owner_of_label[label] = f"card {card['id']!r} in {catalog['source']}"
             cards.append({**card, "plugin": None, "external": True})
     return cards
 

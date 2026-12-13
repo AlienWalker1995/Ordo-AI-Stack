@@ -480,3 +480,79 @@ def test_the_name_of_a_disabled_mcp_servers_service_is_refused(tmp_path):
     path = write_catalog(tmp_path / "cards.json", {**EXAMPLE_APP, "id": disabled[0]})
     with pytest.raises(ValueError, match=f"cards.json: card '{disabled[0]}' has the name of a service"):
         render_with(path)
+
+
+# --------------------------------------------------------------------------- #
+# review: a label two extra cards share, a URL that does not parse, a record with a repeated id
+# --------------------------------------------------------------------------- #
+
+def test_a_tailnet_label_another_extra_card_uses_is_refused_naming_both_files(tmp_path):
+    """Both cards' Open links would be https://<label>.<domain>/, one name for two services."""
+    first = write_catalog(tmp_path / "first.json", {**EXAMPLE_APP, "tailnet_label": "example"})
+    second = write_catalog(tmp_path / "second.json", {**EXAMPLE_API, "tailnet_label": "example"})
+    with pytest.raises(ValueError, match="second.json: card 'example-api' has the `tailnet_label` 'example' "
+                                         "that card 'example-app' in .*first.json already has"):
+        render_with(first, second)
+
+
+def test_a_tailnet_label_used_twice_in_one_file_is_refused(tmp_path):
+    path = write_catalog(tmp_path / "cards.json", {**EXAMPLE_APP, "tailnet_label": "example"},
+                         {**EXAMPLE_API, "tailnet_label": "example"})
+    with pytest.raises(ValueError, match="cards.json: card 'example-api' has the `tailnet_label` 'example' "
+                                         "that card 'example-app' in .*cards.json already has"):
+        render_with(path)
+
+
+def test_a_recorded_tailnet_label_two_cards_share_is_refused(tmp_path):
+    """A control-plane render merges the record through the same check."""
+    stack_source = control_plane_source(tmp_path, "cards.json")
+    record = [{"source": "first.json", "cards": [{**EXAMPLE_APP, "tailnet_label": "example"}]},
+              {"source": "second.json", "cards": [{**EXAMPLE_API, "tailnet_label": "example"}]}]
+    (stack_source.out_dir / extra_catalogs.SNAPSHOT_FILE).write_text(
+        extra_catalogs.snapshot_text(record), encoding="utf-8")
+    with pytest.raises(ValueError, match="second.json: card 'example-api' has the `tailnet_label` 'example'"):
+        stack_source.render()
+
+
+@pytest.mark.parametrize("field", ["url", "check"])
+def test_a_url_that_does_not_parse_is_refused_naming_the_file_and_the_card(tmp_path, field):
+    """An unclosed IPv6 bracket fails the URL parser itself: the refusal still names the card."""
+    path = write_catalog(tmp_path / "cards.json", {**EXAMPLE_APP, field: "http://[::1/health"})
+    with pytest.raises(ValueError, match=f"extra_service_catalogs: .*cards.json: cards\\[0\\] "
+                                         f"\\('example-app'\\): `{field}` is not a valid URL") as refused:
+        render_with(path)
+    assert "::1" not in str(refused.value)
+
+
+@pytest.mark.parametrize("field", ["url", "check"])
+@pytest.mark.parametrize("port", ["99999", "0", "http"])
+def test_a_url_with_a_port_outside_1_to_65535_is_refused(tmp_path, field, port):
+    """Such a URL can never be reached, so it is refused at render time and not at probe time."""
+    path = write_catalog(tmp_path / "cards.json", {**EXAMPLE_APP, field: f"http://example-app.example.com:{port}/"})
+    with pytest.raises(ValueError, match=f"cards.json: .*'example-app'\\): `{field}` must name a port "
+                                         "from 1 to 65535"):
+        render_with(path)
+
+
+@pytest.mark.parametrize("value", ["http://example-app.example.com:1/", "http://example-app.example.com:65535/",
+                                   "http://[::1]:8080/health"])
+def test_a_url_with_a_port_from_1_to_65535_is_accepted(tmp_path, value):
+    path = write_catalog(tmp_path / "cards.json", {**EXAMPLE_APP, "check": value})
+    assert cards_by_id(render_with(path))["example-app"]["check"] == value
+
+
+@pytest.mark.parametrize("entries", [
+    # the same id in two entries
+    [{"source": "first.json", "cards": [EXAMPLE_APP]}, {"source": "second.json", "cards": [EXAMPLE_APP]}],
+    # the same id twice in one entry
+    [{"source": "first.json", "cards": [EXAMPLE_APP, EXAMPLE_APP]}],
+])
+def test_a_record_with_an_id_declared_twice_is_refused_naming_the_fix(tmp_path, entries):
+    """A hand-edited record must not render two catalog cards with one id: the host's render
+    refuses that in the files, so the record is held to the same rule."""
+    stack_source = control_plane_source(tmp_path, "cards.json")
+    (stack_source.out_dir / extra_catalogs.SNAPSHOT_FILE).write_text(
+        extra_catalogs.snapshot_text(entries), encoding="utf-8")
+    with pytest.raises(ValueError, match="extra-service-cards.json: .*card 'example-app' is already declared in "
+                                         "first.json; re-render from the host checkout"):
+        stack_source.render()

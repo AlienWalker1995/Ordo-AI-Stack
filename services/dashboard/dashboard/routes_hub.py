@@ -82,7 +82,9 @@ async def services():
 
 @router.get("/health")
 async def health():
-    """Aggregated platform health. Returns ok=true when all services are reachable."""
+    """Aggregated platform health. Returns ok=true when all services are reachable. An `external`
+    card (a service outside the stack, from the operator's `extra_service_catalogs`) is listed with
+    its own state and left out of `ok`: the stack does not run it."""
     from dashboard.app import _get_http_client
     client = _get_http_client()
 
@@ -94,8 +96,10 @@ async def health():
                        if svc.get("check") else (None, ""))
         return {"id": svc["id"], "ok": ok, "error": err}
 
-    results = await asyncio.gather(*[_probe(s) for s in visible_services()])
-    all_ok = all(r["ok"] for r in results if r["ok"] is not None)
+    cards = visible_services()
+    results = await asyncio.gather(*[_probe(card) for card in cards])
+    all_ok = all(result["ok"] for card, result in zip(cards, results, strict=True)
+                 if result["ok"] is not None and not card.get("external"))
     return {"ok": all_ok, "services": list(results)}
 
 

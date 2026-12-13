@@ -251,6 +251,17 @@ def test_attention_lists_real_problems_and_skips_finished_jobs():
     assert items[0]["severity"] == "critical"  # criticals sort first
 
 
+def test_a_down_external_card_is_a_warning_not_a_critical():
+    """A card for a service outside the stack (the operator's extra_service_catalogs): its failing
+    probe is worth a look, but the stack does not run it, so it never turns the status critical."""
+    cards = [{"id": "example-app", "name": "Example App", "ok": False, "error": "HTTP 502", "external": True},
+             {"id": "webui", "name": "Open WebUI", "ok": False, "error": "HTTP 502"}]
+    items = console.build_attention(cards, {}, {"disk_pct": 10, "ram_pct": 10}, IDLE)
+    assert [(i["id"], i["severity"]) for i in items] == [("probe-down:webui", "critical"),
+                                                        ("probe-down:example-app", "warning")]
+    assert items[1]["title"] == "Example App is not responding" and items[1]["detail"] == "HTTP 502"
+
+
 def test_a_disk_below_the_threshold_is_not_an_alert():
     items = console.build_attention([], {}, {"disk_pct": 60, "ram_pct": 40}, IDLE)
     assert items == []

@@ -266,12 +266,16 @@ def build_attention(cards: list[dict], containers_by_id: dict, hardware: dict,
 
     Every item carries a stable `id` naming the condition, so a person can dismiss it until the
     condition clears (split_dismissed). `leases` is the control plane's lease history: a job it
-    rejected is listed for REJECTION_ALERT_WINDOW_S after the rejection."""
+    rejected is listed for REJECTION_ALERT_WINDOW_S after the rejection.
+
+    The failing probe of an `external` card (a service outside the stack, from the operator's
+    `extra_service_catalogs`) is a warning: the stack does not run that service."""
     items: list[dict] = []
     evicted = set((status_gpu or {}).get("evicted_residents") or {})
     for card in cards or []:
         if card.get("ok") is False and (card.get("ops_service") or card.get("id")) not in evicted:
-            items.append({"id": f"probe-down:{card.get('id')}", "severity": "critical",
+            items.append({"id": f"probe-down:{card.get('id')}",
+                          "severity": "warning" if card.get("external") else "critical",
                           "title": f"{card.get('name')} is not responding",
                           "detail": card.get("error") or "", "service": card.get("id")})
     for sid, row in sorted((containers_by_id or {}).items()):

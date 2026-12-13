@@ -196,6 +196,32 @@ def test_a_stack_cards_url_is_still_never_its_link(client, monkeypatch):
     assert _only_card(monkeypatch, card)["open_url"] is None
 
 
+def _health_with(client, monkeypatch, cards: list[dict], down: set[str]) -> dict:
+    """GET /api/health over `cards`, with the probes of the ids in `down` failing."""
+    async def _check(url: str, client=None, *, card_id: str = ""):
+        return (False, "HTTP 502") if card_id in down else (True, "")
+
+    monkeypatch.setattr("dashboard.routes_hub._check_service", _check)
+    monkeypatch.setattr("dashboard.routes_hub.visible_services", lambda: cards)
+    return client.get("/api/health").json()
+
+
+STACK_CARD = {"id": "qdrant", "name": "Qdrant", "plugin": None, "check": "http://qdrant:6333/"}
+
+
+def test_a_down_external_card_does_not_fail_the_platforms_health(client, monkeypatch):
+    """The platform's `ok` is about the services the stack runs. A card for a service outside it
+    is still listed with its own state."""
+    health = _health_with(client, monkeypatch, [STACK_CARD, EXTERNAL_CARD], down={"example-app"})
+    assert health["ok"] is True
+    assert {"id": "example-app", "ok": False, "error": "HTTP 502"} in health["services"]
+
+
+def test_a_down_stack_card_still_fails_the_platforms_health(client, monkeypatch):
+    health = _health_with(client, monkeypatch, [STACK_CARD, EXTERNAL_CARD], down={"qdrant"})
+    assert health["ok"] is False
+
+
 def test_services_do_not_leak_auth_token(client, monkeypatch):
     """Regression: sensitive auth tokens must not appear in the service cards' URLs."""
     monkeypatch.setattr("dashboard.settings.OPS_CONTROLLER_TOKEN", "secret-test-token-1234")

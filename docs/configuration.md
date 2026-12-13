@@ -446,7 +446,7 @@ extra_service_catalogs:
 | `category`, `hint`, `notes` | Text, carried with the card |
 | `order` | A whole number: where the card sorts among the stack's cards. Without one it sorts last |
 | `url` | The card's Open link, `http://` or `https://`, with no user name, password, query string or fragment in it |
-| `tailnet_label` | One DNS label that no stack card uses. With the `tailnet-names` plugin enabled the Open link is `https://<label>.<CADDY_TAILNET_DOMAIN>/`; otherwise the card falls back to `url` |
+| `tailnet_label` | One DNS label that no stack card and no other extra card uses. With the `tailnet-names` plugin enabled the Open link is `https://<label>.<CADDY_TAILNET_DOMAIN>/` and `url` is not used; otherwise the card falls back to `url`. The stack serves that name for its own UIs only: the link works only if the external service registers the name on the tailnet itself (its own Tailscale node). Set it only then, or the link fails to resolve |
 | `check` | The health URL, `http://` or `https://`, with no user name, password, query string or fragment in it. Without one the card's state is unknown |
 | `port` | The service's port, `1` to `65535`, carried with the card |
 | `background` | `true` leaves the card out of the Overview's launcher (a service with no UI to open) |
@@ -461,10 +461,12 @@ nothing else. `ordo render` refuses, naming the file and the card:
   `has_gpu`; and any field not in the table above;
 - an id that another extra card, a stack card or a stack service already has (the dashboard shows a
   card as the container named like its id), and a `tailnet_label` a stack card already has (the
-  card's link would open that stack service);
+  card's link would open that stack service) or another extra card already has (two links would
+  open one name);
 - a `url` or `check` that carries a user name or password (`user:password@host`), a query string
   (`?key=value`) or a fragment (`#name`): the dashboard serves the card to every reader, so a token
-  there would be public. The refusal never repeats the value.
+  there would be public. The refusal never repeats the value;
+- a `url` or `check` that is not a valid URL, or that names a port outside `1` to `65535`.
 
 **The health probe.** The dashboard container sends `GET <check>` itself, every time a page asks for
 the service list: a 3 second timeout, no redirects followed, no credentials, and only the result
@@ -475,6 +477,12 @@ another compose project does not resolve there. The listed files are the operato
 configuration and are trusted like `ordo.yaml`: beyond the `http(s)` scheme, the render does not
 limit which host a `check` names, so anyone who can edit a listed file can make the dashboard
 request any URL it can reach. Keep the files where only the operator can write them.
+
+A card whose `check` fails is shown as down, and the Overview lists it under what needs attention
+as a warning (`<name> is not responding`), where a stack service's failing probe is critical: the
+stack does not run the service, so its outage never turns the status line critical. For the same
+reason `GET /api/health` lists the card with its own `ok` and `error` but leaves it out of the
+platform-wide `ok`, which stays `true` while every service of the stack answers.
 
 **Applying a change.** A render on the host reads the files; after editing, adding or removing one,
 run `ordo apply`. The dashboard loads the catalog once, at start, and its rendered definition
