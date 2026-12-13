@@ -178,6 +178,37 @@ def test_an_auth_secret_that_is_not_a_variable_name_is_refused(name):
                            "auth": {"type": "bearer_token", "secret": name}}, plugin_id="ext")
 
 
+# The gateway's own secrets: the store key of each, and the variable its entrypoint exports it as
+# where that differs (LITELLM_DB_PASSWORD is exported as DATABASE_PASSWORD, the edge's OAuth client
+# as GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET).
+GATEWAY_RESERVED_SECRET_NAMES = (
+    "LITELLM_MASTER_KEY", "LITELLM_SALT_KEY", "LITELLM_DB_PASSWORD", "DATABASE_PASSWORD",
+    "THROUGHPUT_RECORD_TOKEN", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY",
+    "OAUTH2_PROXY_CLIENT_ID", "GOOGLE_CLIENT_ID", "OAUTH2_PROXY_CLIENT_SECRET", "GOOGLE_CLIENT_SECRET",
+)
+
+
+def _hosted_spec_with_auth_secret(name: str) -> McpSpec:
+    return McpSpec.from_dict({"url": "https://mcp.example.com/mcp", "transport": "http",
+                              "auth": {"type": "bearer_token", "secret": name}}, plugin_id="ext")
+
+
+@pytest.mark.parametrize("name", GATEWAY_RESERVED_SECRET_NAMES)
+def test_an_auth_secret_named_like_a_gateway_secret_is_refused(name):
+    # The gateway would mount the same file twice, or export the upstream credential over its own
+    # secret. The manifest is refused when it is loaded, in words that name the collision.
+    with pytest.raises(ValueError, match=rf"auth\.secret {name} collides with a secret the model gateway reserves"):
+        _hosted_spec_with_auth_secret(name)
+
+
+def test_every_gateway_secret_name_is_reserved():
+    assert compose.MODEL_GATEWAY_RESERVED_SECRET_NAMES == frozenset(GATEWAY_RESERVED_SECRET_NAMES)
+
+
+def test_a_dedicated_auth_secret_name_is_accepted():
+    assert _hosted_spec_with_auth_secret("SOME_UPSTREAM_TOKEN").auth_secret == "SOME_UPSTREAM_TOKEN"
+
+
 # --- google-workspace-mcp: a container ----------------------------------------------------------------
 
 def test_workspace_renders_the_fragment_with_the_allowlist():

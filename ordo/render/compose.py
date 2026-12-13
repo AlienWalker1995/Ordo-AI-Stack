@@ -473,6 +473,16 @@ MODEL_GATEWAY_GOOGLE_SSO_SECRET_FILES: tuple[SecretFileRef, ...] = (
     SecretFileRef("OAUTH2_PROXY_CLIENT_ID", "GOOGLE_CLIENT_ID_FILE"),
     SecretFileRef("OAUTH2_PROXY_CLIENT_SECRET", "GOOGLE_CLIENT_SECRET_FILE"),
 )
+# Every name the gateway's own secrets occupy: each one's store key (the file it is mounted from)
+# and the variable the entrypoint exports it as (its `<NAME>_FILE` without the suffix). An MCP
+# server's `auth.secret` is mounted and exported the same way, so it may be none of these
+# (McpSpec.from_dict refuses one).
+MODEL_GATEWAY_RESERVED_SECRET_NAMES: frozenset[str] = frozenset(
+    name
+    for ref in (*MODEL_GATEWAY_SECRET_FILES, *MODEL_GATEWAY_LANGFUSE_SECRET_FILES,
+                *MODEL_GATEWAY_GOOGLE_SSO_SECRET_FILES)
+    for name in (ref.key, ref.env.removesuffix("_FILE"))
+)
 
 # The names of the upstream MCP credentials the gateway reads (each enabled server's `auth.secret`),
 # space-separated. Each one is a file like every other gateway secret; this variable tells the

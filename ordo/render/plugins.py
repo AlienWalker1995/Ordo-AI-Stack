@@ -18,6 +18,7 @@ import yaml
 from . import backup_policy, operator_mounts
 from .bind_configs import parse_config_mounts
 from .buildspec import BuildSpec
+from .compose import MODEL_GATEWAY_RESERVED_SECRET_NAMES
 from .engines import Serves
 from .gpu import GpuArbitration
 from .hardware import HardwareProfile
@@ -440,6 +441,9 @@ class McpSpec:
         if auth_secret and not re.fullmatch(r"[A-Z][A-Z0-9_]*", auth_secret):
             raise ValueError(f"{prefix}: auth.secret must be a secrets.env var NAME such as SOME_TOKEN "
                              f"(got {auth_secret!r})")
+        if auth_secret in MODEL_GATEWAY_RESERVED_SECRET_NAMES:
+            raise ValueError(f"{prefix}: auth.secret {auth_secret} collides with a secret the model gateway "
+                             "reserves for itself; give the server's credential a dedicated name")
         if url and d.get("secret_files"):
             raise ValueError(f"{prefix}: a hosted (`url`) server has no container to mount `secret_files` into")
         timeout = int(d.get("timeout", 60) or 60)
