@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 from ordo import cli
-from ordo.host import backup, bringup
+from ordo.host import backup, bringup, owner_only
 from ordo.render import backup_policy, compose
 from ordo.render.agents import AgentRegistry
 from ordo.render.catalog import Catalog
@@ -354,6 +354,65 @@ def test_backup_only_leaves_the_config_out(stack_dir, tmp_path):
 def test_backup_refuses_a_dump_of_a_stopped_database(stack_dir, tmp_path):
     with pytest.raises(backup.BackupError, match="litellm-db is not running"):
         _backup(stack_dir, tmp_path, FakeDocker(COMPOSE, [s for s in RUNNING if s != "litellm-db"]))
+
+
+def _fail_restriction(monkeypatch, failing=lambda path: True):
+    """Make limiting a path to its owner fail for the paths `failing` picks (a volume without access
+    control, a file another account owns); the others are limited for real."""
+    real = owner_only._restrict
+    monkeypatch.setattr(owner_only, "_restrict",
+                        lambda path: "Operation not permitted" if failing(path) else real(path))
+
+
+def test_backup_stops_before_writing_secrets_into_an_archive_it_cannot_restrict(stack_dir, tmp_path, monkeypatch):
+    """The archive in progress holds every secret. When it cannot be limited to its owner the backup
+    stops there: nothing was written into it, no service was stopped, no file is left."""
+    _fail_restriction(monkeypatch, lambda path: path.name.endswith(".partial"))
+    docker = FakeDocker(COMPOSE, RUNNING)
+    with pytest.raises(backup.BackupError, match="could not restrict .*partial to its owner .*refusing to write"):
+        _backup(stack_dir, tmp_path, docker)
+    assert list((tmp_path / "backups").iterdir()) == []
+    assert sorted(docker.running) == sorted(RUNNING)
+
+
+def test_backup_reports_a_directory_or_archive_it_could_not_restrict(stack_dir, tmp_path, monkeypatch, capsys):
+    """The archive in progress was limited, so the backup is written. A destination directory or a
+    finished archive that could not be limited is said in the closing line, never dropped."""
+    _fail_restriction(monkeypatch, lambda path: not path.name.endswith(".partial"))
+    archive = _backup(stack_dir, tmp_path, FakeDocker(COMPOSE, RUNNING))
+    closing = capsys.readouterr().out.strip().splitlines()[-1]
+    assert closing.count("WARNING: could not restrict") == 2
+    assert str(archive) in closing and str(tmp_path / "backups") in closing
+
+
+def test_restore_warns_when_the_restored_secrets_cannot_be_restricted(stack_dir, tmp_path, monkeypatch, capsys):
+    archive = _backup(stack_dir, tmp_path, FakeDocker(COMPOSE, RUNNING))
+    (stack_dir / "secrets.env").unlink()
+    capsys.readouterr()
+    _fail_restriction(monkeypatch)
+    assert _restore(archive, stack_dir, FakeDocker(COMPOSE, RUNNING)) == 0
+    assert (stack_dir / "secrets.env").read_bytes() == b"KEY=value\n"
+    warning = capsys.readouterr().err
+    assert "WARNING: could not restrict" in warning and "Operation not permitted" in warning
+    assert "value" not in warning
+
+
+def test_restore_restricts_the_secrets_file_before_the_secrets_are_written(stack_dir, tmp_path, monkeypatch):
+    archive = _backup(stack_dir, tmp_path, FakeDocker(COMPOSE, RUNNING))
+    (stack_dir / "secrets.env").unlink()
+    seen = []
+    real = owner_only._restrict
+
+    def record(path):
+        if path.parent == stack_dir:
+            seen.append(path.read_bytes())
+        return real(path)
+
+    monkeypatch.setattr(owner_only, "_restrict", record)
+    assert _restore(archive, stack_dir, FakeDocker(COMPOSE, RUNNING)) == 0
+    assert seen == [b""], "the file is limited to its owner while still empty"
+    assert (stack_dir / "secrets.env").read_bytes() == b"KEY=value\n"
+    assert [p.name for p in stack_dir.glob(".secrets.env.*")] == [], "no temp file left behind"
 
 
 def _restore(archive, stack_dir, docker, **kw):

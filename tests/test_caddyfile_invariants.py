@@ -518,3 +518,26 @@ def test_the_hermes_site_log_carries_nothing_that_grants_access(caddyfile_text: 
     assert "replace token REDACTED" in query.group(1), "the session token in the query is logged"
     assert "replace ticket REDACTED" in query.group(1), "the download ticket in the query is logged"
     assert "request>headers>X-Hermes-Session-Token delete" in site, "the session token header is logged"
+
+
+def test_every_other_log_line_drops_the_request_query_and_headers(caddyfile_text: str) -> None:
+    """A site's `log` filter covers that site's access lines only. The line Caddy writes when it
+    cannot serve a request (an upstream that is down: a 502) goes through the default logger with
+    the request in it, and Caddy redacts only Authorization, Cookie, Set-Cookie and
+    Proxy-Authorization there: the query string and every other header are written as sent. The
+    default logger therefore drops the query and all request headers, for every site.
+    tests/test_edge_log_redaction.py runs the pinned Caddy and reads the lines it writes."""
+    global_options = _block_after(caddyfile_text, "{")
+    assert caddyfile_text.lstrip().startswith("{"), "the Caddyfile no longer opens with its global options"
+    assert "log default {" in global_options, "the default logger is not configured: it writes requests as sent"
+    default_log = _block_after(global_options, "log default {")
+    assert re.search(r"format filter \{\s+wrap json\s+fields \{", default_log), (
+        "the default logger no longer filters its lines")
+    fields = _block_after(default_log, "fields {")
+    assert re.search(r"^\s*request>uri regexp \\\?\.\* \?REDACTED\s*$", fields, flags=re.MULTILINE), (
+        "the default logger writes the request's query string")
+    assert re.search(r"^\s*request>headers delete\s*$", fields, flags=re.MULTILINE), (
+        "the default logger writes the request's headers")
+    # A second logger would need its own filter: the Hermes site's access log is the only other one.
+    assert len(re.findall(r"^\s*log (?:\w+ )?\{", caddyfile_text, flags=re.MULTILINE)) == 2, (
+        "a new `log` block writes through its own logger: give it a filter, then count it here")

@@ -2,6 +2,26 @@
     # Listen only on the interface compose gives us; the bind address is
     # controlled at compose level via CADDY_BIND.
     auto_https off
+
+    # Every line that is not the Hermes site's access log (that one has its own filter, at :8447)
+    # goes through this logger. Caddy writes an error line for each request it could not serve (an
+    # upstream that is down or resets: a 502), and that line carries the request. Caddy itself
+    # redacts four headers there (Authorization, Cookie, Set-Cookie, Proxy-Authorization) and
+    # nothing else, so the query string and every other header were written as sent: the Hermes
+    # session token and download ticket, an API key sent as X-Api-Key or Api-Key, an OAuth code.
+    # An allowlist, never a list of credential names to keep up with each upstream: the logged
+    # request keeps its client address, method, host and path, loses its query string and loses
+    # all of its headers. A site-level `log` filter does not do this: it covers access lines only.
+    # tests/test_caddyfile_invariants.py pins it, and tests/test_edge_log_redaction.py runs it.
+    log default {
+        format filter {
+            wrap json
+            fields {
+                request>uri regexp \?.* ?REDACTED
+                request>headers delete
+            }
+        }
+    }
 }
 
 # Plain-HTTP healthz on :80 for the in-container Docker healthcheck
@@ -175,6 +195,9 @@
     # What grants access is kept out of the line: the two query values (the session token on
     # /api/files/download and the path-bound ticket) are replaced in the logged URI, the session
     # token header the desktop app sends is deleted, and Caddy already redacts cookies.
+    # This filter covers the access line only. A request the agent could not answer (a 502) also
+    # gets an error line, for any route of this site, logged or not; that line goes through the
+    # default logger, which drops the query string and every header (global options, top of file).
     @not_file_routes not path /api/fs/* /api/files /api/files/* /api/git/*
     log_skip @not_file_routes
     log {

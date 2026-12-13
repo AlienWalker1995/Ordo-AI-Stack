@@ -302,6 +302,7 @@ jobs:
               - 'tests/substrate/test_backend_contract.py'
               - 'tests/test_secrets_isolation.py'
               - 'tests/test_hermes_docker_access.py'
+              - 'tests/test_edge_log_redaction.py'
               - 'ordo.example.yaml'
               - 'requirements-dev.txt'
               - 'pyproject.toml'
@@ -336,7 +337,7 @@ jobs:
         if: steps.filter.outputs.docker == 'true'
         run: bash scripts/ci/live-stack-up.sh
 
-      - name: Live docker checks (secrets isolation, Hermes docker access)
+      - name: Live docker checks (secrets isolation, Hermes docker access, edge log redaction)
         if: steps.filter.outputs.docker == 'true'
         run: python -m pytest tests -m docker --ignore=tests/substrate -q -rs
 
