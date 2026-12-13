@@ -219,6 +219,11 @@ class PluginService:
     # The model this service serves, if any (ordo/render/engines.py). The render stamps it on the
     # service as `ordo.serves.*` labels; the registry, metrics and dashboard read those labels.
     serves: Serves | None = None
+    # The plugin IDS that must also be enabled for this service to be rendered
+    # (`requires_plugins: [immich]`). For a service that exists only to front another plugin's
+    # service, such as a tailnet sidecar: with that plugin off it is left out of the render, along
+    # with the named volumes only it mounts. Empty -> rendered whenever its own plugin is enabled.
+    requires_plugins: tuple[str, ...] = ()
 
     def compose_networks(self, stack_net: str, private_net: Callable[[str], str]) -> list[str] | None:
         """The compose networks this service joins, or None for the default (the stack network
@@ -279,6 +284,7 @@ class PluginService:
             resources={str(k): str(v) for k, v in (d.get("resources", {}) or {}).items()},
             restart=_restart_policy(name, d.get("restart", "")),
             serves=Serves.from_manifest(d.get("serves"), where),
+            requires_plugins=parse_requires_plugins(where, d.get("requires_plugins")),
         )
 
 
@@ -302,6 +308,15 @@ def parse_networks(where: str, raw: Any, *, network_mode: str) -> tuple[str, ...
         raise ValueError(f"{where}: private network names must be lowercase letters, digits and "
                          f"hyphens, starting with a letter: {bad}")
     return names
+
+
+def parse_requires_plugins(where: str, raw: Any) -> tuple[str, ...]:
+    """Parse a service's `requires_plugins: [PLUGIN IDS]` (default: none)."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not raw or not all(isinstance(item, str) and item for item in raw):
+        raise ValueError(f"{where}: `requires_plugins` must be a non-empty list of plugin ids (got {raw!r})")
+    return tuple(raw)
 
 
 def parse_derived_env(where: str, d: Mapping[str, Any]) -> tuple[str, ...]:
@@ -576,6 +591,13 @@ class PluginRegistry:
     def __init__(self, plugins: list[Plugin]):
         self.plugins = plugins
         self._by_id = {p.id: p for p in plugins}
+        # A misspelt id would leave the service out of every render without a word.
+        for plugin in plugins:
+            for service in plugin.services:
+                unknown = sorted(set(service.requires_plugins) - set(self._by_id))
+                if unknown:
+                    raise ValueError(f"plugin '{plugin.id}' service '{service.name}': requires_plugins names "
+                                     f"{unknown}, which no manifest in the registry declares")
 
     @classmethod
     def load(cls, plugins_dir: str | Path) -> PluginRegistry:

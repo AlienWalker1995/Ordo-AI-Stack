@@ -170,6 +170,7 @@ A render without `IMMICH_UPLOAD_LOCATION` is refused.
 
 `https://photos.<your tailnet>.ts.net/` with the `tailnet-names` plugin, otherwise
 `https://<CADDY_TAILNET_HOSTNAME>:8451/`. Without the edge: `http://127.0.0.1:8451` on the host.
+The `photos` tailnet node (the `tailnet-photos` sidecar) exists only while both plugins are enabled.
 
 The render derives that URL as `IMMICH_PUBLIC_URL` (`ordo/render/engine.py::immich_public_url`).
 Set `site.IMMICH_PUBLIC_URL` only if browsers and phones reach Immich through another front door.

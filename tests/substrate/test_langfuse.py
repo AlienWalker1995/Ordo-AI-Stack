@@ -458,3 +458,20 @@ def test_plugin_service_restart_policy_is_validated():
     assert PluginService.from_dict({"name": "x", "image": "i"}).restart == ""
     with pytest.raises(ValueError, match="restart"):
         PluginService.from_dict({"name": "x", "image": "i", "restart": "always"})
+
+
+def test_the_sidecar_is_rendered_only_with_langfuse_and_tailnet_names():
+    """`langfuse.<tailnet>` is a tailnet node of its own: a stack that has tailnet-names without
+    langfuse must not register one for a service it does not run."""
+    without = render(_src(plugins=["edge", "tailnet-names"], site=EDGE_SITE), CATALOG, REGISTRY)
+    doc = without.compose_dict()
+    assert "tailnet-chat" in doc["services"]
+    assert "tailnet-langfuse" not in doc["services"]
+    assert "ts-state-langfuse" not in doc["volumes"]
+    assert "ts-state-langfuse" not in without.manifest()["backup"]
+
+    both = render(_src(plugins=["edge", "tailnet-names", "langfuse"], site=EDGE_SITE), CATALOG, REGISTRY)
+    doc = both.compose_dict()
+    assert doc["services"]["tailnet-langfuse"]["environment"]["TS_HOSTNAME"] == "langfuse"
+    assert "ts-state-langfuse" in doc["volumes"]
+    assert both.manifest()["backup"]["ts-state-langfuse"] == "live"

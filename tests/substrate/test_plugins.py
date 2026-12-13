@@ -1,10 +1,12 @@
 """Registry-driven plugin resolution: hardware gating, dependencies, env composition."""
 from pathlib import Path
 
+import pytest
+
 from ordo.render.catalog import Catalog
 from ordo.render.config import Source
 from ordo.render.engine import render
-from ordo.render.plugins import PluginRegistry
+from ordo.render.plugins import Plugin, PluginRegistry
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = Catalog.load(ROOT / "catalog" / "models.yaml")
@@ -243,3 +245,44 @@ def test_searxng_runs_the_tracked_settings_read_only():
     assert "secret_key" not in (settings.get("server") or {})
     enabled = {e["name"] for e in settings["engines"] if e.get("disabled") is False}
     assert {"bing", "yandex"} <= enabled
+
+
+# ── a service that requires another plugin (`requires_plugins:`) ────────────────
+
+def _front_and_back(requires_plugins) -> PluginRegistry:
+    """Two plugins: `back`, and `front` whose `front-for-back` service names `back`."""
+    back = Plugin.from_dict({"id": "back", "services": [
+        {"name": "back-app", "image": "example/back:1@sha256:" + "0" * 64}]})
+    front = Plugin.from_dict({"id": "front", "backup": {"front-state": "live", "front-for-back-state": "live"},
+                              "services": [
+        {"name": "front-app", "image": "example/front:1@sha256:" + "0" * 64,
+         "volumes": ["front-state:/state"]},
+        {"name": "front-for-back", "image": "example/front:1@sha256:" + "0" * 64,
+         "volumes": ["front-for-back-state:/state"], "requires_plugins": requires_plugins}]})
+    return PluginRegistry([back, front])
+
+
+def test_a_service_is_rendered_only_with_the_plugins_it_requires():
+    registry = _front_and_back(["back"])
+    alone = render(_src(hardware=P_CPU, plugins=["front"]), CATALOG, registry)
+    doc = alone.compose_dict()
+    assert "front-app" in doc["services"] and "front-for-back" not in doc["services"]
+    assert "front-state" in doc["volumes"] and "front-for-back-state" not in doc["volumes"]
+    assert alone.manifest()["backup"].get("front-state") == "live"
+    assert "front-for-back-state" not in alone.manifest()["backup"]
+
+    both = render(_src(hardware=P_CPU, plugins=["front", "back"]), CATALOG, registry)
+    doc = both.compose_dict()
+    assert "front-for-back" in doc["services"] and "front-for-back-state" in doc["volumes"]
+    assert both.manifest()["backup"]["front-for-back-state"] == "live"
+
+
+def test_requires_plugins_must_name_registered_plugins():
+    with pytest.raises(ValueError, match="requires_plugins names \\['missing'\\]"):
+        _front_and_back(["missing"])
+
+
+@pytest.mark.parametrize("raw", ["back", [], [""], [1]])
+def test_requires_plugins_must_be_a_list_of_plugin_ids(raw):
+    with pytest.raises(ValueError, match="`requires_plugins` must be a non-empty list of plugin ids"):
+        _front_and_back(raw)
