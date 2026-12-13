@@ -8,7 +8,9 @@
   one: `SECRETS_SOURCE: ../ordo-secrets/secrets.env.sops` (a relative
   path resolves against this checkout; any path works).
 - **Everything else is materialized.** `ordo secrets materialize` decrypts the
-  store in memory and writes, mode 600:
+  store in memory and writes, readable by the operator only (mode 600; on
+  Windows, where a mode restricts nothing, an NTFS access control list naming
+  the operator alone):
   - `out/secrets.env`: exactly the keys the current render needs
     (`required_secrets` in `out/manifest.json`), plus optional ones the store
     holds. Compose interpolates each service's own keys from it
@@ -20,7 +22,17 @@
     gets only the path (`<KEY>_FILE`, or the name its image reads, such as
     `POSTGRES_PASSWORD_FILE`), so the value stays out of `docker inspect`. The
     directory is owner-only (700); each file is 644, because the container
-    reads it as its own uid. A key the store lacks materializes as an empty
+    reads it as its own uid. On Windows the directory and each file carry the
+    operator-only access control list instead, and a container still reads its
+    file: Docker Desktop reads a bind mount as the operator who runs it, so
+    run `ordo` and Docker Desktop as the same Windows account. `ordo doctor`
+    fails with a `! secrets:` line naming any of these paths (and the notes
+    sync's `out/notes-sync/settings.json`) that someone else can reach; `ordo secrets materialize` restricts them again, the
+    files no render declares any more included. When it cannot (it prints
+    `WARNING: could not restrict <path>`, for example on a volume without
+    access control lists or a file another account owns), restrict that
+    path by hand or move `out/` to a volume that can. A key
+    the store lacks materializes as an empty
     file. `ordo secrets materialize` names files no render declares any more
     and keeps them: delete one after recreating the services that mounted it.
   - `out/secret-files.env`: a short digest of each file secret (never the

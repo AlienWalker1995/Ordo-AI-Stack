@@ -227,6 +227,8 @@ def test_ordo_doctor_passes_when_both_alert_urls_are_set(tmp_path, monkeypatch, 
     monkeypatch.setattr(doctor, "read_running_substrate_digest", lambda project: None)
     monkeypatch.setattr(doctor, "read_open_webui_probe", lambda project: None)
     monkeypatch.setattr(doctor, "read_cpu_fallback_limits", lambda project: None)
+    # _plane writes the alert files by hand, not through `ordo secrets materialize`, which restricts them.
+    monkeypatch.setattr(doctor, "secret_access_check", lambda out_dir: (True, "secrets : stubbed"))
     assert cli.main(["--source", str(tmp_path / "ordo.yaml"), "doctor", "--out", str(tmp_path / "out")]) == 0
     assert "alerting: the Discord webhook and the heartbeat URL are set" in capsys.readouterr().out
 

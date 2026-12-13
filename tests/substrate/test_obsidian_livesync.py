@@ -5,6 +5,7 @@ Guards the pieces that make the CouchDB LiveSync feature work end-to-end: CouchD
 published on no host port (every LiveSync device, the host's folder sync included, reaches it through the
 edge's /couchdb route), the folder sync runs the official LiveSync CLI pinned by digest on the host, and the two
 secrets are wizard-generated (not left blank)."""
+import json
 import re
 import signal
 import subprocess
@@ -14,7 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ordo.host import notes_resolve, notes_sync, wizard
+from ordo.host import notes_resolve, notes_sync, owner_only, wizard
 from ordo.render.catalog import Catalog
 from ordo.render.config import Source
 from ordo.render.engine import render
@@ -445,21 +446,47 @@ def test_a_pass_stopped_during_the_first_fetch_stops_the_fetch_and_records_nothi
     assert not (notes / notes_sync.MARKER).exists() and not (state_dir / "state.json").exists()
 
 
-def test_the_settings_file_is_restricted_before_the_secrets_are_written(tmp_path):
-    seen = []
+def _write_settings(tmp_path):
+    state_dir, bundle = tmp_path / "out" / "notes-sync", tmp_path / "cli"
+    settings = notes_sync.Settings(notes_dir=tmp_path / "notes", couchdb_url="https://host.example.test/couchdb",
+                                   user="u", password="pw-value", passphrase="phrase-value", database="db")
 
     def run(argv, **kw):
-        seen.append((argv, (tmp_path / "s.tmp").read_text(encoding="utf-8")))
+        if "init-settings" in argv:
+            Path(argv[-1]).write_text("{}", encoding="utf-8")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    target = tmp_path / "s.tmp"
-    target.write_text("", encoding="utf-8")
-    notes_sync.restrict_to_operator(target, run=run)
-    if notes_sync.os.name == "nt":
-        argv, content = seen[0]
-        assert argv[0] == "icacls" and "/inheritance:r" in argv and content == "", "no secret yet when the ACL is set"
-    else:
-        assert seen == [] and (target.stat().st_mode & 0o777) == 0o600
+    notes_sync.write_settings(state_dir, bundle, "node", notes_sync.Pin.load(), settings, run=run)
+    return state_dir / "settings.json"
+
+
+def test_the_settings_file_is_restricted_before_the_secrets_are_written(tmp_path, monkeypatch):
+    seen = []
+    real = owner_only._restrict
+
+    def record(path):
+        seen.append(path.read_bytes())
+        return real(path)
+
+    monkeypatch.setattr(owner_only, "_restrict", record)
+    target = _write_settings(tmp_path)
+    assert seen == [b""], "no secret yet when the file is limited to its owner"
+    assert json.loads(target.read_text(encoding="utf-8"))["couchDB_PASSWORD"] == "pw-value"
+    assert [p.name for p in target.parent.iterdir() if p.is_file()] == ["settings.json"], "no temp file left"
+
+
+def test_the_settings_file_is_reachable_by_its_owner_only(tmp_path):
+    """Through the helper every other secret file uses (ordo/host/owner_only.py): on Windows that also
+    drops an entry set on the file itself, which removing the inherited entries alone leaves."""
+    assert owner_only.others_with_access(_write_settings(tmp_path)) == []
+
+
+def test_a_settings_file_that_cannot_be_restricted_is_a_warning_not_a_failed_sync(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(owner_only, "_restrict", lambda path: "Operation not permitted")
+    target = _write_settings(tmp_path)
+    assert json.loads(target.read_text(encoding="utf-8"))["passphrase"] == "phrase-value"
+    warning = capsys.readouterr().err
+    assert "WARNING: could not restrict" in warning and "pw-value" not in warning and "phrase-value" not in warning
 
 
 def test_the_daemon_runs_with_the_stop_request_loaded_and_other_commands_do_not(tmp_path):

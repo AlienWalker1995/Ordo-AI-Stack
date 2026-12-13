@@ -41,7 +41,7 @@ wizard that configures the whole stack. The virtualenv is not on your `PATH`: th
 2. **Features**: chat only, chat + tools, or everything this hardware supports (default).
 3. **Start now?**: render, run the host checks, and `ordo up --all`.
 
-It writes `out/ordo.yaml` + `out/secrets.env` (chmod 600, never committed; internal secrets
+It writes `out/ordo.yaml` + `out/secrets.env` (readable by its owner only, never committed; internal secrets
 generated; with `--secrets-source FILE` they go to that SOPS file and `out/secrets.env` is
 materialized from it, see [secrets runbook](runbooks/secrets.md)) and prints the model and plugins it chose, also under `--yes`. With the edge off, the
 chat UI and dashboard publish on `127.0.0.1:8443` / `:8444` only. Remote access (Tailscale + Google

@@ -316,7 +316,9 @@ The archive holds `manifest.json` (every
 member with its sha256, each volume's method, and the image and image id of the services that wrote
 it), `config/`, `volumes/<volume>.tar.gz` and `databases/<volume>.pgdump`. **It contains every
 secret:** it is written outside the checkout and readable by its owner only (mode 600, or an NTFS
-ACL granting the current user alone on Windows). Keep a copy off the machine.
+ACL granting the current user alone on Windows). When the archive cannot be limited that way (a
+volume without access control, such as a FAT-formatted drive), `ordo backup` stops before writing a
+secret into it: pass `--out` with a directory that can, then copy the archive. Keep a copy off the machine.
 
 Host directories under `data/` are plain files on the host disk and are not in the archive: copy
 them with your host backup (`data/ops-controller/audit*.log`, `data/dashboard/`).
