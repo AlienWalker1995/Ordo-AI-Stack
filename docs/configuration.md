@@ -521,6 +521,12 @@ takes effect through the control plane alone, and neither does an edit to the li
 only a host render writes or removes the record, so until the next `ordo apply` a control-plane
 render keeps serving the cards the last host render recorded.
 
+A record ops-controller cannot use (truncated, edited by hand, or written by another version of the
+render code) never keeps it from starting: it starts with the stack's own cards, logs one warning
+naming the record and the reason, and registers its GPU residents as usual. Every later render
+still refuses the record, so `GET /status` reports it as `render_error` and a model switch or a
+plugin toggle changes nothing until `ordo apply` on the host rewrites the record.
+
 ## Compute Configuration
 
 Hardware detection and GPU pinning are done by the render engine, not a standalone script. `hardware: auto` in `ordo.yaml` (or `ordo detect`) probes the machine at render time, and `ordo render --out out` (run from the repo root) bakes the result directly into `out/.env` and `out/docker-compose.yml`. Re-run `ordo render` to re-detect after a hardware change.

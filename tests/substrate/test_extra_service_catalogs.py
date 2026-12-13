@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from ordo import cli
+from ordo.control.api import ControlPlane
 from ordo.control.source import StackSource
 from ordo.render import compose, extra_catalogs
 from ordo.render.catalog import Catalog
@@ -556,3 +557,78 @@ def test_a_record_with_an_id_declared_twice_is_refused_naming_the_fix(tmp_path, 
     with pytest.raises(ValueError, match="extra-service-cards.json: .*card 'example-app' is already declared in "
                                          "first.json; re-render from the host checkout"):
         stack_source.render()
+
+
+# --------------------------------------------------------------------------- #
+# review: a record ops-controller cannot use must not keep it from starting
+# --------------------------------------------------------------------------- #
+
+UNUSABLE_RECORDS = {
+    "truncated": '{"version": 1, "catalogs": [{"source": "cards.json", "ca',
+    "another version": json.dumps({"version": extra_catalogs.SNAPSHOT_VERSION + 1,
+                                   "catalogs": [{"source": "cards.json", "cards": [EXAMPLE_APP]}]}),
+    "hand-edited to a stack service's id": extra_catalogs.snapshot_text(
+        [{"source": "cards.json", "cards": [{**EXAMPLE_APP, "id": "ops-controller"}]}]),
+}
+
+
+@pytest.mark.parametrize("record_text", UNUSABLE_RECORDS.values(), ids=UNUSABLE_RECORDS.keys())
+def test_startup_renders_without_a_record_it_cannot_use_and_says_so(tmp_path, capsys, record_text):
+    """`ordo serve` registers the GPU residents from a render before the API is up. The cards are
+    display only: a record this process cannot use must not keep the control plane down until the
+    host re-renders, so the startup render leaves the cards out and names the record once."""
+    stack_source = control_plane_source(tmp_path, "cards.json")
+    record_path = stack_source.out_dir / extra_catalogs.SNAPSHOT_FILE
+    record_path.write_text(record_text, encoding="utf-8")
+    without_cards = render(Source.load(stack_source.path), CATALOG, REGISTRY, extra_service_catalogs=[])
+
+    started = stack_source.startup_render(Source.load(stack_source.path))
+
+    assert started.services_catalog_text() == without_cards.services_catalog_text()
+    assert started.gpu_inventory() == without_cards.gpu_inventory()
+    warning = capsys.readouterr().err
+    assert warning.count("\n") == 1, warning
+    assert "WARNING" in warning and str(record_path) in warning and "ordo apply" in warning
+    assert record_path.read_text(encoding="utf-8") == record_text, "only a host render rewrites the record"
+
+
+@pytest.mark.parametrize("record_text", UNUSABLE_RECORDS.values(), ids=UNUSABLE_RECORDS.keys())
+def test_after_such_a_startup_status_reports_the_record_and_a_model_switch_is_refused(tmp_path, record_text):
+    """Only the startup render leaves the cards out. Every later render still refuses the record,
+    so the fault stays in `GET /status` and no operator action renders a catalog without the cards."""
+    stack_source = control_plane_source(tmp_path, "cards.json")
+    (stack_source.out_dir / extra_catalogs.SNAPSHOT_FILE).write_text(record_text, encoding="utf-8")
+    control_plane = ControlPlane(stack_source.path, CATALOG, REGISTRY, stack_source.out_dir)
+    control_plane.source.startup_render(Source.load(stack_source.path))
+    source_text = stack_source.path.read_text(encoding="utf-8")
+
+    code, status = control_plane.route("GET", "/status")
+    assert code == 200
+    assert "manifest" not in status
+    assert "cards.json" in status["render_error"] or extra_catalogs.SNAPSHOT_FILE in status["render_error"]
+    with pytest.raises(ValueError):
+        control_plane.set_model_config({"model": "auto"})
+    assert stack_source.path.read_text(encoding="utf-8") == source_text
+
+
+def test_startup_uses_a_readable_record(tmp_path, capsys):
+    path = write_catalog(tmp_path / "cards.json", EXAMPLE_APP)
+    stack_source = control_plane_source(tmp_path, path)
+    host_write(render(source(path), CATALOG, REGISTRY), stack_source.out_dir)
+
+    started = stack_source.startup_render(Source.load(stack_source.path))
+
+    assert cards_by_id(started)["example-app"]["external"] is True
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("record_text", [None, UNUSABLE_RECORDS["truncated"]], ids=["no record", "truncated record"])
+def test_startup_still_refuses_a_source_that_does_not_render(tmp_path, record_text):
+    """Only the record's fault is set aside: a source that does not render without the cards
+    either stops the startup as it did before."""
+    stack_source = control_plane_source(tmp_path, "cards.json")
+    if record_text is not None:
+        (stack_source.out_dir / extra_catalogs.SNAPSHOT_FILE).write_text(record_text, encoding="utf-8")
+    broken = Source.from_dict({"hardware": HARDWARE, "model": "a-model-this-catalog-lacks", "plugins": "auto"})
+    with pytest.raises(ValueError, match="a-model-this-catalog-lacks"):
+        stack_source.startup_render(broken)
