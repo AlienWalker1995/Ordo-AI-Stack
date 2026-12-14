@@ -14,6 +14,9 @@ from pathlib import Path
 from typing import Any
 
 LOG_TAIL_CHARACTERS = 2000
+# How long to keep reading the slicer's output after it was killed at its time limit. A process it
+# started in a session of its own survives that kill and may hold the output open forever.
+POST_KILL_GRACE_SECONDS = 5
 
 
 class EngineError(RuntimeError):
@@ -57,10 +60,11 @@ class SlicerEngine:
         self.binary = Path(binary)
         self.timeout_seconds = timeout_seconds
 
-    def slice(self, job: SliceJob) -> dict[str, Any]:
-        """Run one slice. Returns the slicer's `result.json`; raises EngineError when the slicer
-        fails, with its own reason and the end of its log."""
-        completed = self._run(job.arguments(), job.work_dir)
+    def slice(self, job: SliceJob, timeout_seconds: float | None = None) -> dict[str, Any]:
+        """Run one slice, for at most `timeout_seconds` (and never longer than the engine's own
+        limit). Returns the slicer's `result.json`; raises EngineError when the slicer fails, with
+        its own reason and the end of its log."""
+        completed = self._run(job.arguments(), job.work_dir, timeout_seconds)
         result_file = job.work_dir / "result.json"
         result: dict[str, Any] = {}
         if result_file.is_file():
@@ -75,15 +79,17 @@ class SlicerEngine:
             raise EngineError(f"the slicer reported success but wrote no {job.output_name}\n{_tail(completed.stdout)}")
         return result
 
-    def mesh_info(self, model: Path, work_dir: Path) -> list[dict[str, Any]]:
+    def mesh_info(self, model: Path, work_dir: Path, timeout_seconds: float | None = None) -> list[dict[str, Any]]:
         """The slicer's own measurement of a model file (`--info`): one entry per object."""
-        completed = self._run(["--info", str(model)], work_dir)
+        completed = self._run(["--info", str(model)], work_dir, timeout_seconds)
         if completed.returncode != 0:
             raise EngineError(f"the slicer could not read {model.name}: exit code {completed.returncode}\n"
                               f"{_tail(completed.stdout)}")
         return parse_mesh_info(completed.stdout)
 
-    def _run(self, arguments: list[str], work_dir: Path) -> subprocess.CompletedProcess[str]:
+    def _run(self, arguments: list[str], work_dir: Path,
+             timeout_seconds: float | None = None) -> subprocess.CompletedProcess[str]:
+        limit = self.timeout_seconds if timeout_seconds is None else min(self.timeout_seconds, timeout_seconds)
         environment = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "LD_LIBRARY_PATH": str(self.binary.parent),      # the libraries the release ships beside it
@@ -98,12 +104,11 @@ class SlicerEngine:
         except OSError as error:
             raise EngineError(f"the slicer cannot be started ({self.binary}): {error.strerror}") from None
         try:
-            output, _ = process.communicate(timeout=self.timeout_seconds)
+            output, _ = process.communicate(timeout=limit)
         except subprocess.TimeoutExpired:
             _kill_group(process)
-            process.communicate()
-            raise EngineError(f"the slicer did not finish within {self.timeout_seconds} seconds and was "
-                              "stopped") from None
+            _reap_after_kill(process)
+            raise EngineError(f"the slicer did not finish within {limit:.0f} seconds and was stopped") from None
         return subprocess.CompletedProcess(process.args, process.returncode, output, None)
 
 
@@ -113,6 +118,20 @@ def _kill_group(process: subprocess.Popen) -> None:
         os.killpg(process.pid, signal.SIGKILL)
     except (AttributeError, ProcessLookupError, PermissionError):
         process.kill()
+
+
+def _reap_after_kill(process: subprocess.Popen) -> None:
+    """Wait for the killed slicer, reading its output for at most POST_KILL_GRACE_SECONDS. When
+    something else still holds the output open, stop reading: close the pipe and reap the slicer
+    alone."""
+    try:
+        process.communicate(timeout=POST_KILL_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        # On POSIX (the container) communicate() reads with a selector, so the pipe is free to
+        # close. Elsewhere a reader thread may still be blocked on it and close() would wait for it.
+        if os.name == "posix" and process.stdout is not None:
+            process.stdout.close()
+        process.wait(timeout=POST_KILL_GRACE_SECONDS)
 
 
 def _tail(output: str | None) -> str:

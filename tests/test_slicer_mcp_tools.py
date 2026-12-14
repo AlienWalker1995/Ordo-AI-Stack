@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import signal
 import stat
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -20,6 +23,7 @@ SERVICE = Path(__file__).resolve().parents[1] / "services" / "slicer-mcp"
 sys.path.insert(0, str(SERVICE))
 
 from slicer_mcp import engine as engine_module  # noqa: E402
+from slicer_mcp import tools as tools_module  # noqa: E402
 from slicer_mcp.config import ConfigError, load_config  # noqa: E402
 from slicer_mcp.engine import EngineError, SliceJob, SlicerEngine  # noqa: E402
 from slicer_mcp.files import FileError, FileStore, default_output_name  # noqa: E402
@@ -51,16 +55,21 @@ class FakeEngine:
         self.objects = ONE_CUBE
         self.skipped: tuple[int, ...] = ()
         self.failure: str | None = None
+        self.time_limits: list[float | None] = []        # what each run was given
+        self.slice_seconds = 0.0                         # how long a slice takes
 
-    def slice(self, job: SliceJob) -> dict:
+    def slice(self, job: SliceJob, timeout_seconds: float | None = None) -> dict:
         self.jobs.append(job)
+        self.time_limits.append(timeout_seconds)
+        time.sleep(self.slice_seconds)
         if self.failure:
             raise EngineError(self.failure)
         write_project(job.work_dir / job.output_name, objects=self.objects, gcode_by_plate=self.gcode_by_plate,
                       skipped=self.skipped)
         return {"return_code": 0}
 
-    def mesh_info(self, model: Path, work_dir: Path) -> list[dict]:
+    def mesh_info(self, model: Path, work_dir: Path, timeout_seconds: float | None = None) -> list[dict]:
+        self.time_limits.append(timeout_seconds)
         return [{"size_mm": {"x": 20.0, "y": 20.0, "z": 20.0}}]
 
 
@@ -97,7 +106,7 @@ def test_the_slicer_is_given_resolved_presets_never_the_shipped_files(setup):
     tools, engine, _, _ = setup
     seen = {}
 
-    def capture(job: SliceJob) -> dict:
+    def capture(job: SliceJob, timeout_seconds: float | None = None) -> dict:
         seen["printer"], seen["process"] = (json.loads(path.read_text(encoding="utf-8")) for path in job.settings_files)
         (seen["filament"],) = (json.loads(path.read_text(encoding="utf-8")) for path in job.filament_files)
         return FakeEngine.slice(engine, job)
@@ -271,7 +280,6 @@ def test_a_project_is_checked_against_its_own_settings(project_setup):
     (dict(plate=0), "plate must be one of"),
     (dict(plate=True), "plate must be one of"),
     (dict(plate=1, only_objects=["lid.stl"]), "plate 1 has no object named"),
-    (dict(plate=1, printer=PRINTER), "sliced with the settings it carries"),
     (dict(plate=1, bed_type=BED_TYPE), "sliced with the settings it carries"),
 ])
 def test_a_bad_project_request_is_refused_before_the_slicer_runs(project_setup, arguments, message):
@@ -281,10 +289,111 @@ def test_a_bad_project_request_is_refused_before_the_slicer_runs(project_setup, 
     assert engine.jobs == []
 
 
+def test_a_project_can_be_held_to_a_printer_preset(project_setup):
+    # A project that declares a bed larger than the real printer's passes against its own settings.
+    # Given `printer`, its printable area, height and model are what the slice is held to instead.
+    tools, engine, files = project_setup
+    large = {**PROJECT_SETTINGS, "printable_area": ["0x0", "400x0", "400x400", "0x400"]}
+    write_project(files / "large.3mf", settings=large)
+    objects = {47: (300.0, 300.0, 20.0), 58: (123.0, 112.0, 10.0)}
+    engine.gcode_by_plate = {1: gcode_text(printable_area="0x0,400x0,400x400,0x400", objects=objects)}
+    assert tools.slice_model(["large.3mf"], plate=1)["verification"]["passed"] is True
+    with pytest.raises(ToolError, match="printable area") as refused:
+        tools.slice_model(["large.3mf"], plate=1, printer=PRINTER, output_name="held.gcode.3mf")
+    assert "the G-code was made for a printable area of" in str(refused.value)
+    assert not (files / "held.gcode.3mf").exists()
+    assert engine.jobs[-1].settings_files == []                   # the project's own settings slice it
+
+
+def test_slice_model_says_a_project_is_verified_against_its_own_settings_unless_printer_is_given():
+    doc = " ".join(SlicerTools.slice_model.__doc__.split())
+    assert "verified against the settings it carries" in doc and "`printer`" in doc
+
+
 def test_only_objects_is_refused_for_models(setup):
     tools, _, _, _ = setup
     with pytest.raises(ToolError, match="only_objects selects objects of a project plate"):
         tools.slice_model(["cube.stl"], only_objects=["cube.stl"], **MODEL_REQUEST)
+
+
+# --- one deadline for the whole call -------------------------------------------------------------------
+
+def _budget_tools(setup, monkeypatch, call_seconds: float) -> SlicerTools:
+    tools, engine, files, work = setup
+    monkeypatch.setattr(tools_module, "MIN_RUN_SECONDS", 0.05)
+    return SlicerTools(tools._library, engine, tools._files, work, call_seconds=call_seconds)
+
+
+def test_every_slicer_run_gets_what_is_left_of_the_calls_budget(setup, monkeypatch):
+    # The gateway gives a whole tool call 900 seconds (plugin.yaml); the server must finish inside
+    # that, so each run of the slicer gets the time left, not a fresh budget of its own.
+    _, engine, _, _ = setup
+    tools = _budget_tools(setup, monkeypatch, call_seconds=100)
+    tools.slice_model(["cube.stl"], **MODEL_REQUEST)
+    assert len(engine.time_limits) == 2 and all(limit is not None for limit in engine.time_limits)
+    assert 0 < engine.time_limits[1] <= engine.time_limits[0] <= 100
+
+
+def test_a_call_that_waits_behind_another_job_for_its_whole_budget_is_refused(setup, monkeypatch):
+    _, engine, files, _ = setup
+    tools = _budget_tools(setup, monkeypatch, call_seconds=0.5)
+    tools._one_job.acquire()                                   # another call's slice is running
+    try:
+        started = time.monotonic()
+        with pytest.raises(ToolError, match="another job held the slicer"):
+            tools.slice_model(["cube.stl"], **MODEL_REQUEST)
+        assert time.monotonic() - started < 5
+    finally:
+        tools._one_job.release()
+    assert engine.jobs == [] and not (files / "cube.gcode.3mf").exists()
+
+
+def test_a_slice_that_ends_after_the_calls_deadline_is_not_written(setup, monkeypatch):
+    # The gateway has given up on the call by then: a file written now would surprise a retry.
+    _, engine, files, _ = setup
+    tools = _budget_tools(setup, monkeypatch, call_seconds=0.6)
+    engine.slice_seconds = 0.8
+    with pytest.raises(ToolError, match="after this call's .* second budget"):
+        tools.slice_model(["cube.stl"], **MODEL_REQUEST)
+    assert not (files / "cube.gcode.3mf").exists()
+
+
+def test_a_call_whose_budget_is_used_up_runs_no_slicer(setup, monkeypatch):
+    _, engine, _, _ = setup
+    tools = _budget_tools(setup, monkeypatch, call_seconds=0.5)
+    monkeypatch.setattr(tools_module, "MIN_RUN_SECONDS", 1.0)
+    with pytest.raises(ToolError, match="budget is used up"):
+        tools.slice_model(["cube.stl"], **MODEL_REQUEST)
+    assert engine.jobs == []
+
+
+def test_the_call_budget_ends_inside_the_gateways_timeout():
+    config = load_config({})
+    assert config.timeout_seconds <= config.call_seconds < 900
+
+
+# --- the shared folder must take writes ---------------------------------------------------------------
+
+def test_a_shared_folder_the_server_cannot_write_is_named_with_the_fix_before_slicing(setup, monkeypatch):
+    tools, engine, files, _ = setup
+    monkeypatch.setattr(tools._files, "writable_problem",
+                        lambda: "the shared files folder /files is not writable (Permission denied)")
+    with pytest.raises(ToolError) as refused:
+        tools.slice_model(["cube.stl"], **MODEL_REQUEST)
+    message = str(refused.value)
+    assert "<DATA_PATH>/bambu-printer" in message and "chown 1000:1000" in message
+    assert engine.jobs == []
+
+
+def test_the_file_store_reports_a_folder_that_takes_no_writes(tmp_path):
+    assert FileStore(tmp_path, 1).writable_problem() is None
+    problem = FileStore(tmp_path / "missing", 1).writable_problem()
+    assert problem and "missing" in problem and "not writable" in problem
+
+
+def test_the_server_logs_the_folder_problem_at_start():
+    server = (SERVICE / "server.py").read_text(encoding="utf-8")
+    assert "writable_problem()" in server[:server.index("@mcp.custom_route")]
 
 
 # --- files ------------------------------------------------------------------------------------------
@@ -449,7 +558,8 @@ def _script_engine(tmp_path, script: str, timeout_seconds: int = 30) -> SlicerEn
     program.write_text(script, encoding="utf-8")
     engine = SlicerEngine(Path(sys.executable), timeout_seconds)
     run = engine._run
-    engine._run = lambda arguments, work_dir: run([str(program), *arguments], work_dir)
+    engine._run = lambda arguments, work_dir, timeout_seconds=None: run([str(program), *arguments], work_dir,
+                                                                          timeout_seconds)
     return engine
 
 
@@ -479,6 +589,32 @@ def test_the_engine_refuses_a_success_that_wrote_no_file(tmp_path):
 def test_the_engine_stops_a_slicer_that_runs_out_of_time(tmp_path):
     with pytest.raises(EngineError, match="did not finish within 1 seconds"):
         _script_engine(tmp_path, "import time\ntime.sleep(60)\n", timeout_seconds=1).slice(_job(tmp_path))
+
+
+def test_a_run_is_given_the_lower_of_its_own_ceiling_and_the_time_left(tmp_path):
+    with pytest.raises(EngineError, match="did not finish within 1 seconds"):
+        _script_engine(tmp_path, "import time\ntime.sleep(60)\n", timeout_seconds=30).slice(_job(tmp_path),
+                                                                                            timeout_seconds=1)
+
+
+def test_a_process_that_escapes_the_time_limit_holding_the_slicers_output_cannot_wedge_the_engine(tmp_path):
+    pid_file = tmp_path / "escaped.pid"
+    script = ("import subprocess, sys, time\n"
+              "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)\n"
+              f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+              "time.sleep(60)\n")
+    started = time.monotonic()
+    try:
+        with pytest.raises(EngineError, match="did not finish within 1 seconds"):
+            _script_engine(tmp_path, script, timeout_seconds=1).slice(_job(tmp_path))
+        elapsed = time.monotonic() - started
+    finally:
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGTERM)
+            except OSError:
+                pass
+    assert elapsed < 1 + engine_module.POST_KILL_GRACE_SECONDS + 10, elapsed
 
 
 def test_the_engine_reports_a_slicer_that_cannot_be_started(tmp_path):

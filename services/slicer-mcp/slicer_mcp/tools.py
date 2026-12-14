@@ -6,12 +6,14 @@ and a slice that fails that check is an error with the reasons, not a file.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import shutil
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -26,20 +28,59 @@ DEFAULT_VENDOR = "BBL"
 MAX_MODEL_FILES = 32
 MAX_LISTED_PRESETS = 200
 SHARED_FILE_MODE = 0o644
+# A slicer run is not started with less time than this left of the call's budget.
+MIN_RUN_SECONDS = 5
+# What to do when the shared folder takes no writes (README.md, "Enable it").
+FOLDER_FIX = ("create <DATA_PATH>/bambu-printer on the host and make it writable by uid 1000 "
+              "(`sudo chown 1000:1000 <DATA_PATH>/bambu-printer`), then try again")
 
 
 class ToolError(Exception):
     """A request the server refuses, or a slice that failed. The message is for the agent."""
 
 
+class CallDeadline:
+    """The one deadline of a whole tool call. The gateway stops waiting for a call after the
+    manifest's `timeout`; the server must be done (or have given up) before that, so every wait
+    and every slicer run of the call comes out of one budget."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self._ends = time.monotonic() + seconds
+
+    def remaining(self) -> float:
+        return self._ends - time.monotonic()
+
+    def budget_for(self, what: str) -> float:
+        """The time left for one step; a ToolError when too little is left to start it."""
+        left = self.remaining()
+        if left < MIN_RUN_SECONDS:
+            raise ToolError(f"this call's {self.seconds:.0f} second budget is used up before {what}: "
+                            "nothing was written, try again")
+        return left
+
+
 class SlicerTools:
-    def __init__(self, library: PresetLibrary, engine: SlicerEngine, files: FileStore, work_root: Path) -> None:
+    def __init__(self, library: PresetLibrary, engine: SlicerEngine, files: FileStore, work_root: Path,
+                 call_seconds: float = 840) -> None:
         self._library = library
         self._engine = engine
         self._files = files
         self._work_root = Path(work_root)
+        self._call_seconds = call_seconds
         # One slicer process at a time: the container has one CPU and a fixed memory ceiling.
         self._one_job = threading.Lock()
+
+    @contextlib.contextmanager
+    def _job(self, deadline: CallDeadline):
+        """Hold the slicer for one call, waiting for it no longer than the call's budget allows."""
+        if not self._one_job.acquire(timeout=max(0.0, deadline.remaining())):
+            raise ToolError(f"another job held the slicer for this call's whole {deadline.seconds:.0f} second "
+                            "budget: try again later")
+        try:
+            yield
+        finally:
+            self._one_job.release()
 
     # --- inspect ------------------------------------------------------------------------------------
 
@@ -49,14 +90,16 @@ class SlicerTools:
         for a Bambu Studio project (.3mf with plates), its objects, plates (with the plate numbers
         slice_model takes), which plates are already sliced, and a summary of its embedded
         settings. Changes nothing."""
+        deadline = CallDeadline(self._call_seconds)
         model = self._input(path)
         report: dict[str, Any] = {"path": self._files.relative(model), "bytes": model.stat().st_size}
         if model.name.lower().endswith(".3mf"):
             report.update(self._guarded(project.describe, model))
         else:
             report["kind"] = "model"
-        with self._one_job, tempfile.TemporaryDirectory(dir=self._work_root) as work_dir:
-            report["meshes"] = self._guarded(self._engine.mesh_info, model, Path(work_dir))
+        with self._job(deadline), tempfile.TemporaryDirectory(dir=self._work_root) as work_dir:
+            report["meshes"] = self._guarded(self._engine.mesh_info, model, Path(work_dir),
+                                             deadline.budget_for("measuring the model"))
         return report
 
     # --- presets ------------------------------------------------------------------------------------
@@ -97,26 +140,36 @@ class SlicerTools:
         models must fit one plate and print with the one filament. Project: `files` is one Bambu
         Studio project (.3mf with plates), sliced with the settings it carries; give `plate` (see
         inspect_model) and optionally `only_objects` (names of the plate's objects to print, the
-        rest are skipped); presets, bed_type, arrange and orient are refused.
+        rest are skipped); process, filament, bed_type, arrange and orient are refused. A project
+        is verified against the settings it carries, so a project that declares a larger bed than
+        the real printer's passes; give `printer` (a printer preset name) to hold the result to
+        that printer's model, printable area and height instead (it does not change the slice).
 
         The result holds the file's path and a `verification` summary computed from the G-code
         itself: objects, extrusion bounds against the printable and excluded areas, temperatures,
         printer model, layers, time, filament. A slice that fails verification is an error that
         lists the reasons, and no file is written. The printer plugin's upload_file takes the
-        returned `path` and `filename` as they are."""
+        returned `path` and `filename` as they are. The whole call has one time budget, inside the
+        gateway's timeout: a slice that would end after it is stopped or not written."""
+        deadline = CallDeadline(self._call_seconds)
         if not isinstance(files, list) or not files or len(files) > MAX_MODEL_FILES:
             raise ToolError(f"files must list 1 to {MAX_MODEL_FILES} paths in the shared files folder")
         inputs = [self._input(path) for path in files]
         output = self._guarded(self._files.output_file, output_name or default_output_name(inputs[0]))
         is_project = self._is_project(inputs)
-        with self._one_job, tempfile.TemporaryDirectory(dir=self._work_root) as work_dir:
+        if is_project and (process or filament or bed_type):
+            raise ToolError("a project is sliced with the settings it carries: leave process, filament and "
+                            "bed_type empty (to use other presets, slice its models instead)")
+        folder_problem = self._files.writable_problem()
+        if folder_problem:
+            raise ToolError(f"{folder_problem}: {FOLDER_FIX}")
+        with self._job(deadline), tempfile.TemporaryDirectory(dir=self._work_root) as work_dir:
             work = Path(work_dir)
             object_count = None
             if is_project:
-                if printer or process or filament or bed_type:
-                    raise ToolError("a project is sliced with the settings it carries: leave printer, process, "
-                                    "filament and bed_type empty (to use other presets, slice its models instead)")
                 job, expected, plate_number = self._project_job(inputs[0], plate, only_objects, work, output.name)
+                if printer:
+                    self._hold_to_printer(expected, vendor, printer)
             else:
                 if only_objects:
                     raise ToolError("only_objects selects objects of a project plate; for models, list only the "
@@ -126,13 +179,18 @@ class SlicerTools:
                 plate_number = 1
                 # What the slicer itself counts in the inputs: a part it drops while slicing
                 # shows up as a difference.
-                object_count = sum(len(self._guarded(self._engine.mesh_info, model, work)) for model in inputs)
-            self._guarded(self._engine.slice, job)
+                object_count = sum(len(self._guarded(self._engine.mesh_info, model, work,
+                                                     deadline.budget_for(f"measuring {model.name}")))
+                                   for model in inputs)
+            self._guarded(self._engine.slice, job, deadline.budget_for("slicing"))
             sliced = work / output.name
             summary = self._verify(sliced, plate_number, expected, object_count=object_count)
             if not summary["passed"]:
                 raise ToolError("the slice failed verification and no file was written: "
                                 + json.dumps({"failures": summary["failures"], "verification": summary}))
+            if deadline.remaining() <= 0:
+                raise ToolError(f"the slice finished after this call's {deadline.seconds:.0f} second budget, when "
+                                "the gateway had stopped waiting for it, so it was not written: try again")
             self._publish(sliced, output)
         return {"path": self._files.relative(output), "filename": output.name, "plate": plate_number,
                 "bytes": output.stat().st_size, "sha256": _sha256(output), "verification": summary}
@@ -213,12 +271,16 @@ class SlicerTools:
             raise ToolError(f"plate must be one of the sliced plates: {available}")
         expected = gcode.expectation_from_settings(settings)
         if printer:
-            selected = gcode.expectation_from_settings(self._guarded(self._library.full_preset, "printer", vendor,
-                                                                     printer))
-            expected.printer_model, expected.printable_area = selected.printer_model, selected.printable_area
-            expected.printable_height = selected.printable_height
+            self._hold_to_printer(expected, vendor, printer)
         return {"path": self._files.relative(sliced), "plate": plate,
                 "verification": self._verify(sliced, plate, expected)}
+
+    def _hold_to_printer(self, expected: gcode.Expectation, vendor: str, printer: str) -> None:
+        """Verify against a printer preset's model, printable area and height instead of the
+        settings stored in the file."""
+        selected = gcode.expectation_from_settings(self._guarded(self._library.full_preset, "printer", vendor, printer))
+        expected.printer_model, expected.printable_area = selected.printer_model, selected.printable_area
+        expected.printable_height = selected.printable_height
 
     def _verify(self, sliced: Path, plate: int, expected: gcode.Expectation,
                 object_count: int | None = None) -> dict:

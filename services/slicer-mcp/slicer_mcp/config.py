@@ -24,6 +24,7 @@ class Config:
     binary: Path
     profiles_dir: Path
     timeout_seconds: int     # one slicer run
+    call_seconds: int        # one whole tool call, waiting for the slicer included
     max_input_bytes: int     # one model file
 
 
@@ -34,6 +35,8 @@ def load_config(env: Mapping[str, str]) -> Config:
         binary=Path(env.get("SLICER_BINARY", f"{SLICER_HOME}/bin/bambu-studio")),
         profiles_dir=Path(env.get("SLICER_PROFILES_DIR", f"{SLICER_HOME}/resources/profiles")),
         timeout_seconds=_positive(env, "SLICER_TIMEOUT_SECONDS", 600),
+        # Inside the gateway's 900 second timeout for a call (plugin.yaml), with a minute to spare.
+        call_seconds=_positive(env, "SLICER_CALL_SECONDS", 840),
         max_input_bytes=_positive(env, "SLICER_MAX_INPUT_BYTES", 256 * 1024 * 1024),
     )
 
@@ -49,4 +52,5 @@ def _positive(env: Mapping[str, str], name: str, default: int) -> int:
 
 def build_tools(config: Config) -> SlicerTools:
     return SlicerTools(PresetLibrary(config.profiles_dir), SlicerEngine(config.binary, config.timeout_seconds),
-                       FileStore(config.files_dir, config.max_input_bytes), config.work_dir)
+                       FileStore(config.files_dir, config.max_input_bytes), config.work_dir,
+                       call_seconds=config.call_seconds)

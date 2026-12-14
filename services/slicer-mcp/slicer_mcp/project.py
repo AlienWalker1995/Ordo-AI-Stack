@@ -102,6 +102,15 @@ def read_settings(archive: zipfile.ZipFile) -> dict[str, Any]:
     return settings
 
 
+def _whole_number(text: str | None, what: str) -> int:
+    """An XML attribute that must be a whole number. The file is untrusted: anything else is a
+    ProjectError, never an internal error."""
+    try:
+        return int(text or "0")
+    except ValueError:
+        raise ProjectError(f"{what} is not a number: {text!r}") from None
+
+
 def _metadata(element: ElementTree.Element) -> dict[str, str]:
     """The `<metadata key=... value=.../>` children of an element."""
     return {child.get("key", ""): child.get("value", "") for child in element.findall("metadata") if child.get("key")}
@@ -112,22 +121,24 @@ def read_plates(archive: zipfile.ZipFile) -> tuple[dict[int, dict[str, Any]], li
     root = _xml(archive, MODEL_SETTINGS)
     objects: dict[int, dict[str, Any]] = {}
     for element in root.findall("object"):
-        object_id = int(element.get("id", "0"))
+        object_id = _whole_number(element.get("id"), f"{MODEL_SETTINGS}: an object id")
         metadata = _metadata(element)
         faces = [child.get("face_count") for child in element.findall("metadata") if child.get("face_count")]
         objects[object_id] = {"id": object_id, "name": metadata.get("name", ""),
                               "extruder": metadata.get("extruder", ""),
-                              "face_count": int(faces[0]) if faces else None}
+                              "face_count": _whole_number(faces[0], f"{MODEL_SETTINGS}: a face count") if faces
+                              else None}
     plates = []
     for element in root.findall("plate"):
         metadata = _metadata(element)
         instances = []
         for instance in element.findall("model_instance"):
             fields = _metadata(instance)
-            object_id = int(fields.get("object_id", "0"))
-            instances.append({"object_id": object_id, "identify_id": int(fields.get("identify_id", "0")),
+            object_id = _whole_number(fields.get("object_id"), f"{MODEL_SETTINGS}: a plate's object id")
+            identify_id = _whole_number(fields.get("identify_id"), f"{MODEL_SETTINGS}: a plate's identify id")
+            instances.append({"object_id": object_id, "identify_id": identify_id,
                               "name": objects.get(object_id, {}).get("name", "")})
-        plates.append({"plate": int(metadata.get("plater_id", "0")), "name": metadata.get("plater_name", ""),
+        plates.append({"plate": _whole_number(metadata.get("plater_id"), f"{MODEL_SETTINGS}: a plate number"), "name": metadata.get("plater_name", ""),
                        "objects": instances})
     return objects, plates
 
@@ -137,9 +148,12 @@ def read_placements(archive: zipfile.ZipFile) -> dict[int, dict[str, Any]]:
     root = _xml(archive, BUILD_MODEL)
     placements: dict[int, dict[str, Any]] = {}
     for item in root.findall(f"{_CORE_NAMESPACE}build/{_CORE_NAMESPACE}item"):
-        numbers = [float(number) for number in item.get("transform", "").split()]
+        try:
+            numbers = [float(number) for number in item.get("transform", "").split()]
+        except ValueError:
+            raise ProjectError(f"{BUILD_MODEL}: a transform is not a number: {item.get('transform')!r}") from None
         position = numbers[9:12] if len(numbers) == 12 else [0.0, 0.0, 0.0]
-        placements[int(item.get("objectid", "0"))] = {
+        placements[_whole_number(item.get("objectid"), f"{BUILD_MODEL}: an object id")] = {
             "position_mm": {"x": position[0], "y": position[1], "z": position[2]},
             "printable": item.get("printable", "1") != "0"}
     return placements
@@ -199,7 +213,7 @@ def printed_objects(archive: zipfile.ZipFile, plate: int) -> dict[int, str]:
     for element in root.findall("plate"):
         if _metadata(element).get("index") != str(plate):
             continue
-        return {int(item.get("identify_id", "0")): item.get("name", "")
+        return {_whole_number(item.get("identify_id"), f"{SLICE_INFO}: an identify id"): item.get("name", "")
                 for item in element.findall("object") if item.get("skipped", "false") != "true"}
     raise ProjectError(f"{SLICE_INFO} does not describe plate {plate}")
 

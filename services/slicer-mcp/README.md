@@ -31,10 +31,12 @@ stack's data folders use). Create it, and on Linux make it writable by that uid:
 mkdir -p "$DATA_PATH/bambu-printer" && sudo chown 1000:1000 "$DATA_PATH/bambu-printer"
 ```
 
-Until it is writable every slice fails. The server's `/healthz` answers 503 and names the
+Until it is writable, `slice_model` refuses before slicing with a message that names the folder
+and this fix, and the server logs the same at start. Its `/healthz` answers 503 and names the
 problem (`docker exec <container> python3 -c "import urllib.request;
 print(urllib.request.urlopen('http://localhost:9000/healthz').read())"`); the container's own
-health probe is the default MCP probe, which checks only that the server answers.
+health probe is the default MCP probe, which checks only that the server answers (the stack
+gives a plugin no probe of its own).
 
 ## Files, and the handoff to the printer plugin
 
@@ -63,8 +65,15 @@ it, collect the file from the folder.
 | `slice_model` | Slices models (with a printer, process and filament preset and a bed type; optional arrange and orient) or one plate of a project (optionally only some of its objects) and verifies the result | one `.gcode.3mf` |
 | `verify_sliced_file` | Runs the same verification on an existing sliced file, optionally against a printer preset | nothing |
 
-One slice runs at a time and is stopped after 10 minutes. All models of one call must fit one
-plate and print with one filament.
+One slice runs at a time. A whole call, waiting for another slice included, gets 14 minutes
+(`SLICER_CALL_SECONDS`, 840), inside the gateway's 15 minute timeout for the call; each run of
+the slicer gets what is left of that, and at most 10 minutes (`SLICER_TIMEOUT_SECONDS`). A call
+that cannot start in time, or a slice that ends after the deadline, is an error and writes no
+file. All models of one call must fit one plate and print with one filament.
+
+A project is verified against the settings it carries. A project that declares a larger bed than
+the real printer's passes that check; give `slice_model` a `printer` preset to hold the result to
+that printer's model, printable area and height instead (it does not change the slice).
 
 ### Verification
 
@@ -157,7 +166,7 @@ presets have been sliced and verified.
 - **G-code is read line by line** from a sliced file, so a G-code part that unpacks far larger than
   the container's memory cannot exhaust it; a line longer than 1 MiB is refused.
 
-A model that needs more than 2 GB or 10 minutes to slice fails with an error. Both ceilings are
+A model that needs more than 2 GB, or more time than the call's budget leaves, fails with an error. Both ceilings are
 deliberate; raising the memory one means changing the render's MCP limit for every server.
 
 ## What was checked, and what was not

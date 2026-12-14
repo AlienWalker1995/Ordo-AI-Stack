@@ -152,6 +152,24 @@ def test_a_gcode_line_longer_than_its_ceiling_is_refused(tmp_path):
             pass
 
 
+@pytest.mark.parametrize("part, xml", [
+    (project.MODEL_SETTINGS, b'<config><object id="x"><metadata key="name" value="a.stl"/></object></config>'),
+    (project.MODEL_SETTINGS, b'<config><object id="2"><metadata face_count="many"/></object></config>'),
+    (project.MODEL_SETTINGS, b'<config><plate><metadata key="plater_id" value="one"/></plate></config>'),
+    (project.MODEL_SETTINGS, b'<config><plate><metadata key="plater_id" value="1"/><model_instance>'
+                             b'<metadata key="object_id" value="2"/><metadata key="identify_id" value="?"/>'
+                             b'</model_instance></plate></config>'),
+    (project.BUILD_MODEL, b'<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><build>'
+                          b'<item objectid="2" transform="1 0 0 0 1 0 0 0 1 x y z"/></build></model>'),
+    (project.BUILD_MODEL, b'<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><build>'
+                          b'<item objectid="two"/></build></model>'),
+])
+def test_a_number_in_the_xml_that_is_not_a_number_is_refused_as_a_bad_file(tmp_path, part, xml):
+    path = write_project(tmp_path / "parts.3mf", extra_parts={part: xml})
+    with pytest.raises(project.ProjectError, match="not a number"):
+        project.describe(path)
+
+
 def test_settings_that_are_not_json_are_refused(tmp_path):
     path = write_project(tmp_path / "parts.3mf", extra_parts={project.PROJECT_SETTINGS: b"not json"})
     with pytest.raises(project.ProjectError, match="not valid JSON"):

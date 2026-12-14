@@ -85,10 +85,13 @@ def test_enabled_it_is_registered_with_the_gateway_like_every_mcp_server():
     }
 
 
-def test_the_gateway_waits_longer_than_the_server_lets_a_slice_run():
+def test_the_gateway_waits_longer_than_the_server_lets_a_whole_call_run():
+    # One call (waiting for the slicer and every slicer run included) ends inside the gateway's
+    # timeout, so the gateway never gives up on a call the server is still working on.
     config = (SERVICE_DIR / "slicer_mcp" / "config.py").read_text(encoding="utf-8")
     slice_ceiling = int(re.search(r'"SLICER_TIMEOUT_SECONDS", (\d+)\)', config).group(1))
-    assert slice_ceiling < REGISTRY.get(PLUGIN).mcp.timeout
+    call_budget = int(re.search(r'"SLICER_CALL_SECONDS", (\d+)\)', config).group(1))
+    assert slice_ceiling <= call_budget < REGISTRY.get(PLUGIN).mcp.timeout
 
 
 # --- the image: pinned ------------------------------------------------------------------------------

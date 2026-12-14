@@ -15,7 +15,8 @@ import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from slicer_mcp.config import build_tools, load_config
-from slicer_mcp.tools import TOOL_NAMES
+from slicer_mcp.files import FileStore
+from slicer_mcp.tools import FOLDER_FIX, TOOL_NAMES
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -23,6 +24,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 
 config = load_config(os.environ)
 tools = build_tools(config)
+# The shared folder is bind-mounted from the host and nothing in the stack creates it. Say so at
+# once, in the log, rather than on the first slice.
+folder_problem = FileStore(config.files_dir, config.max_input_bytes).writable_problem()
+if folder_problem:
+    logging.getLogger("slicer").error("%s: %s", folder_problem, FOLDER_FIX)
 
 # Stateless streamable HTTP on 0.0.0.0:9000 (/mcp). LiteLLM's outbound MCP client opens a fresh
 # session per operation (BerriAI/litellm #25128), so the server must not depend on session state.
