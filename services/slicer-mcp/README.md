@@ -44,7 +44,7 @@ Three things see the same folder, so a sliced file needs no copy between them:
 |---|---|---|
 | The agent | `/workspace/data/bambu-printer` | read and write: it puts models here |
 | `slicer-mcp` | `/files` | read and write: models in, sliced files out |
-| [`bambu-printer-mcp`](../bambu-printer-mcp/README.md) | `/files` | read-only: its `upload_file` sends a file from here to the printer |
+| `bambu-printer-mcp` | `/files` | read-only: its `upload_file` sends a file from here to the printer |
 
 `slice_model` writes `<name>.gcode.3mf` at the top of the folder and returns its `path` and
 `filename`. Those are what the printer plugin's `upload_file(filename, path)` takes, and the name
