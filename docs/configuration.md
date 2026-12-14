@@ -417,7 +417,8 @@ and emits the results into `.env` as `LOCAL_INPUT_COST_PER_TOKEN` / `LOCAL_OUTPU
 
 An MCP server is declared as a `kind: mcp` plugin manifest at `services/<id>/plugin.yaml`, with an
 `mcp:` block: `transport: http`, `image` or `url`, `port`, `path`, `network: internal|stack`, `env`,
-`secrets`, `volumes`, `timeout`, `auth`, `allowed_tools`, `tools`. See
+`secrets`, `volumes`, `timeout`, `auth`, `allowed_tools`, `tools`, `healthcheck`, `secret_files`,
+`hardened`. See
 [services/model-gateway/README.md](../services/model-gateway/README.md).
 
 Enabled servers render as compose services `mcp-<server_id>` on the internal `ordo-mcp-net`
@@ -447,6 +448,18 @@ README names the exact token permissions or OAuth scopes to grant.
 A manifest's `auth: {type: bearer_token|api_key, secret: <KEY>}` is the credential LiteLLM
 presents to that server. The key is required in the secret store while the plugin is enabled and
 reaches `model-gateway` as a read-only file, never as a rendered value.
+
+`hardened: true` in a manifest's `mcp:` block adds a read-only root filesystem (with a tmpfs at
+`/tmp`), drops every Linux capability and caps the container at 256 processes, on top of what
+every MCP service gets (`no-new-privileges`, 1 CPU, 2 GB). It is opt-in because the image must be
+built for it: it may write only to its declared volumes.
+
+The opt-in [`slicer-mcp`](../services/slicer-mcp/README.md) plugin (server `slicer`, a first-party
+container, `hardened`) turns 3D models and Bambu Studio projects into print files with a pinned
+Bambu Studio release, and returns a file only when the G-code in it passes verification (printable
+area, excluded areas, temperatures, objects). It needs no secret and no site key, and it has no
+route out: `network: internal`. It reads and writes one host folder, `<DATA_PATH>/bambu-printer`,
+which must be writable by uid 1000.
 
 Enable or disable a server by editing `ordo.yaml`'s `plugins:` list (or through ops-controller's
 `POST /plugins/{id}/...`, which edits the same file). A toggle there is applied by ops-controller:

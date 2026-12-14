@@ -374,7 +374,7 @@ def _restart_policy(service: str, raw: Any) -> str:
 
 _MCP_ALLOWED_KEYS = frozenset({
     "server_id", "image", "url", "transport", "port", "path", "network", "command", "env", "volumes",
-    "depends_on", "timeout", "auth", "allowed_tools", "tools", "healthcheck", "secret_files",
+    "depends_on", "timeout", "auth", "allowed_tools", "tools", "healthcheck", "secret_files", "hardened",
 })
 
 
@@ -404,6 +404,11 @@ class McpSpec:
     healthcheck: dict[str, Any] = dataclasses.field(default_factory=dict)
     # Secrets the server reads from a file (see PluginService.secret_files).
     secret_files: tuple[SecretFileRef, ...] = ()
+    # `hardened: true` adds the lockdown a server opts into, rendered in one place (compose.py): a
+    # read-only root filesystem with a tmpfs at /tmp, every Linux capability dropped and a process
+    # ceiling, on top of what every MCP service already gets (no-new-privileges, 1 CPU / 2 GB).
+    # Opt-in because an image has to be built for it: it may write only to its declared volumes.
+    hardened: bool = False
 
     @classmethod
     def from_dict(cls, d: dict[str, Any], plugin_id: str) -> McpSpec:
@@ -446,6 +451,11 @@ class McpSpec:
                              "reserves for itself; give the server's credential a dedicated name")
         if url and d.get("secret_files"):
             raise ValueError(f"{prefix}: a hosted (`url`) server has no container to mount `secret_files` into")
+        hardened = d.get("hardened", False)
+        if not isinstance(hardened, bool):
+            raise ValueError(f"{prefix}: hardened must be true or false (got {hardened!r})")
+        if url and hardened:
+            raise ValueError(f"{prefix}: a hosted (`url`) server has no container to harden")
         timeout = int(d.get("timeout", 60) or 60)
         if timeout <= 0:
             raise ValueError(f"{prefix}: timeout must be a positive number of seconds")
@@ -462,6 +472,7 @@ class McpSpec:
             tools=tuple(str(t) for t in (d.get("tools", []) or [])),
             healthcheck=healthcheck,
             secret_files=parse_secret_files(prefix, d.get("secret_files"), explicit_env=d.get("env") or {}),
+            hardened=hardened,
         )
 
     @property
