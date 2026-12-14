@@ -374,7 +374,7 @@ def _restart_policy(service: str, raw: Any) -> str:
 
 _MCP_ALLOWED_KEYS = frozenset({
     "server_id", "image", "url", "transport", "port", "path", "network", "command", "env", "volumes",
-    "depends_on", "timeout", "auth", "allowed_tools", "tools", "healthcheck", "secret_files",
+    "depends_on", "timeout", "auth", "allowed_tools", "tools", "healthcheck", "secret_files", "hardened",
 })
 
 
@@ -391,7 +391,9 @@ class McpSpec:
     transport: str = "http"
     port: int = 0
     path: str = "/mcp"
-    network: str = "internal"        # internal: <project>-mcp-net only | stack: + <project>-net
+    # internal: <project>-mcp-net only | stack: + <project>-net | isolated: a network of its own,
+    # shared with model-gateway alone (no other MCP server on it)
+    network: str = "internal"
     command: tuple[str, ...] = ()
     env: dict[str, str] = dataclasses.field(default_factory=dict)
     volumes: tuple[str, ...] = ()
@@ -404,6 +406,11 @@ class McpSpec:
     healthcheck: dict[str, Any] = dataclasses.field(default_factory=dict)
     # Secrets the server reads from a file (see PluginService.secret_files).
     secret_files: tuple[SecretFileRef, ...] = ()
+    # `hardened: true` adds the lockdown a server opts into, rendered in one place (compose.py): a
+    # read-only root filesystem with a tmpfs at /tmp, every Linux capability dropped and a process
+    # ceiling, on top of what every MCP service already gets (no-new-privileges, 1 CPU / 2 GB).
+    # Opt-in because an image has to be built for it: it may write only to its declared volumes.
+    hardened: bool = False
 
     @classmethod
     def from_dict(cls, d: dict[str, Any], plugin_id: str) -> McpSpec:
@@ -428,8 +435,8 @@ class McpSpec:
         # for an image-backed server. A manifest healthcheck stays available as an OVERRIDE, for an
         # image that cannot run the default probe (searxng-mcp ships node, not python3).
         network = str(d.get("network", "internal") or "internal")
-        if network not in ("internal", "stack"):
-            raise ValueError(f"{prefix}: `network` must be internal or stack (got {network!r})")
+        if network not in ("internal", "stack", "isolated"):
+            raise ValueError(f"{prefix}: `network` must be internal, stack or isolated (got {network!r})")
         auth = dict(d.get("auth", {}) or {})
         auth_type = str(auth.get("type", "") or "")
         auth_secret = str(auth.get("secret", "") or "")
@@ -446,6 +453,11 @@ class McpSpec:
                              "reserves for itself; give the server's credential a dedicated name")
         if url and d.get("secret_files"):
             raise ValueError(f"{prefix}: a hosted (`url`) server has no container to mount `secret_files` into")
+        hardened = d.get("hardened", False)
+        if not isinstance(hardened, bool):
+            raise ValueError(f"{prefix}: hardened must be true or false (got {hardened!r})")
+        if url and hardened:
+            raise ValueError(f"{prefix}: a hosted (`url`) server has no container to harden")
         timeout = int(d.get("timeout", 60) or 60)
         if timeout <= 0:
             raise ValueError(f"{prefix}: timeout must be a positive number of seconds")
@@ -462,6 +474,7 @@ class McpSpec:
             tools=tuple(str(t) for t in (d.get("tools", []) or [])),
             healthcheck=healthcheck,
             secret_files=parse_secret_files(prefix, d.get("secret_files"), explicit_env=d.get("env") or {}),
+            hardened=hardened,
         )
 
     @property

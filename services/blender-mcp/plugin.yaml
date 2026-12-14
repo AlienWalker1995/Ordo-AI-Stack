@@ -1,0 +1,54 @@
+# Plugin manifest - data-only. Declares the Blender MCP server: a compose service `mcp-blender` on
+# an internal network of its own, registered with LiteLLM's MCP gateway (its tools reach Hermes as
+# `gateway__blender-<tool>`). Operator guide: README.md in this directory.
+#
+# OPT-IN (`default: false`): `plugins: auto` never enables it. Its `run_script` tool runs Python an
+# agent wrote inside Blender, which is ARBITRARY CODE EXECUTION in this container: read SECURITY.md
+# and README.md before enabling it. It needs no secret and no site key.
+#
+# A first-party server (build context: this directory) around a pinned Blender release, run
+# headless, one fresh session per call.
+id: blender-mcp
+name: Blender (MCP tools)
+description: Run Python in headless Blender, measure 3D models, export STL and 3MF, and render preview pictures, via MCP.
+kind: mcp
+default: false
+requires:
+  nvidia: false
+  ram_gb: 2
+provides: [tools]
+mcp:
+  # Server id + tool-namespace prefix (blender-*), decoupled from the plugin id as in comfyui-mcp.
+  server_id: blender
+  # Project buildable image (build context services/blender-mcp): pinned by its build context, so
+  # preflight reports 'build first' rather than a digest warning.
+  image: ordo/blender-mcp
+  transport: http
+  port: 9000
+  # NO EGRESS, NO NEIGHBOURS: the server gets an internal network of its own, shared with the
+  # gateway alone: no route to the stack, the LAN or the internet, and no other MCP server to
+  # call. That is what bounds a script an agent wrote: there is nothing for it to reach.
+  network: isolated
+  # Read-only root filesystem, no capabilities, a process ceiling. The image runs as uid 1000 and
+  # writes only to the shared files folder below and to the tmpfs at /tmp (one run's scratch
+  # space, which counts against the container's 2 GB). It gets no GPU: rendering is on the CPU.
+  hardened: true
+  # A script may run for 10 minutes (the server stops Blender then); LiteLLM's default tool
+  # timeout is 60 seconds.
+  timeout: 900
+  volumes:
+    # Models in, models out. The same host folder the slicer plugin (`slicer-mcp`) reads models
+    # from and the agent reaches through its own data mount (/workspace/data/bambu-printer): an
+    # exported model needs no copy between them.
+    - ${DATA_PATH:?DATA_PATH must be set (non-empty)}/bambu-printer:/files
+  # Overrides the default MCP probe, which passes on any HTTP answer. /healthz answers 200 only
+  # while Blender is in place and the files folder and scratch space take writes.
+  healthcheck:
+    test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9000/healthz', timeout=5)"]
+    interval: 30s
+    timeout: 10s
+    retries: 3
+    start_period: 30s
+  # Every tool the server registers (blender_mcp/tools.py; a test holds the two lists equal).
+  # `run_script` runs arbitrary Python in Blender; `export_model` writes one model file.
+  tools: [run_script, inspect_model, export_model, render_preview]
