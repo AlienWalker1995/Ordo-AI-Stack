@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import json
+import stat
 import sys
 import zipfile
 from pathlib import Path
@@ -344,6 +345,13 @@ def test_the_default_output_name_follows_the_first_model():
     assert default_output_name(Path("part#1.STL")) == "part_1.gcode.3mf"
     assert default_output_name(Path("_.stl")) == "m_.gcode.3mf"
     assert len(default_output_name(Path("a" * 300 + ".stl"))) == 120
+
+
+def test_a_sliced_file_is_readable_by_the_other_users_of_the_shared_folder(setup):
+    # The agent and the printer plugin read the folder as other users than the slicer's.
+    tools, _, files, _ = setup
+    tools.slice_model(["cube.stl"], **MODEL_REQUEST)
+    assert stat.S_IMODE((files / "cube.gcode.3mf").stat().st_mode) & 0o044 == 0o044
 
 
 def test_an_existing_sliced_file_is_replaced_whole(setup):

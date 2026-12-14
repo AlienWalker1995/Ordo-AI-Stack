@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import time
 import uuid
@@ -179,6 +180,8 @@ def test_a_cube_is_sliced_into_a_verified_print_file(slicer):
     assert "; printable_area = 0x0,256x0,256x256,0x256" in gcode
     assert "machine: P1S" in gcode.split("; MACHINE_START_GCODE_END")[0]
     assert result["bytes"] == (files / "cube.gcode.3mf").stat().st_size
+    # Readable by the other users of the folder (this test runs as one: not the server's uid).
+    assert stat.S_IMODE((files / "cube.gcode.3mf").stat().st_mode) & 0o044 == 0o044
 
     assert not verified["error"], verified["text"]
     assert json.loads(verified["text"])["verification"]["passed"] is True

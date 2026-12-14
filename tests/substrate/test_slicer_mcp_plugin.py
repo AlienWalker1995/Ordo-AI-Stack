@@ -1,7 +1,7 @@
 """The `slicer-mcp` plugin: an opt-in MCP server that slices 3D models with a pinned slicer.
 
 These tests hold what the render controls: the plugin is never enabled unless the operator lists
-it, it needs no secret, its container has no route out (the internal MCP network alone), runs
+it, it needs no secret, its container has no route out (an internal network of its own), runs
 locked down, and writes only to the files folder it shares with the printer plugin. The server's
 own behaviour is tested in tests/test_slicer_mcp_*.py.
 """
@@ -28,6 +28,7 @@ HARDWARE = {"gpus": [], "ram_gb": 16}
 
 PLUGIN = "slicer-mcp"
 SERVICE = "mcp-slicer"
+OWN_NETWORK = "ordo-mcp-slicer-net"
 SITE = {"DATA_PATH": "/srv/ordo/data"}
 
 
@@ -124,12 +125,34 @@ def test_the_build_checks_the_shipped_presets_as_the_run_time_user():
 
 # --- networking and hardening -------------------------------------------------------------------------
 
-def test_it_has_no_route_out():
-    # `internal`: the MCP network alone, which is `internal: true` (no route to the stack, the
-    # LAN or the internet). Only the gateway reaches it.
-    assert REGISTRY.get(PLUGIN).mcp.network == "internal"
-    assert _service()["networks"] == ["ordo-mcp-net"]
-    assert _render([PLUGIN]).compose_dict()["networks"]["ordo-mcp-net"]["internal"] is True
+def test_it_has_no_route_out_and_no_other_mcp_server_beside_it():
+    # `isolated`: one network of its own, `internal: true` (no route to the stack, the LAN or the
+    # internet), whose only other member is the gateway. The slicer parses untrusted model files;
+    # if one ever exploits it, the other MCP servers are not there to be called.
+    assert REGISTRY.get(PLUGIN).mcp.network == "isolated"
+    doc = _render([PLUGIN, "memory-vault"], site={**SITE, "MEMORY_VAULT_PATH": "/srv/vault"}).compose_dict()
+    assert doc["services"][SERVICE]["networks"] == [OWN_NETWORK]
+    assert doc["networks"][OWN_NETWORK] == {"name": OWN_NETWORK, "internal": True}
+    members = sorted(name for name, service in doc["services"].items() if OWN_NETWORK in service.get("networks", []))
+    assert members == [SERVICE, "model-gateway"]
+    assert doc["services"]["mcp-memory-vault"]["networks"] == ["ordo-mcp-net"]
+
+
+# --- the `network: isolated` manifest value -----------------------------------------------------------
+
+def test_the_gateway_joins_an_isolated_servers_network_only_while_it_is_enabled():
+    without = _render([]).compose_dict()
+    assert without["services"]["model-gateway"]["networks"] == ["ordo-net", "ordo-mcp-net"]
+    assert OWN_NETWORK not in without["networks"]
+    enabled = _render([PLUGIN]).compose_dict()
+    assert enabled["services"]["model-gateway"]["networks"] == ["ordo-net", "ordo-mcp-net", OWN_NETWORK]
+
+
+def test_a_server_is_on_the_shared_mcp_network_unless_its_manifest_says_isolated():
+    spec = McpSpec.from_dict({"image": "ordo/x", "transport": "http", "port": 9000}, plugin_id="x")
+    assert spec.network == "internal"
+    with pytest.raises(ValueError, match="must be internal, stack or isolated"):
+        McpSpec.from_dict({"image": "ordo/x", "transport": "http", "port": 9000, "network": "private"}, plugin_id="x")
 
 
 def test_it_publishes_no_port():

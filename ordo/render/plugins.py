@@ -391,7 +391,9 @@ class McpSpec:
     transport: str = "http"
     port: int = 0
     path: str = "/mcp"
-    network: str = "internal"        # internal: <project>-mcp-net only | stack: + <project>-net
+    # internal: <project>-mcp-net only | stack: + <project>-net | isolated: a network of its own,
+    # shared with model-gateway alone (no other MCP server on it)
+    network: str = "internal"
     command: tuple[str, ...] = ()
     env: dict[str, str] = dataclasses.field(default_factory=dict)
     volumes: tuple[str, ...] = ()
@@ -433,8 +435,8 @@ class McpSpec:
         # for an image-backed server. A manifest healthcheck stays available as an OVERRIDE, for an
         # image that cannot run the default probe (searxng-mcp ships node, not python3).
         network = str(d.get("network", "internal") or "internal")
-        if network not in ("internal", "stack"):
-            raise ValueError(f"{prefix}: `network` must be internal or stack (got {network!r})")
+        if network not in ("internal", "stack", "isolated"):
+            raise ValueError(f"{prefix}: `network` must be internal, stack or isolated (got {network!r})")
         auth = dict(d.get("auth", {}) or {})
         auth_type = str(auth.get("type", "") or "")
         auth_secret = str(auth.get("secret", "") or "")

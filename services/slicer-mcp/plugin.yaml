@@ -1,5 +1,5 @@
-# Plugin manifest - data-only. Declares the slicer MCP server: a compose service `mcp-slicer` on the
-# internal MCP network, registered with LiteLLM's MCP gateway (its tools reach Hermes as
+# Plugin manifest - data-only. Declares the slicer MCP server: a compose service `mcp-slicer` on an
+# internal network of its own, registered with LiteLLM's MCP gateway (its tools reach Hermes as
 # `gateway__slicer-<tool>`). Operator guide: README.md in this directory.
 #
 # OPT-IN (`default: false`): `plugins: auto` never enables it. It turns 3D models into print files
@@ -25,9 +25,11 @@ mcp:
   image: ordo/slicer-mcp
   transport: http
   port: 9000
-  # NO EGRESS: slicing needs no network, so the server stays on the internal MCP network alone
-  # (no route to the stack, the LAN or the internet). Its tools take no host and no URL.
-  network: internal
+  # NO EGRESS, NO NEIGHBOURS: slicing needs no network, so the server gets an internal network of
+  # its own, shared with the gateway alone: no route to the stack, the LAN or the internet, and
+  # no other MCP server to call if a model file ever exploits the slicer. Its tools take no host
+  # and no URL.
+  network: isolated
   # Read-only root filesystem, no capabilities, a process ceiling. The image runs as uid 1000 and
   # writes only to the shared files folder below and to the tmpfs at /tmp (one slice's scratch
   # space, which counts against the container's 2 GB).

@@ -5,8 +5,8 @@ Turns a 3D model into a print file for an agent behind the gateway: it slices `.
 line, and checks every file it produces against the G-code inside it. It is opt-in
 (`default: false`): `plugins: auto` never enables it.
 
-It needs no secret, no site key and no network: its container sits on the internal MCP network
-alone, with no route to the stack, your LAN or the internet.
+It needs no secret, no site key and no network: its container sits on an internal network of its
+own, shared with the gateway alone, with no route to the stack, your LAN or the internet.
 
 ## Enable it
 
@@ -130,8 +130,10 @@ presets have been sliced and verified.
 
 ## Containment
 
-- **No egress.** `network: internal`: the container joins the internal MCP network only. No tool
-  takes a host or a URL.
+- **No egress and no neighbours.** `network: isolated`: the container joins one internal network
+  of its own, whose only other member is the gateway. It has no route to the stack, the LAN or
+  the internet, and it is not on the network the other MCP servers share (where each can call the
+  others without the gateway's key). No tool takes a host or a URL.
 - **Locked down** (`hardened: true`): read-only root filesystem, every capability dropped,
   `no-new-privileges`, at most 256 processes, 1 CPU, 2 GB of memory. It runs as uid 1000.
 - **Two writable paths:** the shared files folder, and a tmpfs at `/tmp` that holds one slice's

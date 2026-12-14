@@ -25,6 +25,7 @@ TOOL_NAMES = ("inspect_model", "list_presets", "slice_model", "verify_sliced_fil
 DEFAULT_VENDOR = "BBL"
 MAX_MODEL_FILES = 32
 MAX_LISTED_PRESETS = 200
+SHARED_FILE_MODE = 0o644
 
 
 class ToolError(Exception):
@@ -255,6 +256,9 @@ class SlicerTools:
         os.close(handle)
         try:
             shutil.copyfile(sliced, partial)
+            # The temporary file is private to this user. The agent and the printer plugin read
+            # the folder as other users, so the finished file is made readable by all.
+            os.chmod(partial, SHARED_FILE_MODE)
             os.replace(partial, output)
         except OSError as error:
             Path(partial).unlink(missing_ok=True)
