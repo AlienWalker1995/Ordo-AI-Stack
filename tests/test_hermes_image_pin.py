@@ -43,12 +43,37 @@ def test_the_build_checks_the_pinned_commit_against_the_image() -> None:
     assert len(check) == 1 and '"$HERMES_PINNED_SHA"' in check[0], "the provenance assertion is gone"
 
 
+MANAGED = yaml.safe_load((HERMES_DIR / "managed-config.yaml").read_text(encoding="utf-8"))
+
+
+def test_the_managed_config_holds_exactly_the_stack_policy() -> None:
+    """Every value the image pins over every home, and nothing else: a new managed key is a policy
+    decision, so it must show up here."""
+    assert MANAGED == {
+        "agent": {"disabled_toolsets": ["connections"]},
+        "plugins": {"auto_apply": False},
+        "security": {"require_https_downloads": True},
+    }
+
+
 def test_the_managed_config_turns_plugin_auto_update_off_and_requires_https_downloads() -> None:
     """Every version in the stack is pinned in the repo, so nothing in a Hermes home may update
     itself, and nothing is downloaded over plain http. Upstream's defaults are the opposite
     (plugins.auto_apply on, security.require_https_downloads off)."""
-    managed = yaml.safe_load((HERMES_DIR / "managed-config.yaml").read_text(encoding="utf-8"))
-    assert managed == {"plugins": {"auto_apply": False}, "security": {"require_https_downloads": True}}
+    assert MANAGED["plugins"]["auto_apply"] is False
+    assert MANAGED["security"]["require_https_downloads"] is True
+
+
+def test_the_managed_config_keeps_the_agent_from_installing_mcp_servers_into_itself() -> None:
+    """Every MCP server goes through the model gateway. Since Hermes 1.0.4 the `connections`
+    toolset (its one tool, manage_connections) is on by default and can install a plain MCP server
+    into a home's mcp_servers after a chat approval. Hermes has no per-tool or per-action switch, so
+    the whole toolset is disabled. Hermes merges lists by replacement, so this list is the effective
+    agent.disabled_toolsets of every home: it must stay a list of toolset names that includes
+    `connections`."""
+    disabled = MANAGED["agent"]["disabled_toolsets"]
+    assert isinstance(disabled, list) and all(isinstance(name, str) for name in disabled)
+    assert "connections" in disabled
 
 
 def test_the_image_installs_the_managed_config_where_only_root_can_change_it() -> None:
@@ -65,5 +90,5 @@ def test_the_boot_hook_does_not_write_the_managed_keys_into_a_home() -> None:
     """One source for each value: Hermes refuses `config set` on a managed key, and with the
     image's boot policy (S6_BEHAVIOUR_IF_STAGE2_FAILS=2) a refused write would stop the boot."""
     hook = (HERMES_DIR / "ordo-init.sh").read_text(encoding="utf-8")
-    for key in ("plugins.auto_apply", "security.require_https_downloads"):
+    for key in ("plugins.auto_apply", "security.require_https_downloads", "agent.disabled_toolsets"):
         assert key not in hook, f"{key} is set by the managed config, not by the boot hook"

@@ -158,7 +158,11 @@ LABEL ordo.immutable-paths="/opt/hermes"
 # refuses them). It overrides two upstream defaults, because every version in this stack is pinned
 # in the repo: plugins.auto_apply (on by default since Hermes 1.0.4: the gateway applies plugin
 # updates unattended) is off, and security.require_https_downloads (off by default: Hermes's
-# package manager accepts a plain-http npm mirror) is on. Policy goes here and not in the boot
+# package manager accepts a plain-http npm mirror) is on. It also removes the `connections` toolset
+# (its one tool, manage_connections, installs MCP servers into a home's mcp_servers and links
+# hosted connector accounts): every MCP server goes through the model gateway, never into the
+# agent itself. A managed list replaces a home's own agent.disabled_toolsets, so a toolset an
+# operator wants off goes in managed-config.yaml too. Policy goes here and not in the boot
 # hook: a value the hook writes into a home can be changed back by the agent, and a profile created
 # while the container runs would not have it until the next boot.
 COPY managed-config.yaml /etc/hermes/config.yaml

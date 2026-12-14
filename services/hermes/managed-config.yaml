@@ -1,3 +1,6 @@
+agent:
+  disabled_toolsets:
+    - connections
 plugins:
   auto_apply: false
 security:
