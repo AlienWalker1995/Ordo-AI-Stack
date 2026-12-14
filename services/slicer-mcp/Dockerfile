@@ -32,7 +32,7 @@ LABEL org.opencontainers.image.title="slicer-mcp" \
       org.opencontainers.image.source="https://github.com/bambulab/BambuStudio" \
       org.opencontainers.image.licenses="AGPL-3.0" \
       org.opencontainers.image.version="${BAMBU_STUDIO_VERSION}"
-# The root filesystem is read-only at run time (plugin.yaml `hardened: true`): no bytecode cache.
+# The run-time user (uid 1000) cannot write to the code it runs: no bytecode cache.
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 # The shared libraries the slicer binary links against and the release does not ship. It is a
 # desktop program, so they include the GUI toolkit, although slicing opens no window.

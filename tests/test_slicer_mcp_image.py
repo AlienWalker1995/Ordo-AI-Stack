@@ -1,6 +1,6 @@
 """The slicer-mcp image, end to end: built from this checkout (the build itself checks the pinned
-slicer's shipped profiles, slicer_mcp/selfcheck.py), started with the hardening the render gives
-it and no network at all, and driven over MCP the way the gateway drives it. A cube goes in as an
+slicer's shipped profiles, slicer_mcp/selfcheck.py), started with the container options the render
+gives it and no network at all, and driven over MCP the way the gateway drives it. A cube goes in as an
 STL and comes out as a verified print file in the shared folder.
 
 The other slicer-mcp tests replace the slicer with a fake; this one runs the real one.
@@ -56,6 +56,9 @@ asyncio.run(main())
 """
 
 
+HEALTHZ_PROBE = "import urllib.request; urllib.request.urlopen('http://localhost:9000/healthz', timeout=5)"
+
+
 def _docker(*args: str, timeout: int = 120, stdin: str | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, input=stdin)
 
@@ -79,15 +82,9 @@ def _rendered_service() -> dict:
 
 
 def _run_options(service: dict) -> list[str]:
-    """`docker run` options equal to the rendered service's lockdown."""
+    """`docker run` options equal to the rendered service's limits and security options."""
     limits = service["deploy"]["resources"]["limits"]
-    options = ["--cpus", limits["cpus"], "--memory", limits["memory"], "--pids-limit", str(limits["pids"])]
-    assert service["read_only"] is True
-    options.append("--read-only")
-    for path in service["tmpfs"]:
-        options += ["--tmpfs", path]
-    for capability in service["cap_drop"]:
-        options += ["--cap-drop", capability]
+    options = ["--cpus", limits["cpus"], "--memory", limits["memory"]]
     for option in service["security_opt"]:
         options += ["--security-opt", option]
     return options
@@ -126,7 +123,11 @@ def slicer(tmp_path_factory):
         assert started.returncode == 0, started.stderr
         deadline = time.monotonic() + 90
         while True:
+            # The rendered probe (the default MCP probe), then the server's own /healthz: the
+            # slicer, its presets and both writable folders are in place.
             probe = _docker("exec", name, *_rendered_service()["healthcheck"]["test"][1:])
+            if probe.returncode == 0:
+                probe = _docker("exec", name, "python3", "-c", HEALTHZ_PROBE)
             if probe.returncode == 0:
                 break
             assert time.monotonic() < deadline, f"never healthy: {probe.stderr}\n{_docker('logs', name).stderr[-2000:]}"
@@ -202,7 +203,7 @@ def test_a_path_outside_the_shared_folder_is_refused(slicer):
     assert answer["error"] is True and "outside the shared files folder" in answer["text"]
 
 
-def test_the_container_cannot_write_outside_its_scratch_space_and_the_shared_folder(slicer):
+def test_the_server_user_cannot_write_to_the_server_or_the_slicer(slicer):
     container, _ = slicer
     assert _docker("exec", container, "touch", "/app/x").returncode != 0
     assert _docker("exec", container, "touch", "/opt/bambustudio/x").returncode != 0

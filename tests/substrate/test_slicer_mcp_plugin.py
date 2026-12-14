@@ -1,8 +1,9 @@
 """The `slicer-mcp` plugin: an opt-in MCP server that slices 3D models with a pinned slicer.
 
 These tests hold what the render controls: the plugin is never enabled unless the operator lists
-it, it needs no secret, its container has no route out (an internal network of its own), runs
-locked down, and writes only to the files folder it shares with the printer plugin. The server's
+it, it needs no secret, and it is rendered like every other MCP server (the internal MCP network,
+the default health probe, no manifest key or render path of its own), with one writable mount, the
+files folder it shares with the printer plugin. The server's
 own behaviour is tested in tests/test_slicer_mcp_*.py.
 """
 from __future__ import annotations
@@ -11,14 +12,13 @@ import ast
 import re
 from pathlib import Path
 
-import pytest
 import yaml
 
 from ordo.render import compose
 from ordo.render.catalog import Catalog
 from ordo.render.config import Source
 from ordo.render.engine import render, render_litellm_mcp_fragment
-from ordo.render.plugins import McpSpec, PluginRegistry
+from ordo.render.plugins import PluginRegistry
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVICE_DIR = ROOT / "services" / "slicer-mcp"
@@ -28,7 +28,6 @@ HARDWARE = {"gpus": [], "ram_gb": 16}
 
 PLUGIN = "slicer-mcp"
 SERVICE = "mcp-slicer"
-OWN_NETWORK = "ordo-mcp-slicer-net"
 SITE = {"DATA_PATH": "/srv/ordo/data"}
 
 
@@ -123,52 +122,28 @@ def test_the_build_checks_the_shipped_presets_as_the_run_time_user():
     assert dockerfile.index("USER 1000:1000") < dockerfile.index("RUN python -m slicer_mcp.selfcheck")
 
 
-# --- networking and hardening -------------------------------------------------------------------------
+# --- rendered like every other MCP server -------------------------------------------------------------
 
-def test_it_has_no_route_out_and_no_other_mcp_server_beside_it():
-    # `isolated`: one network of its own, `internal: true` (no route to the stack, the LAN or the
-    # internet), whose only other member is the gateway. The slicer parses untrusted model files;
-    # if one ever exploits it, the other MCP servers are not there to be called.
-    assert REGISTRY.get(PLUGIN).mcp.network == "isolated"
+def test_it_is_on_the_internal_mcp_network_like_the_other_mcp_servers():
+    # `ordo-mcp-net` is `internal: true`: no route to the stack, the LAN or the internet.
+    assert REGISTRY.get(PLUGIN).mcp.network == "internal"
     doc = _render([PLUGIN, "memory-vault"], site={**SITE, "MEMORY_VAULT_PATH": "/srv/vault"}).compose_dict()
-    assert doc["services"][SERVICE]["networks"] == [OWN_NETWORK]
-    assert doc["networks"][OWN_NETWORK] == {"name": OWN_NETWORK, "internal": True}
-    members = sorted(name for name, service in doc["services"].items() if OWN_NETWORK in service.get("networks", []))
-    assert members == [SERVICE, "model-gateway"]
-    assert doc["services"]["mcp-memory-vault"]["networks"] == ["ordo-mcp-net"]
-
-
-# --- the `network: isolated` manifest value -----------------------------------------------------------
-
-def test_the_gateway_joins_an_isolated_servers_network_only_while_it_is_enabled():
-    without = _render([]).compose_dict()
-    assert without["services"]["model-gateway"]["networks"] == ["ordo-net", "ordo-mcp-net"]
-    assert OWN_NETWORK not in without["networks"]
-    enabled = _render([PLUGIN]).compose_dict()
-    assert enabled["services"]["model-gateway"]["networks"] == ["ordo-net", "ordo-mcp-net", OWN_NETWORK]
-
-
-def test_a_server_is_on_the_shared_mcp_network_unless_its_manifest_says_isolated():
-    spec = McpSpec.from_dict({"image": "ordo/x", "transport": "http", "port": 9000}, plugin_id="x")
-    assert spec.network == "internal"
-    with pytest.raises(ValueError, match="must be internal, stack or isolated"):
-        McpSpec.from_dict({"image": "ordo/x", "transport": "http", "port": 9000, "network": "private"}, plugin_id="x")
+    assert doc["services"][SERVICE]["networks"] == ["ordo-mcp-net"]
+    assert doc["services"][SERVICE]["networks"] == doc["services"]["mcp-memory-vault"]["networks"]
+    assert doc["networks"]["ordo-mcp-net"]["internal"] is True
 
 
 def test_it_publishes_no_port():
     assert "ports" not in _service()
 
 
-def test_the_container_is_locked_down():
+def test_the_container_gets_what_every_mcp_server_gets_and_nothing_more():
     service = _service()
-    assert service["read_only"] is True
-    assert service["cap_drop"] == ["ALL"]
-    assert "cap_add" not in service and "privileged" not in service
     assert service["security_opt"] == [compose.NO_NEW_PRIVILEGES]
-    assert service["tmpfs"] == ["/tmp"]
-    assert service["deploy"]["resources"]["limits"] == {"cpus": "1", "memory": "2g",
-                                                        "pids": compose.MCP_HARDENED_PIDS_LIMIT}
+    assert service["deploy"]["resources"]["limits"] == {"cpus": "1", "memory": "2g"}
     assert service["init"] is True and service["restart"] == "unless-stopped"
+    for key in ("read_only", "tmpfs", "cap_drop", "cap_add", "privileged"):
+        assert key not in service, key
 
 
 def test_the_image_runs_as_the_stacks_data_user_not_root():
@@ -176,52 +151,16 @@ def test_the_image_runs_as_the_stacks_data_user_not_root():
     assert users == ["1000:1000"]
 
 
-def test_the_only_writable_paths_are_the_shared_files_folder_and_a_tmpfs():
+def test_its_one_mount_is_the_shared_files_folder():
     service = _service()
     assert service["volumes"] == ["${DATA_PATH:?DATA_PATH must be set (non-empty)}/bambu-printer:/files"]
-    assert service["tmpfs"] == ["/tmp"]
-    # The server's defaults are those two paths: files in /files, scratch space in /tmp.
     config = (SERVICE_DIR / "slicer_mcp" / "config.py").read_text(encoding="utf-8")
-    assert '"SLICER_FILES_DIR", "/files"' in config and '"SLICER_WORK_DIR", "/tmp"' in config
+    assert '"SLICER_FILES_DIR", "/files"' in config
 
 
-def test_the_health_probe_asks_the_server_not_just_the_listener():
-    # The default MCP probe passes on any HTTP answer. This one needs /healthz to answer 200, which
-    # the server does only while the slicer and its presets are in place and both writable paths
-    # take writes.
-    probe = _service()["healthcheck"]
-    assert probe != compose.default_mcp_healthcheck(9000, "/mcp")
-    assert "http://localhost:9000/healthz" in probe["test"][-1]
-    assert "HTTPError" not in probe["test"][-1]
-    server = (SERVICE_DIR / "server.py").read_text(encoding="utf-8")
-    assert '"/healthz"' in server and "503" in server
-
-
-# --- the `hardened` manifest key ----------------------------------------------------------------------
-
-def _spec(**mcp) -> McpSpec:
-    return McpSpec.from_dict({"image": "ordo/x", "transport": "http", "port": 9000, **mcp}, plugin_id="x")
-
-
-def test_an_mcp_server_is_not_hardened_unless_its_manifest_says_so():
-    assert _spec().hardened is False
-    assert _spec(hardened=True).hardened is True
-    others = _render("auto", site={"MEMORY_VAULT_PATH": "/srv/vault"}).compose_dict()["services"]
-    for name, service in others.items():
-        if name.startswith("mcp-"):
-            assert "read_only" not in service and "cap_drop" not in service, name
-
-
-@pytest.mark.parametrize("value", ["yes", 1, None])
-def test_hardened_must_be_true_or_false(value):
-    with pytest.raises(ValueError, match="hardened must be true or false"):
-        _spec(hardened=value)
-
-
-def test_a_hosted_server_has_no_container_to_harden():
-    with pytest.raises(ValueError, match="no container"):
-        McpSpec.from_dict({"url": "https://mcp.example.com/mcp", "transport": "http", "hardened": True},
-                          plugin_id="x")
+def test_it_uses_the_default_mcp_health_probe():
+    assert REGISTRY.get(PLUGIN).mcp.healthcheck == {}
+    assert _service()["healthcheck"] == compose.default_mcp_healthcheck(9000, "/mcp")
 
 
 # --- the tool list ------------------------------------------------------------------------------------

@@ -5,8 +5,8 @@ Turns a 3D model into a print file for an agent behind the gateway: it slices `.
 line, and checks every file it produces against the G-code inside it. It is opt-in
 (`default: false`): `plugins: auto` never enables it.
 
-It needs no secret, no site key and no network: its container sits on an internal network of its
-own, shared with the gateway alone, with no route to the stack, your LAN or the internet.
+It needs no secret, no site key and no network: its container sits on the internal MCP network
+like the other MCP servers, with no route to the stack, your LAN or the internet.
 
 ## Enable it
 
@@ -31,7 +31,10 @@ stack's data folders use). Create it, and on Linux make it writable by that uid:
 mkdir -p "$DATA_PATH/bambu-printer" && sudo chown 1000:1000 "$DATA_PATH/bambu-printer"
 ```
 
-Until it is writable the container reports unhealthy, and its `/healthz` says why.
+Until it is writable every slice fails. The server's `/healthz` answers 503 and names the
+problem (`docker exec <container> python3 -c "import urllib.request;
+print(urllib.request.urlopen('http://localhost:9000/healthz').read())"`); the container's own
+health probe is the default MCP probe, which checks only that the server answers.
 
 ## Files, and the handoff to the printer plugin
 
@@ -74,12 +77,20 @@ computed from it, not from the request:
   sequences are left out), against the printer's printable area and its excluded areas, move by
   move and along arcs;
 - the nozzle and bed temperatures in force when printing starts, against the filament preset and
-  the chosen bed type, plus every temperature commanded anywhere in the file;
+  the chosen bed type;
+- every nozzle temperature commanded during the print, against the filament's
+  `nozzle_temperature_range_high` (the printer's own start sequence is left out: a P1S's heats
+  the nozzle above a PLA's maximum to clean it);
+- the height of the print (the slicer's `max_z_height` and the highest extruding move), against
+  the printer's `printable_height`;
 - the printer model, layer count, height, estimated time, filament length and weight.
 
 `passed` is false, with the reasons, when anything disagrees: extrusion outside the printable area
-or inside an excluded area, a file made for another printable area or printer model, a missing
-object, a wrong start temperature, a filament weight of zero, no layers. **A slice that fails
+or inside an excluded area, a print taller than the printer, a file made for another printable
+area or printer model, a missing object, a wrong start temperature, a nozzle temperature above the
+filament's maximum, a filament weight of zero, no layers. A limit the settings do not state (no
+`printable_height`, no `nozzle_temperature_range_high`) is a failure too, since it cannot be
+checked. **A slice that fails
 verification is returned as an error and no file is written.** `verify_sliced_file` reports the
 same summary for a file that already exists, and does not raise on a failing one.
 
@@ -130,28 +141,28 @@ presets have been sliced and verified.
 
 ## Containment
 
-- **No egress and no neighbours.** `network: isolated`: the container joins one internal network
-  of its own, whose only other member is the gateway. It has no route to the stack, the LAN or
-  the internet, and it is not on the network the other MCP servers share (where each can call the
-  others without the gateway's key). No tool takes a host or a URL.
-- **Locked down** (`hardened: true`): read-only root filesystem, every capability dropped,
-  `no-new-privileges`, at most 256 processes, 1 CPU, 2 GB of memory. It runs as uid 1000.
-- **Two writable paths:** the shared files folder, and a tmpfs at `/tmp` that holds one slice's
-  scratch files and counts against the 2 GB.
+- **No egress.** The container is on the internal MCP network (`network: internal`, like the other
+  MCP servers): no route to the stack, the LAN or the internet. The other MCP servers share that
+  network, so code running in this container could reach them directly, without the gateway's
+  key. No tool takes a host or a URL.
+- **What every MCP server gets:** `no-new-privileges`, 1 CPU, 2 GB of memory. It runs as uid 1000,
+  and that user cannot write to the server's code or the slicer.
+- **Writable paths:** the shared files folder, and `/tmp` (one slice's scratch files).
 - **The slicer is a child process** with a fresh environment (nothing of the server's), stopped
   with its whole process group at the time limit.
 - **Model files are untrusted input** to a large C++ program. A file that exploits the slicer runs
-  code in this container: it can read and change the shared files folder, and nothing else in the
-  stack. What the tools return about a file (object names, settings) is untrusted input to the
-  agent.
+  code in this container as uid 1000: it can read and change the shared files folder and call the
+  other MCP servers on the internal network. What the tools return about a file (object names,
+  settings) is untrusted input to the agent.
+- **G-code is read line by line** from a sliced file, so a G-code part that unpacks far larger than
+  the container's memory cannot exhaust it; a line longer than 1 MiB is refused.
 
 A model that needs more than 2 GB or 10 minutes to slice fails with an error. Both ceilings are
 deliberate; raising the memory one means changing the render's MCP limit for every server.
 
 ## What was checked, and what was not
 
-Checked against the real slicer, in the image, as the container runs in the stack (read-only,
-no capabilities, no network): listing presets, inspecting, slicing STL cubes on P1S and A1 mini
+Checked against the real slicer, in the image, with no network: listing presets, inspecting, slicing STL cubes on P1S and A1 mini
 presets, slicing a project plate with and without `only_objects`, refusing an oversized model, and
 the verification of each result. The image build and `tests/test_slicer_mcp_image.py` repeat the
 core of that.

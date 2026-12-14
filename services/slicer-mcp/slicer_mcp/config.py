@@ -20,7 +20,7 @@ class ConfigError(ValueError):
 @dataclasses.dataclass(frozen=True)
 class Config:
     files_dir: Path          # the shared folder: models in, sliced files out
-    work_dir: Path           # scratch space for one slice at a time (a tmpfs in the container)
+    work_dir: Path           # scratch space for one slice at a time (/tmp in the container)
     binary: Path
     profiles_dir: Path
     timeout_seconds: int     # one slicer run
