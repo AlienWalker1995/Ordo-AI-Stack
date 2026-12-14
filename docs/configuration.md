@@ -417,8 +417,7 @@ and emits the results into `.env` as `LOCAL_INPUT_COST_PER_TOKEN` / `LOCAL_OUTPU
 
 An MCP server is declared as a `kind: mcp` plugin manifest at `services/<id>/plugin.yaml`, with an
 `mcp:` block: `transport: http`, `image` or `url`, `port`, `path`, `network: internal|stack`, `env`,
-`secrets`, `volumes`, `timeout`, `auth`, `allowed_tools`, `tools`, `healthcheck`, `secret_files`,
-`hardened`. See
+`secrets`, `volumes`, `timeout`, `auth`, `allowed_tools`, `tools`. See
 [services/model-gateway/README.md](../services/model-gateway/README.md).
 
 Enabled servers render as compose services `mcp-<server_id>` on the internal `ordo-mcp-net`
@@ -449,16 +448,11 @@ A manifest's `auth: {type: bearer_token|api_key, secret: <KEY>}` is the credenti
 presents to that server. The key is required in the secret store while the plugin is enabled and
 reaches `model-gateway` as a read-only file, never as a rendered value.
 
-`hardened: true` in a manifest's `mcp:` block adds a read-only root filesystem (with a tmpfs at
-`/tmp`), drops every Linux capability and caps the container at 256 processes, on top of what
-every MCP service gets (`no-new-privileges`, 1 CPU, 2 GB). It is opt-in because the image must be
-built for it: it may write only to its declared volumes.
-
 One more opt-in server is not read-only: it controls a machine.
 
 | Plugin | Server | What it does | Needs |
 |---|---|---|---|
-| [`bambu-printer-mcp`](../services/bambu-printer-mcp/README.md) | `bambu-printer`: a first-party container, `hardened` | Monitors and controls one Bambu Lab 3D printer (P1 and A1 series) on the local network: status, files and print jobs, temperatures, fans, motion, filament, raw G-code, a camera image | `site: BAMBU_HOST` and `BAMBU_MODEL` (required: the render is refused without them), secret `BAMBU_ACCESS_CODE` (a file in its container only) |
+| [`bambu-printer-mcp`](../services/bambu-printer-mcp/README.md) | `bambu-printer`: a first-party container | Monitors and controls one Bambu Lab 3D printer (P1 and A1 series) on the local network: status, files and print jobs, temperatures, fans, motion, filament, raw G-code, a camera image | `site: BAMBU_HOST` and `BAMBU_MODEL` (required: the render is refused without them), secret `BAMBU_ACCESS_CODE` (a file in its container only) |
 
 It heats and moves a physical machine: [SECURITY.md](../SECURITY.md) lists the risks you accept by
 enabling it. `site: BAMBU_ALLOWED_TOOLS` narrows it to the tools you name (the README gives the

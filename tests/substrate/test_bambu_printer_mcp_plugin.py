@@ -2,7 +2,7 @@
 
 It heats and moves a physical machine, so these tests hold what the render controls: it is never
 enabled unless the operator lists it, its access code is a file secret of its own container, the
-container publishes no port and runs locked down, and the documented monitoring-only tool list
+container publishes no port and gets the same baseline as every MCP server, and the documented monitoring-only tool list
 holds no tool that changes the printer. The server's own behaviour is tested in
 tests/test_bambu_printer_client.py and tests/test_bambu_printer_tools.py.
 """
@@ -20,7 +20,7 @@ from ordo.render import compose, secret_files
 from ordo.render.catalog import Catalog
 from ordo.render.config import Source
 from ordo.render.engine import render, render_litellm_mcp_fragment
-from ordo.render.plugins import McpSpec, PluginRegistry
+from ordo.render.plugins import PluginRegistry
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVICE_DIR = ROOT / "services" / "bambu-printer-mcp"
@@ -152,15 +152,12 @@ def test_it_joins_the_stack_network_to_reach_the_printer_on_the_lan():
     assert _service()["networks"] == ["ordo-mcp-net", "ordo-net"]
 
 
-def test_the_container_is_locked_down():
+def test_it_gets_the_baseline_of_every_mcp_server_and_nothing_special():
+    # A plain MCP addition: no container option of its own beyond what every MCP service renders.
     service = _service()
-    assert service["read_only"] is True
-    assert service["cap_drop"] == ["ALL"]
     assert "cap_add" not in service and "privileged" not in service
     assert service["security_opt"] == [compose.NO_NEW_PRIVILEGES]
-    assert service["tmpfs"] == ["/tmp"]
-    assert service["deploy"]["resources"]["limits"] == {"cpus": "1", "memory": "2g",
-                                                        "pids": compose.MCP_HARDENED_PIDS_LIMIT}
+    assert service["deploy"]["resources"]["limits"] == {"cpus": "1", "memory": "2g"}
     assert service["init"] is True and service["restart"] == "unless-stopped"
 
 
@@ -170,49 +167,15 @@ def test_the_image_runs_as_a_user_that_is_not_root():
     assert users and users[-1] not in ("root", "0", "0:0")
 
 
-def test_the_only_writable_paths_are_the_state_volume_and_a_tmpfs():
+def test_its_volumes_are_the_state_volume_and_the_read_only_files_folder():
     volumes = [volume for volume in _service()["volumes"] if "/run/secrets/" not in volume]
     assert volumes == ["bambu-printer-state:/state",
                        "${DATA_PATH:?DATA_PATH must be set (non-empty)}/bambu-printer:/files:ro"]
 
 
-def test_the_health_probe_asks_the_server_not_just_the_listener():
-    # The default MCP probe passes on any HTTP answer. This one needs /healthz to answer 200, which
-    # the server does only while its link thread runs and its state volume takes writes. A printer
-    # that is off does not fail it: that is reported by the get_status tool.
-    probe = _service()["healthcheck"]
-    assert probe != compose.default_mcp_healthcheck(9000, "/mcp")
-    assert "http://localhost:9000/healthz" in probe["test"][-1]
-    assert "HTTPError" not in probe["test"][-1]
-    server = (SERVICE_DIR / "server.py").read_text(encoding="utf-8")
-    assert '"/healthz"' in server and "supervisor_alive()" in server and "503" in server
-
-
-# --- the `hardened` manifest key ----------------------------------------------------------------------
-
-def _spec(**mcp) -> McpSpec:
-    return McpSpec.from_dict({"image": "ordo/x", "transport": "http", "port": 9000, **mcp}, plugin_id="x")
-
-
-def test_an_mcp_server_is_not_hardened_unless_its_manifest_says_so():
-    assert _spec().hardened is False
-    assert _spec(hardened=True).hardened is True
-    others = _render("auto", site={"MEMORY_VAULT_PATH": "/srv/vault"}).compose_dict()["services"]
-    for name, service in others.items():
-        if name.startswith("mcp-"):
-            assert "read_only" not in service and "cap_drop" not in service, name
-
-
-@pytest.mark.parametrize("value", ["yes", 1, None])
-def test_hardened_must_be_true_or_false(value):
-    with pytest.raises(ValueError, match="hardened must be true or false"):
-        _spec(hardened=value)
-
-
-def test_a_hosted_server_has_no_container_to_harden():
-    with pytest.raises(ValueError, match="no container"):
-        McpSpec.from_dict({"url": "https://mcp.example.com/mcp", "transport": "http", "hardened": True},
-                          plugin_id="x")
+def test_it_uses_the_default_mcp_health_probe():
+    assert REGISTRY.get(PLUGIN).mcp.healthcheck == {}
+    assert _service()["healthcheck"] == compose.default_mcp_healthcheck(9000, "/mcp")
 
 
 # --- the tool lists -----------------------------------------------------------------------------------

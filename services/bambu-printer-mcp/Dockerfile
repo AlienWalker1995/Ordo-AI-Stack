@@ -1,6 +1,5 @@
 # python:3.12-slim
 FROM python@sha256:3d5ed973e45820f5ba5e46bd065bd88b3a504ff0724d85980dcd05eab361fcf4
-# The root filesystem is read-only at run time (plugin.yaml `hardened: true`): no bytecode cache.
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 # /state is the mount point of the state volume (the pinned printer certificate). Created and

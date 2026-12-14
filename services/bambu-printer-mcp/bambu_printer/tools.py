@@ -16,7 +16,7 @@ from typing import Any
 
 from . import protocol
 from .config import Config, ConfigError
-from .link import CommandTimeout, Confirmation
+from .link import CommandTimeout, Confirmation, PrinterUnavailable
 
 # Tools that change nothing on the printer: the set a monitoring-only install allows
 # (`BAMBU_ALLOWED_TOOLS`, README.md).
@@ -41,6 +41,9 @@ def enabled_tools(allowed: tuple[str, ...]) -> tuple[str, ...]:
 
 
 MAX_BASE64_UPLOAD_BYTES = 4 * 1024 * 1024
+# A file from the mounted folder is streamed to the printer, never held in memory; the limit
+# refuses what is no print file before anything is sent.
+MAX_MOUNTED_UPLOAD_BYTES = 1024 * 1024 * 1024
 MAX_GCODE_CHARACTERS = 4096
 MAX_JOG_MILLIMETRES = 100
 MAX_PLATE = 36
@@ -151,11 +154,18 @@ class PrinterTools:
         name = _print_file_name(filename)
         if bool(path) == bool(content_base64):
             raise ToolError("give exactly one of path and content_base64")
-        content = self._mounted_file(path) if path else self._decoded(content_base64)
-        self._link.upload_file(name, io.BytesIO(content))
+        if path:
+            mounted = self._mounted_file(path)
+            size = mounted.stat().st_size
+            with mounted.open("rb") as stream:
+                self._link.upload_file(name, stream)
+        else:
+            content = self._decoded(content_base64)
+            size = len(content)
+            self._link.upload_file(name, io.BytesIO(content))
         listed = next((entry for entry in self._link.list_files("/") if entry["name"] == name), None)
-        if listed is None or listed["size"] != len(content):
-            raise CommandTimeout(f"the printer does not list {name} with {len(content)} bytes after the upload "
+        if listed is None or listed["size"] != size:
+            raise CommandTimeout(f"the printer does not list {name} with {size} bytes after the upload "
                                  f"(it reports {listed!r})")
         return {"confirmed": True, "reported": listed}
 
@@ -391,9 +401,21 @@ class PrinterTools:
         return self._job_result(confirmation)
 
     def _refuse_during_a_job(self, action: str) -> None:
-        state = protocol.job_state(self._link.session.snapshot())
+        """Fail closed: act only on a status report, sent on the current connection, that names a
+        job state in which no job is active. Waits for that report at most the confirm timeout (on
+        first connect it is on its way: the link asks for it)."""
+        session = self._link.session
+        if not session.wait_until_connected(self._confirm_timeout):
+            if not session.connected:
+                raise PrinterUnavailable(session.detail or "the printer is not connected")
+            raise ToolError(f"cannot {action}: no status report from the printer since it connected, so whether "
+                            "a job is active is not known; try again in a moment")
+        state = protocol.job_state(session.snapshot())
         if state in protocol.ACTIVE_JOB_STATES:
             raise ToolError(f"cannot {action} while a job is active: the printer reports the job state {state}")
+        if state not in protocol.ENDED_JOB_STATES:
+            raise ToolError(f"cannot {action}: the printer reports the job state {state}, so whether a job is "
+                            f"active is not known (acting needs {' or '.join(protocol.ENDED_JOB_STATES)})")
 
     def _fans(self, state: dict) -> dict:
         return {fan: protocol.fan_percent(state, fan) for fan in protocol.FAN_WORDS}
@@ -425,14 +447,22 @@ class PrinterTools:
                             "when use_ams is true")
         return ams_mapping
 
-    def _mounted_file(self, path: str) -> bytes:
+    def _mounted_file(self, path: str) -> Path:
+        """The file `path` names inside the mounted files folder, checked to exist and to be at most
+        MAX_MOUNTED_UPLOAD_BYTES (from its size on disk, before anything reads it)."""
+        refused = ToolError(f"path must name a file inside the mounted files folder ({self._config.files_dir})")
+        if not isinstance(path, str) or "\x00" in path:
+            raise refused
         root = self._config.files_dir.resolve()
-        candidate = (root / path).resolve() if isinstance(path, str) else root
+        candidate = (root / path).resolve()
         if candidate == root or not candidate.is_relative_to(root):
-            raise ToolError(f"path must name a file inside the mounted files folder ({self._config.files_dir})")
+            raise refused
         if not candidate.is_file():
             raise ToolError(f"no such file in the mounted files folder: {Path(path).as_posix()}")
-        return candidate.read_bytes()
+        if candidate.stat().st_size > MAX_MOUNTED_UPLOAD_BYTES:
+            raise ToolError(f"{Path(path).as_posix()} is too large: a print file is at most "
+                            f"{MAX_MOUNTED_UPLOAD_BYTES} bytes")
+        return candidate
 
     def _decoded(self, content_base64: str) -> bytes:
         too_large = ToolError(f"content_base64 is too large: at most {MAX_BASE64_UPLOAD_BYTES} bytes decoded; "

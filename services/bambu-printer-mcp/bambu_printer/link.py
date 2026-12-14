@@ -71,6 +71,7 @@ class PrinterSession:
         self._acknowledgements: dict[str, dict] = {}
         self._sequence = 0
         self._reports = 0
+        self._reports_at_connect = 0     # `_reports` when the current connection was made
         self._last_report_at: float | None = None
         self._connected = False
         self._detail = "not connected yet"
@@ -80,6 +81,7 @@ class PrinterSession:
     def mark_connected(self) -> None:
         with self._changed:
             self._connected = True
+            self._reports_at_connect = self._reports
             self._detail = ""
             self._changed.notify_all()
 
@@ -119,8 +121,14 @@ class PrinterSession:
         return self._detail
 
     def wait_until_connected(self, timeout: float) -> bool:
+        """Wait up to `timeout` seconds until the printer is connected and has sent a status report
+        on this connection. A report from before a reconnect does not count: the printer may have
+        changed in between (a job started from its own screen). True when that happened in time."""
         with self._changed:
-            return self._changed.wait_for(lambda: self._connected and self._reports > 0, timeout)
+            return self._changed.wait_for(self._reported_since_connect, timeout)
+
+    def _reported_since_connect(self) -> bool:
+        return self._connected and self._reports > self._reports_at_connect
 
     def snapshot(self) -> dict:
         with self._changed:
@@ -216,11 +224,6 @@ class PrinterLink:
         if self._client is not None:
             self._client.disconnect()
             self._client.loop_stop()
-
-    def supervisor_alive(self) -> bool:
-        """True while the link is doing its job: still trying to reach the printer for the first
-        time, or handed over to the MQTT client's own thread (which reconnects by itself)."""
-        return self._supervisor.is_alive() or self._client is not None
 
     def _establish_then_connect(self) -> None:
         """Until the printer's certificate is pinned no credential may be sent, so wait for the

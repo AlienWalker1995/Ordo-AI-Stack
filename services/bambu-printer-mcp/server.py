@@ -9,15 +9,12 @@ from __future__ import annotations
 
 import logging
 import os
-import tempfile
 
 from bambu_printer.config import load_config
 from bambu_printer.link import PrinterLink
 from bambu_printer.tools import READ_ONLY_TOOLS, PrinterTools, enabled_tools
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import ToolAnnotations
-from starlette.requests import Request
-from starlette.responses import JSONResponse
 
 from secret_env import read_secret
 
@@ -44,24 +41,6 @@ get_camera_frame.__doc__ = PrinterTools.get_camera_frame.__doc__
 for tool_name in enabled_tools(config.allowed_tools):
     function = get_camera_frame if tool_name == "get_camera_frame" else getattr(tools, tool_name)
     mcp.add_tool(function, name=tool_name, annotations=ToolAnnotations(readOnlyHint=tool_name in READ_ONLY_TOOLS))
-
-
-@mcp.custom_route("/healthz", methods=["GET"])
-async def healthz(request: Request) -> JSONResponse:
-    """The container's health: this server can do its job. That is more than "the process is
-    up" (the link to the printer is being maintained and the state volume takes writes) and
-    deliberately less than "the printer answers": a printer that is switched off is normal, and
-    get_status reports it."""
-    problems = []
-    if not link.supervisor_alive():
-        problems.append("the link to the printer has stopped")
-    try:
-        with tempfile.TemporaryFile(dir=config.state_dir):
-            pass
-    except OSError as error:
-        problems.append(f"the state volume {config.state_dir} is not writable ({error.strerror})")
-    body = {"healthy": not problems, "problems": problems, "printer_connected": link.session.connected}
-    return JSONResponse(body, status_code=503 if problems else 200)
 
 
 if __name__ == "__main__":

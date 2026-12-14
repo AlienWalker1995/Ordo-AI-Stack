@@ -331,7 +331,6 @@ def test_a_printer_that_is_off_is_unavailable_and_is_found_when_it_comes_back(tm
     try:
         assert _wait(lambda: "not reachable" in link.connection()["detail"])
         assert link.connection()["connected"] is False
-        assert link.supervisor_alive()                      # still trying: a printer that is off is normal
         with pytest.raises(link_module.PrinterUnavailable, match="not reachable"):
             link.session.confirm(protocol.chamber_light("on"), timeout=0.3)
         switched_on = FakePrinter(certificate, ports=ports)

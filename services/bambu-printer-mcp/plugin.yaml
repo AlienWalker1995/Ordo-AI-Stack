@@ -42,9 +42,6 @@ mcp:
   # (SECURITY.md, "MCP SSRF"). Its tools take no host and no URL: the only address it dials is
   # BAMBU_HOST.
   network: stack
-  # Read-only root filesystem, no capabilities, a process ceiling. The image runs as uid 1000 and
-  # writes only to the state volume below.
-  hardened: true
   # An upload of a large print file takes longer than LiteLLM's default 60 second tool timeout.
   timeout: 300
   # server.py reads it with secret_env.read_secret (BAMBU_ACCESS_CODE_FILE).
@@ -64,15 +61,6 @@ mcp:
     BAMBU_MAX_NOZZLE_TEMP: ${BAMBU_MAX_NOZZLE_TEMP:-}
     BAMBU_MAX_BED_TEMP: ${BAMBU_MAX_BED_TEMP:-}
     BAMBU_ALLOWED_TOOLS: ${BAMBU_ALLOWED_TOOLS:-}
-  # Overrides the default MCP probe, which passes on any HTTP answer. /healthz answers 200 only
-  # while the server maintains its link to the printer and its state volume takes writes. A
-  # printer that is switched off does NOT fail it (that is normal, and get_status reports it).
-  healthcheck:
-    test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9000/healthz', timeout=5)"]
-    interval: 30s
-    timeout: 10s
-    retries: 3
-    start_period: 30s
   # Every tool the server registers (bambu_printer/tools.py; a test holds the two lists equal).
   # The first six change nothing on the printer; `send_gcode` passes its input unchecked.
   tools: [get_status, get_full_state, get_ams, get_firmware, list_files, get_camera_frame, upload_file, start_print, pause_print, resume_print, stop_print, set_nozzle_temperature, set_bed_temperature, set_fan_speed, set_speed_level, set_chamber_light, home_axes, jog_axis, load_filament, unload_filament, ams_control, set_ams_filament, send_gcode]

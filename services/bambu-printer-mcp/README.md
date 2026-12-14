@@ -145,9 +145,13 @@ What the tools refuse before anything is sent:
 - A temperature outside 0 to the maximum, a fan outside 0 to 100, a jog of 0 or beyond 100 mm, a
   value outside an enumeration (fan, speed level, axis, AMS action), a number given as text.
 - A file name that is not a plain `.3mf` or `.gcode` name (no folders, no `..`, a limited
-  character set), an upload source outside the mounted folder, a base64 upload over 4 MiB.
-- `start_print`, `home_axes`, `jog_axis`, `load_filament` and `unload_filament` while a job is
-  active; `pause_print`, `resume_print` and `stop_print` when there is nothing to act on.
+  character set), an upload source outside the mounted folder, a mounted file over 1 GiB, a
+  base64 upload over 4 MiB.
+- `start_print`, `home_axes`, `jog_axis`, `load_filament` and `unload_filament` unless the
+  printer has reported, since the server last connected, a job state in which no job is active
+  (`IDLE`, `FINISH` or `FAILED`). They fail closed: right after a connect they wait up to 20
+  seconds for that first report, and refuse without one. `pause_print`, `resume_print` and
+  `stop_print` are refused when there is nothing to act on.
 
 `send_gcode` is the exception by design: it is checked for size and printable characters only, so
 it bypasses the temperature limits and every other check. Leave it out (below) unless you want it.
@@ -182,7 +186,8 @@ above ever holds a tool that changes the printer.
 
 - `path`: a file in `${DATA_PATH}/bambu-printer/` on the host, mounted read-only at `/files`. The
   agent sees the same folder as `/workspace/data/bambu-printer/`, so it can put a sliced file there
-  and upload it by name. This is the way for real print files.
+  and upload it by name. This is the way for real print files, up to 1 GiB; the file is streamed
+  to the printer, not held in memory.
 - `content_base64`: the file itself, at most 4 MiB. For small files only.
 
 Files go to the root of the printer's SD card. The server does not slice: upload a sliced
@@ -226,12 +231,12 @@ every printer the vendor ever made).
   and 6000 (camera).
 - `scripts/ssrf-egress-block.sh` drops traffic from the stack network to private address ranges.
   If you run it, the printer is in such a range and this server cannot reach it.
-- No published port. Read-only root filesystem, every capability dropped, `no-new-privileges`,
-  uid 1000, 1 CPU, 2 GB, 256 processes. It writes only to the `bambu-printer-state` volume.
-- **Health.** The container is healthy while the server keeps its link to the printer alive and
-  its state volume takes writes. A printer that is switched off is normal and does not make the
-  container unhealthy: `get_status` reports `connection.connected: false` with the reason, and
-  the server reconnects when the printer is back.
+- No published port. The baseline of every MCP server (`no-new-privileges`, 1 CPU, 2 GB), and
+  the image runs as uid 1000. It writes only to the `bambu-printer-state` volume.
+- **Health.** The default MCP probe: the container is healthy while the server answers on its MCP
+  port. A printer that is switched off is normal and does not make the container unhealthy:
+  `get_status` reports `connection.connected: false` with the reason, and the server reconnects
+  when the printer is back.
 - A wrong access code is reported by `get_status` and not retried. Store the right one
   (`ordo secrets set BAMBU_ACCESS_CODE --from-stdin`) and `ordo apply`.
 

@@ -9,6 +9,7 @@ import ast
 import base64
 import copy
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -236,6 +237,36 @@ def test_upload_refuses_a_path_outside_the_mounted_folder(tools, tmp_path):
     for path in ("../secret.3mf", str(tmp_path / "secret.3mf")):
         with pytest.raises(ToolError, match="inside"):
             tools.upload_file("part.3mf", path=path)
+
+
+def test_upload_refuses_a_path_with_a_nul_byte(tools):
+    with pytest.raises(ToolError, match="path must name a file"):
+        tools.upload_file("part.3mf", path="part\x00.3mf")
+
+
+def test_upload_refuses_a_mounted_file_over_the_size_limit_without_reading_it(tools, link, tmp_path, monkeypatch):
+    monkeypatch.setattr(tools_module, "MAX_MOUNTED_UPLOAD_BYTES", 10)
+    (tmp_path / "files" / "huge.3mf").write_bytes(b"x" * 11)
+
+    def no_reading(*args, **kwargs):
+        raise AssertionError("an oversized file must be refused before it is read")
+
+    monkeypatch.setattr(Path, "read_bytes", no_reading)
+    monkeypatch.setattr(Path, "open", no_reading)
+    with pytest.raises(ToolError, match="too large"):
+        tools.upload_file("huge.3mf", path="huge.3mf")
+    assert "huge.3mf" not in link.files
+
+
+def test_a_mounted_file_is_streamed_to_the_printer_not_read_whole(tools, link, tmp_path, monkeypatch):
+    (tmp_path / "files" / "bracket.3mf").write_bytes(b"3mf" * 100)
+
+    def no_reading_whole(*args, **kwargs):
+        raise AssertionError("a mounted file must be streamed, not read into memory")
+
+    monkeypatch.setattr(Path, "read_bytes", no_reading_whole)
+    assert tools.upload_file("bracket.3mf", path="bracket.3mf")["reported"]["size"] == 300
+    assert link.files["bracket.3mf"] == b"3mf" * 100
 
 
 def test_upload_refuses_a_missing_file_bad_base64_and_an_oversized_payload(tools):
@@ -470,6 +501,91 @@ def test_an_unacknowledged_or_refused_command_is_an_error(tools, simulated, call
     simulated.rejected.update({"gcode_line", "ams_control"})
     with pytest.raises(link_module.CommandRejected, match="refused by the fake printer"):
         call(tools)
+
+
+# --- acting tools fail closed while the job state is not known ---------------------------------------
+
+# The tools that would disturb a print: each must see a real report of a job that is not active.
+ACTING_TOOLS = [
+    pytest.param(lambda t: t.start_print("old-part.3mf"), id="start_print"),
+    pytest.param(lambda t: t.home_axes(), id="home_axes"),
+    pytest.param(lambda t: t.jog_axis("X", 5), id="jog_axis"),
+    pytest.param(lambda t: t.load_filament(external_spool=True, nozzle_celsius=220), id="load_filament"),
+    pytest.param(lambda t: t.unload_filament(), id="unload_filament"),
+]
+
+
+class FirstConnectLink(OfflineLink):
+    """Signed in, with the first status report not yet arrived: the window after the MQTT
+    connect and before the printer answers push_all."""
+
+    def __init__(self, simulated: SimulatedPrinter) -> None:
+        self.session = link_module.PrinterSession(self._publish)
+        self._simulated = simulated
+        self.files = {"old-part.3mf": b"x" * 10}
+        self.store_uploads = True
+        self.session.mark_connected()
+
+
+@pytest.mark.parametrize("call", ACTING_TOOLS)
+def test_an_acting_tool_is_refused_before_the_first_status_report(tmp_path, simulated, call):
+    simulated.state["gcode_state"] = "RUNNING"          # a print is live, but nothing has said so yet
+    tools = tools_module.PrinterTools(load_config(_site(tmp_path), ACCESS_CODE), FirstConnectLink(simulated),
+                                      confirm_timeout=0.2)
+    with pytest.raises(ToolError, match="no status report"):
+        call(tools)
+    assert not simulated.requests
+
+
+@pytest.mark.parametrize("call", ACTING_TOOLS)
+def test_an_acting_tool_is_refused_when_the_report_names_no_job_state(tmp_path, simulated, call):
+    link = FirstConnectLink(simulated)
+    link.session.handle_message({"print": {"command": "push_status", "nozzle_temper": 24.0}})
+    tools = tools_module.PrinterTools(load_config(_site(tmp_path), ACCESS_CODE), link, confirm_timeout=0.2)
+    with pytest.raises(ToolError, match="unknown"):
+        call(tools)
+    assert not simulated.requests
+
+
+@pytest.mark.parametrize("call", ACTING_TOOLS)
+def test_a_report_from_before_a_reconnect_does_not_count(tools, simulated, link, call):
+    # The printer may have started a job from its own screen while the connection was down.
+    link.session.mark_disconnected("the connection to the printer was lost")
+    link.session.mark_connected()
+    with pytest.raises(ToolError, match="no status report"):
+        call(tools)
+    assert not simulated.requests
+
+
+def test_an_acting_tool_waits_for_the_first_report_and_then_acts_on_it(tmp_path, simulated):
+    link = FirstConnectLink(simulated)
+    tools = tools_module.PrinterTools(load_config(_site(tmp_path), ACCESS_CODE), link, confirm_timeout=5)
+    first_report = threading.Timer(0.1, link.session.handle_message, [{"print": copy.deepcopy(IDLE_STATE)}])
+    first_report.start()
+    try:
+        assert tools.home_axes()["confirmed"] is True
+    finally:
+        first_report.cancel()
+
+
+def test_a_first_report_of_an_active_job_refuses_the_tool(tmp_path, simulated):
+    link = FirstConnectLink(simulated)
+    tools = tools_module.PrinterTools(load_config(_site(tmp_path), ACCESS_CODE), link, confirm_timeout=5)
+    running = {**copy.deepcopy(IDLE_STATE), "gcode_state": "RUNNING"}
+    first_report = threading.Timer(0.1, link.session.handle_message, [{"print": running}])
+    first_report.start()
+    try:
+        with pytest.raises(ToolError, match="RUNNING"):
+            tools.jog_axis("X", 5)
+    finally:
+        first_report.cancel()
+
+
+def test_an_acting_tool_on_a_disconnected_printer_is_unavailable(tools, simulated, link):
+    link.session.mark_disconnected("the printer at 192.0.2.10 is not reachable: timed out")
+    with pytest.raises(link_module.PrinterUnavailable, match="not reachable"):
+        tools.home_axes()
+    assert not simulated.requests
 
 
 # --- filament ---------------------------------------------------------------------------------------
