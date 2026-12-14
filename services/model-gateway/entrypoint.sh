@@ -9,6 +9,11 @@ set -eu
 . /app/secret-env.sh
 ordo_secret_file_env LITELLM_MASTER_KEY LITELLM_SALT_KEY DATABASE_PASSWORD THROUGHPUT_RECORD_TOKEN \
     LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET
+# The credential LiteLLM presents to each MCP server that declares `auth:` (the rendered
+# mcp_servers.yaml reads it as `os.environ/<NAME>`). The render names them, space-separated, in
+# MCP_AUTH_SECRET_NAMES (ordo/render/compose.py); unset means no server declares one.
+# shellcheck disable=SC2086
+ordo_secret_file_env ${MCP_AUTH_SECRET_NAMES:-}
 
 # Fail loud: LITELLM_MASTER_KEY is the ONLY auth on the SSO-bypassing /llm + /mcp edge routes.
 # Refuse a missing OR weak key (`local` ran for months). Shape: sk- followed by >= 32 chars.

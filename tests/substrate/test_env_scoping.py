@@ -38,7 +38,7 @@ SITE = {"CADDY_BIND": "127.0.0.1", "CADDY_TAILNET_HOSTNAME": "host.example.ts.ne
         "HERMES_MAX_TOKENS": "32768",
         "HERMES_COMPRESSION_THRESHOLD_PERCENT": "0.8", "LLAMACPP_OVERRIDE_KV": "x=int:1",
         "LLAMACPP_CPU_MODEL": "cpu.gguf", "LLAMACPP_EMBED_MODEL": "embed.gguf",
-        "IMMICH_UPLOAD_LOCATION": "/srv/immich",
+        "IMMICH_UPLOAD_LOCATION": "/srv/immich", "GOOGLE_WORKSPACE_MCP_USER": "auditor@example.com",
         # The operator's own address for Immich, which renders the keys of its Google-only lock.
         "IMMICH_PUBLIC_URL": "https://photos.example.com", "IMMICH_TRUSTED_PROXIES": "192.0.2.10"}
 # A model placement (catalog n_cpu_moe, cpu_threads, load_mode), which the auto-picked model does not

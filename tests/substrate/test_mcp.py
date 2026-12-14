@@ -135,8 +135,8 @@ def test_litellm_name_collision_is_a_hard_error():
 def test_fragment_carries_auth_timeout_and_explicit_defaults():
     from ordo.render.engine import _render_mcp, render_litellm_mcp_fragment
     from ordo.render.plugins import Plugin
-    # No registered server currently declares upstream auth (the bridged servers listen on the
-    # internal MCP network only), so drive the auth path from a synthetic manifest.
+    # Drive the auth path from a synthetic manifest (the registered server that declares upstream
+    # auth, cloudflare-mcp, is opt-in and has its own tests in test_readonly_mcp_plugins.py).
     authed = Plugin.from_dict({"id": "authed", "kind": "mcp",
                                "mcp": {"image": "i:1@sha256:" + "a" * 64, "transport": "http",
                                        "port": 9000, "healthcheck": _HC,
@@ -364,7 +364,7 @@ def test_the_gateway_config_digest_is_the_digest_of_what_write_puts_in_its_confi
 # other ordo-net container, the LAN, the tailnet and the internet. No egress filter applies to them
 # on Docker Desktop (SECURITY.md, "MCP SSRF"), so adding one widens the SSRF surface: justify it,
 # add it here and name it in that SECURITY.md row.
-STACK_NETWORK_MCP = {"comfyui-mcp", "orchestration", "qdrant-rag", "searxng"}
+STACK_NETWORK_MCP = {"comfyui-mcp", "google-workspace-mcp", "orchestration", "qdrant-rag", "searxng"}
 
 
 def test_stack_network_mcp_servers_are_the_documented_set():

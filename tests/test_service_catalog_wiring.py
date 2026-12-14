@@ -44,7 +44,8 @@ RENDER_HARDWARE = {"gpus": [{"name": "primary", "vram_gb": 32, "uuid": "GPU-prim
                             {"name": "secondary", "vram_gb": 8, "uuid": "GPU-secondary"}], "ram_gb": 128}
 RENDER_SITE = {"CADDY_BIND": "127.0.0.1", "CADDY_TAILNET_HOSTNAME": "host.example.ts.net",
                "CADDY_TAILNET_DOMAIN": "example.ts.net", "SSO_ALLOWED_EMAILS": "me@example.com",
-               "MEMORY_VAULT_PATH": "/srv/vault", "IMMICH_UPLOAD_LOCATION": "/srv/immich"}
+               "MEMORY_VAULT_PATH": "/srv/vault", "IMMICH_UPLOAD_LOCATION": "/srv/immich",
+               "GOOGLE_WORKSPACE_MCP_USER": "auditor@example.com"}
 
 
 @functools.cache

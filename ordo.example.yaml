@@ -38,6 +38,9 @@ dashboard: dashboard
 # `langfuse`: self-hosted agent tracing (see services/langfuse/README.md), six containers behind
 # the `langfuse` compose profile, and `immich`: a photo library over your existing photo folders,
 # read-only and CPU-only (see services/immich/README.md; it needs the IMMICH_* site keys below).
+# Two read-only MCP tool sources are opt-in as well: `cloudflare-mcp` (a Cloudflare account, see
+# services/cloudflare-mcp/README.md) and `google-workspace-mcp` (Gmail and Drive of one account,
+# see services/google-workspace-mcp/README.md; it needs GOOGLE_WORKSPACE_MCP_USER below).
 # To run one, replace `auto` with an explicit list that includes it.
 plugins: auto
 
@@ -64,6 +67,7 @@ site:
   # IMMICH_LIBRARIES: family=/srv/photos/family,scans=photos-scans   # name=source, mounted read-only
   # IMMICH_THUMBS_LOCATION: /srv/fast/immich-thumbs                  # optional: thumbnails elsewhere
   # IMMICH_ENCODED_VIDEO_LOCATION: /srv/fast/immich-encoded-video    # optional: encoded video elsewhere
+  # GOOGLE_WORKSPACE_MCP_USER: auditor@example.com   # `google-workspace-mcp`: the one account it reads as
   # Serve Immich on an https address of your own, through an ingress you run. It puts Immich on
   # the public internet and locks sign-in to Google (services/immich/README.md, "Serving it on a
   # public address"). Leave it unset to keep Immich on the private address alone.
