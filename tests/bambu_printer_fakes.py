@@ -195,6 +195,17 @@ def _mqtt_packet(first_byte: int, body: bytes) -> bytes:
             return bytes([first_byte]) + bytes(encoded) + body
 
 
+def _hang_up(sock: socket.socket) -> None:
+    """Close a socket that another thread may be blocked on. On Linux, close() alone leaves that
+    thread's accept() or recv() running and the socket open; shutting it down first ends both.
+    (Windows refuses to shut down a listening socket, and there close() is enough.)"""
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    sock.close()
+
+
 class FakePrinter:
     """The fake printer on loopback. `mqtt_port`, `ftps_port` and `camera_port` are its ports
     (free ones, unless `ports` names them: a printer that is switched back on)."""
@@ -234,12 +245,12 @@ class FakePrinter:
         with self._lock:
             subscribers, self._subscribers = self._subscribers, []
         for connection in subscribers:
-            connection.close()
+            _hang_up(connection)
 
     def close(self) -> None:
         self._closing.set()
         for listener in self._listeners:
-            listener.close()
+            _hang_up(listener)
         self.drop_clients()
 
     # -- plumbing --
