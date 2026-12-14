@@ -48,6 +48,7 @@ PROFILE_FILES = {
     "filament/fdm_filament_common.json": {
         "type": "filament", "name": "fdm_filament_common", "from": "system", "instantiation": "false",
         "filament_density": ["0"], "nozzle_temperature": ["200"], "nozzle_temperature_initial_layer": ["200"],
+        "nozzle_temperature_range_high": ["240"],
         "textured_plate_temp_initial_layer": ["45"], "cool_plate_temp_initial_layer": ["35"],
         "filament_retraction_length": ["nil"], "filament_extruder_variant": ["Direct Drive Standard"]},
     "filament/fdm_filament_pla.json": {
@@ -129,6 +130,7 @@ PROJECT_SETTINGS = {
     "printer_settings_id": PRINTER, "printer_model": "Test Printer", "print_settings_id": PROCESS,
     "filament_settings_id": [FILAMENT], "filament_type": ["PLA"], "curr_bed_type": BED_TYPE,
     "printable_area": ["0x0", "256x0", "256x256", "0x256"], "bed_exclude_area": ["0x0", "18x0", "18x28", "0x28"],
+    "printable_height": "250", "nozzle_temperature_range_high": ["240"],
     "nozzle_temperature_initial_layer": ["220", "220"], "textured_plate_temp_initial_layer": ["55"],
     "layer_height": "0.2",
 }

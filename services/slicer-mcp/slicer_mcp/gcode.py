@@ -90,9 +90,13 @@ class GcodeFacts:
     filament_mm: float | None = None
     filament_g: float | None = None
     max_z_mm: float | None = None
+    # The highest Z of any extrusion between the start and end sequences, from the moves themselves.
+    extrusion_max_z_mm: float | None = None
     nozzle_at_first_extrusion: int | None = None
     bed_at_first_extrusion: int | None = None
     nozzle_commanded: list[int] = dataclasses.field(default_factory=list)
+    # The nozzle temperatures commanded between the start and end sequences: the print itself.
+    nozzle_commanded_in_print: list[int] = dataclasses.field(default_factory=list)
     bed_commanded: list[int] = dataclasses.field(default_factory=list)
 
     @property
@@ -117,7 +121,11 @@ class Expectation:
     """What the output must show, taken from the presets or the project that were sliced."""
     printer_model: str = ""
     printable_area: Rectangle | None = None
+    printable_height: float | None = None
     nozzle_temperatures: set[int] = dataclasses.field(default_factory=set)
+    # The filament's nozzle_temperature_range_high: no nozzle command of the print may exceed it. The
+    # printer's own start sequence may (a P1S cleans its nozzle at 250 °C whatever the filament).
+    max_nozzle_temperature: int | None = None
     bed_temperatures: set[int] = dataclasses.field(default_factory=set)
     # identify id -> object name, for every object that must be printed.
     objects: dict[int, str] = dataclasses.field(default_factory=dict)
@@ -158,7 +166,9 @@ def expectation_from_settings(settings: dict[str, Any], objects: dict[int, str] 
     return Expectation(
         printer_model=str(settings.get("printer_model", "")),
         printable_area=bounding_rectangle(parse_points(",".join(values(settings, "printable_area")))),
+        printable_height=_lowest_number(settings, "printable_height"),
         nozzle_temperatures=_temperatures(settings, "nozzle_temperature_initial_layer"),
+        max_nozzle_temperature=min(_temperatures(settings, "nozzle_temperature_range_high"), default=None),
         bed_temperatures=_temperatures(settings, bed_key) if bed_key else set(),
         objects=dict(objects or {}),
     )
@@ -176,6 +186,19 @@ def _temperatures(settings: dict[str, Any], key: str) -> set[int]:
     return numbers
 
 
+def _lowest_number(settings: dict[str, Any], key: str) -> float | None:
+    """The lowest number a setting holds (the strictest, when it has one entry per variant), or
+    None when it holds none."""
+    numbers = []
+    for entry in values(settings, key):
+        for part in entry.split(","):
+            try:
+                numbers.append(float(part))
+            except ValueError:
+                continue
+    return min(numbers, default=None)
+
+
 def read_gcode(lines: Iterable[str]) -> GcodeFacts:
     return _Reader().read(lines)
 
@@ -185,7 +208,7 @@ class _Reader:
 
     def __init__(self) -> None:
         self.facts = GcodeFacts(settings={})
-        self.x = self.y = 0.0
+        self.x = self.y = self.z = 0.0
         self.e = 0.0
         self.absolute_moves = True
         self.absolute_extrusion = True
@@ -251,10 +274,13 @@ class _Reader:
             self.absolute_extrusion = False
         elif name == "G92":
             self.x, self.y, self.e = words.get("X", self.x), words.get("Y", self.y), words.get("E", self.e)
+            self.z = words.get("Z", self.z)
         elif name in ("M104", "M109") and "S" in words:
             temperature = int(words["S"])
             self.nozzle_by_tool[int(words.get("T", self.tool))] = temperature
             self.facts.nozzle_commanded.append(temperature)
+            if self.in_print:
+                self.facts.nozzle_commanded_in_print.append(temperature)
         elif name in ("M140", "M190") and "S" in words:
             self.bed = int(words["S"])
             self.facts.bed_commanded.append(self.bed)
@@ -265,17 +291,24 @@ class _Reader:
         start_x, start_y = self.x, self.y
         if self.absolute_moves:
             end_x, end_y = words.get("X", start_x), words.get("Y", start_y)
+            self.z = words.get("Z", self.z)
         else:
             end_x, end_y = start_x + words.get("X", 0.0), start_y + words.get("Y", 0.0)
+            self.z += words.get("Z", 0.0)
         extruded = 0.0
         if "E" in words:
             extruded = words["E"] - self.e if self.absolute_extrusion else words["E"]
             if self.absolute_extrusion:
                 self.e = words["E"]
         self.x, self.y = end_x, end_y
-        if not self.in_print or extruded <= 0 or (end_x, end_y) == (start_x, start_y):
+        if not self.in_print or extruded <= 0:
             return
-        if name in ("G2", "G3"):
+        is_arc = name in ("G2", "G3")
+        # A straight move that ends where it starts extrudes in place. An arc that does is a full
+        # circle, and is measured like any other arc.
+        if not is_arc and (end_x, end_y) == (start_x, start_y):
+            return
+        if is_arc:
             path = _arc_points(start_x, start_y, end_x, end_y, words.get("I", 0.0), words.get("J", 0.0),
                                clockwise=name == "G2")
         else:
@@ -287,6 +320,8 @@ class _Reader:
         if facts.nozzle_at_first_extrusion is None:
             facts.nozzle_at_first_extrusion = self.nozzle_by_tool.get(self.tool, self.nozzle_by_tool.get(0))
             facts.bed_at_first_extrusion = self.bed
+        if facts.extrusion_max_z_mm is None or self.z > facts.extrusion_max_z_mm:
+            facts.extrusion_max_z_mm = self.z
         box = facts.extrusion_box or Rectangle(path[0][0], path[0][1], path[0][0], path[0][1])
         for x, y in path:
             box.min_x, box.max_x = min(box.min_x, x), max(box.max_x, x)
@@ -350,6 +385,12 @@ def verify(facts: GcodeFacts, expected: Expectation) -> dict[str, Any]:
     if expected.printable_area is not None and area is not None and expected.printable_area != area:
         failures.append(f"the G-code was made for a printable area of {area.as_dict()}, "
                         f"the selected printer has {expected.printable_area.as_dict()}")
+    heights = [height for height in (facts.max_z_mm, facts.extrusion_max_z_mm) if height is not None]
+    if expected.printable_height is None:
+        failures.append("the printer's printable_height is unknown, so the height of the print cannot be checked")
+    elif heights and max(heights) > expected.printable_height + POSITION_TOLERANCE_MM:
+        failures.append(f"the print is taller than the printer: it reaches Z {max(heights)} mm, "
+                        f"the printable_height is {expected.printable_height} mm")
     if expected.printer_model and facts.printer_model != expected.printer_model:
         failures.append(f"the G-code is for printer model {facts.printer_model!r}, "
                         f"the selected printer is {expected.printer_model!r}")
@@ -364,6 +405,15 @@ def verify(facts: GcodeFacts, expected: Expectation) -> dict[str, Any]:
         elif commanded not in wanted:
             failures.append(f"the {what} is at {commanded} °C when the print starts, "
                             f"the filament's first-layer setting is {sorted(wanted)} °C")
+
+    if expected.max_nozzle_temperature is None:
+        failures.append("the filament's nozzle_temperature_range_high is unknown, so the nozzle temperatures "
+                        "commanded cannot be checked")
+    else:
+        too_hot = sorted({t for t in facts.nozzle_commanded_in_print if t > expected.max_nozzle_temperature})
+        if too_hot:
+            failures.append(f"the print heats the nozzle to {too_hot} °C, above the filament's "
+                            f"nozzle_temperature_range_high of {expected.max_nozzle_temperature} °C")
 
     missing = {identify_id: name for identify_id, name in expected.objects.items()
                if identify_id not in facts.object_ids}
@@ -399,9 +449,13 @@ def verify(facts: GcodeFacts, expected: Expectation) -> dict[str, Any]:
         "nozzle_temperature_at_start_c": facts.nozzle_at_first_extrusion,
         "bed_temperature_at_start_c": facts.bed_at_first_extrusion,
         "nozzle_temperatures_commanded_c": sorted(set(facts.nozzle_commanded)),
+        "nozzle_temperatures_commanded_in_print_c": sorted(set(facts.nozzle_commanded_in_print)),
         "bed_temperatures_commanded_c": sorted(set(facts.bed_commanded)),
         "layers": facts.layer_changes,
         "max_z_mm": facts.max_z_mm,
+        "extrusion_max_z_mm": facts.extrusion_max_z_mm,
+        "printable_height_mm": expected.printable_height,
+        "max_nozzle_temperature_c": expected.max_nozzle_temperature,
         "print_time_seconds": facts.print_seconds,
         "filament_length_mm": facts.filament_mm,
         "filament_weight_g": facts.filament_g,

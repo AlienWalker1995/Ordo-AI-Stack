@@ -216,6 +216,7 @@ class SlicerTools:
             selected = gcode.expectation_from_settings(self._guarded(self._library.full_preset, "printer", vendor,
                                                                      printer))
             expected.printer_model, expected.printable_area = selected.printer_model, selected.printable_area
+            expected.printable_height = selected.printable_height
         return {"path": self._files.relative(sliced), "plate": plate,
                 "verification": self._verify(sliced, plate, expected)}
 
@@ -231,8 +232,9 @@ class SlicerTools:
                 raise ToolError(f"the slicer wrote no G-code for plate {plate} (it wrote {available})")
             if not expected.objects:
                 expected.objects = self._guarded(project.printed_objects, archive, plate)
-            text = self._guarded(project.read_gcode_text, archive, plate)
-        summary = gcode.verify(gcode.read_gcode(text.splitlines()), expected)
+            # Read while the archive is open: the G-code streams out of it line by line.
+            facts = self._guarded(lambda: gcode.read_gcode(project.gcode_lines(archive, plate)))
+        summary = gcode.verify(facts, expected)
         if object_count is not None:
             if len(available) > 1:
                 summary["failures"].append(f"the models needed {len(available)} plates: they must fit one")

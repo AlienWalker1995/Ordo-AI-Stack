@@ -67,7 +67,7 @@ def test_the_printed_objects_of_a_sliced_plate_leave_out_the_skipped_ones(tmp_pa
     path = write_project(tmp_path / "parts.gcode.3mf", gcode_by_plate={1: gcode_text()}, skipped=(58,))
     with project.open_archive(path) as archive:
         assert project.printed_objects(archive, 1) == {47: "bracket.stl"}
-        assert project.read_gcode_text(archive, 1) == gcode_text()
+        assert "".join(project.gcode_lines(archive, 1)) == gcode_text()
         with pytest.raises(project.ProjectError, match="does not describe plate 2"):
             project.printed_objects(archive, 2)
 
@@ -97,6 +97,59 @@ def test_xml_that_declares_a_document_type_is_refused(tmp_path):
     path = write_project(tmp_path / "parts.3mf", extra_parts={project.MODEL_SETTINGS: bomb})
     with pytest.raises(project.ProjectError, match="document type"):
         project.describe(path)
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-32"])
+def test_xml_in_an_encoding_the_document_type_guard_cannot_read_is_refused(tmp_path, encoding):
+    # The guard looks for the ASCII bytes of `<!DOCTYPE`; in UTF-16 they are not there, and the
+    # XML parser would read the part anyway.
+    bomb = '<?xml version="1.0"?><!DOCTYPE config [<!ENTITY a "aaaa">]><config>&a;</config>'.encode(encoding)
+    path = write_project(tmp_path / "parts.3mf", extra_parts={project.MODEL_SETTINGS: bomb})
+    with pytest.raises(project.ProjectError, match="does not start with"):
+        project.describe(path)
+
+
+def test_xml_with_a_utf8_byte_order_mark_or_leading_whitespace_is_read(tmp_path):
+    settings = b'\xef\xbb\xbf\n  <config><object id="2"><metadata key="name" value="a.stl"/></object></config>'
+    path = write_project(tmp_path / "parts.3mf", extra_parts={project.MODEL_SETTINGS: settings})
+    with project.open_archive(path) as archive:
+        objects, _ = project.read_plates(archive)
+    assert objects[2]["name"] == "a.stl"
+
+
+def _write_large_gcode(path: Path, size: int, line: bytes) -> None:
+    """A sliced file whose G-code part unpacks to about `size` bytes (it compresses to little)."""
+    write_project(path, gcode_by_plate={1: gcode_text()})
+    with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as archive, \
+            archive.open("Metadata/plate_2.gcode", "w", force_zip64=True) as part:
+        for _ in range(size // len(line)):
+            part.write(line)
+
+
+def test_the_gcode_is_read_line_by_line_not_whole(tmp_path):
+    # A file below the input ceiling can hold a G-code part that unpacks far beyond the
+    # container's memory. Reading it must not hold the part, or a list of its lines, in memory.
+    import tracemalloc
+
+    path = tmp_path / "large.gcode.3mf"
+    _write_large_gcode(path, 24 * 1024 * 1024, b"; " + b"x" * 97 + b"\n")
+    with project.open_archive(path) as archive:
+        tracemalloc.start()
+        try:
+            count = sum(1 for _ in project.gcode_lines(archive, 2))
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+    assert count == 24 * 1024 * 1024 // 100
+    assert peak < 4 * 1024 * 1024, peak
+
+
+def test_a_gcode_line_longer_than_its_ceiling_is_refused(tmp_path):
+    path = tmp_path / "long-line.gcode.3mf"
+    _write_large_gcode(path, project.MAX_GCODE_LINE_BYTES * 4, b"x" * 1000)
+    with project.open_archive(path) as archive, pytest.raises(project.ProjectError, match="longer than"):
+        for _ in project.gcode_lines(archive, 2):
+            pass
 
 
 def test_settings_that_are_not_json_are_refused(tmp_path):

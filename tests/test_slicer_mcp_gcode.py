@@ -21,7 +21,8 @@ from slicer_mcp_fixtures import BED_TYPE, gcode_text  # noqa: E402
 
 SETTINGS = {"printer_model": "Test Printer", "printable_area": ["0x0", "256x0", "256x256", "0x256"],
             "curr_bed_type": BED_TYPE, "nozzle_temperature_initial_layer": ["220", "220"],
-            "textured_plate_temp_initial_layer": ["55"]}
+            "textured_plate_temp_initial_layer": ["55"], "printable_height": "250",
+            "nozzle_temperature_range_high": ["240"]}
 
 
 def _verify(text: str, objects: dict[int, str] | None = None, **settings) -> dict:
@@ -115,6 +116,26 @@ def test_a_clockwise_arc_bulges_the_other_way():
     assert facts.extrusion_box.min_y == pytest.approx(100.0, abs=0.1)
 
 
+def test_a_full_circle_arc_is_measured_although_it_ends_where_it_starts():
+    # A counter-clockwise full circle around (120, 100) from (100, 100) back to (100, 100).
+    arc = ("G1 X100 Y100 F9000", "G3 X100 Y100 I20 J0 E5")
+    facts = gcode.read_gcode(gcode_text(objects={}, extra_body=arc).splitlines())
+    assert facts.extrusion_box.as_dict() == pytest.approx(
+        {"min_x": 100.0, "min_y": 80.0, "max_x": 140.0, "max_y": 120.0}, abs=0.1)
+
+
+def test_a_full_circle_that_leaves_the_printable_area_fails():
+    # A circle of radius 20 around (250, 128): it reaches X 270 on a 256 mm bed, yet starts and
+    # ends at (230, 128), inside it.
+    arc = ("G1 X230 Y128 F9000", "G2 X230 Y128 I20 J0 E5")
+    assert "outside the printable area" in _failures(gcode_text(extra_body=arc))
+
+
+def test_a_full_circle_through_the_excluded_corner_fails():
+    arc = ("G1 X40 Y14 F9000", "G3 X40 Y14 I-20 J0 E5")         # reaches X 0 at Y 14
+    assert "excluded area" in _failures(gcode_text(extra_body=arc))
+
+
 def test_relative_moves_and_absolute_extrusion_are_followed():
     moves = ("G1 X100 Y100 F9000", "M82", "G92 E0", "G91", "G1 X10 E1", "G1 Y10 E2", "G1 X5 E2", "G90", "M83")
     facts = gcode.read_gcode(gcode_text(objects={}, extra_body=moves).splitlines())
@@ -154,6 +175,60 @@ def test_the_start_temperature_is_the_last_one_set_before_the_print_not_the_high
 def test_a_temperature_for_another_tool_is_not_the_printing_tools():
     lines = gcode_text().replace("; MACHINE_START_GCODE_END", "M104 T1 S150\n; MACHINE_START_GCODE_END")
     assert gcode.read_gcode(lines.splitlines()).nozzle_at_first_extrusion == 220
+
+
+def test_a_nozzle_temperature_above_the_filaments_maximum_fails_anywhere_in_the_print():
+    # The print starts at the right temperature, then a command half way raises it to 320 °C.
+    summary = _verify(gcode_text(extra_body=("M104 S320",)))
+    reason = " | ".join(summary["failures"])
+    assert summary["passed"] is False
+    assert "320" in reason and "nozzle_temperature_range_high" in reason and "240" in reason
+    assert summary["nozzle_temperatures_commanded_in_print_c"] == [320]
+
+
+def test_a_nozzle_temperature_at_the_filaments_maximum_passes():
+    assert _verify(gcode_text(extra_body=("M104 S240",)))["passed"] is True
+
+
+def test_the_printers_start_sequence_may_heat_above_the_filaments_maximum():
+    # The start sequence heats to 250 °C to clean the nozzle (as the P1S's does), above the
+    # filament's 240: that is the printer's own routine, not the print.
+    summary = _verify(gcode_text())
+    assert summary["passed"] is True and 250 in summary["nozzle_temperatures_commanded_c"]
+
+
+def test_an_unknown_nozzle_maximum_fails():
+    reason = _failures(gcode_text(), nozzle_temperature_range_high=[])
+    assert "nozzle_temperature_range_high" in reason and "cannot be checked" in reason
+
+
+def test_the_nozzle_maximum_is_the_lowest_of_its_entries():
+    expected = gcode.expectation_from_settings({**SETTINGS, "nozzle_temperature_range_high": ["260", "nil", "240"]})
+    assert expected.max_nozzle_temperature == 240
+
+
+# --- height ---------------------------------------------------------------------------------------
+
+def test_a_print_taller_than_the_printer_fails():
+    reason = _failures(gcode_text(), printable_height="15")        # the header says 20 mm
+    assert "taller than the printer" in reason and "15" in reason
+
+
+def test_extrusion_above_the_printable_height_fails_whatever_the_header_says():
+    body = ("G1 Z260 F600", "G1 X120 Y120 F9000", "G1 X130 Y120 E.5")
+    facts = gcode.read_gcode(gcode_text(extra_body=body).splitlines())
+    assert facts.extrusion_max_z_mm == 260.0
+    assert "taller than the printer" in _failures(gcode_text(extra_body=body))
+
+
+def test_relative_z_moves_are_followed():
+    body = ("G1 Z200 F600", "G91", "G1 Z30", "G1 Z30", "G90", "G1 X120 Y120 F9000", "G1 X130 Y120 E.5")
+    assert gcode.read_gcode(gcode_text(extra_body=body).splitlines()).extrusion_max_z_mm == 260.0
+
+
+def test_an_unknown_printable_height_fails():
+    reason = _failures(gcode_text(), printable_height="")
+    assert "printable_height" in reason and "cannot be checked" in reason
 
 
 # --- objects --------------------------------------------------------------------------------------
@@ -204,9 +279,11 @@ def test_the_expectation_reads_presets_a_project_and_the_gcode_settings_block_al
     from_lists = gcode.expectation_from_settings(SETTINGS)
     from_text = gcode.expectation_from_settings({
         "printer_model": "Test Printer", "printable_area": "0x0,256x0,256x256,0x256", "curr_bed_type": BED_TYPE,
-        "nozzle_temperature_initial_layer": "220,220", "textured_plate_temp_initial_layer": "55"})
+        "nozzle_temperature_initial_layer": "220,220", "textured_plate_temp_initial_layer": "55",
+        "printable_height": "250", "nozzle_temperature_range_high": "240"})
     assert from_lists == from_text
     assert from_lists.nozzle_temperatures == {220} and from_lists.bed_temperatures == {55}
+    assert from_lists.printable_height == 250.0 and from_lists.max_nozzle_temperature == 240
 
 
 def test_a_nil_temperature_entry_is_ignored():

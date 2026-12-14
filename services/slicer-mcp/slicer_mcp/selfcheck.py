@@ -15,6 +15,7 @@ It reads the profiles from the image and needs no network and no display.
 """
 from __future__ import annotations
 
+import itertools
 import os
 import sys
 import tempfile
@@ -118,8 +119,11 @@ def check_slices(files_dir: Path, work_dir: Path) -> None:
     check(summary["nozzle_temperature_at_start_c"] == 220 and summary["bed_temperature_at_start_c"] == 55,
           "temperatures at the start of the print")
     check(summary["layers"] == 100 and summary["filament_weight_g"] > 0, "layers and filament weight")
+    check(summary["printable_height_mm"] and summary["max_nozzle_temperature_c"],
+          "the printer's printable_height or the filament's nozzle maximum was not checked")
     with project.open_archive(files_dir / sliced["path"]) as archive:
-        start = project.read_gcode_text(archive, 1).split(gcode.START_SEQUENCE_END)[0]
+        start = "".join(itertools.takewhile(lambda line: not line.startswith(gcode.START_SEQUENCE_END),
+                                            project.gcode_lines(archive, 1)))
     check("machine: P1S" in start, "the G-code does not start with the P1S start sequence")
 
     again = tools.slice_model([sliced["path"]], plate=1, output_name="project.gcode.3mf")
