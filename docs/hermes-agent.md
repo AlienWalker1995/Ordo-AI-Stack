@@ -105,6 +105,15 @@ mcp_servers:
 
 It also sets the per-turn budgets, the compression context length, every `auxiliary.<task>.provider` to `main`, and the provider timeouts (see `ordo-init.sh`). On a home's first start it also hides reasoning and interim assistant updates from replies, once (marker `.ordo-response-display-seeded-v1`), so later display changes stick. Any other keys you add manually (skills, memory providers, display preferences) are preserved across restarts.
 
+Two settings are not in the volume: the image carries them as Hermes's managed config ([`services/hermes/managed-config.yaml`](../services/hermes/managed-config.yaml), installed as `/etc/hermes/config.yaml`). Hermes lays that file over the `config.yaml` of every home, profiles included (one created while the container runs too), and only root can change it: `hermes config set` on either key is refused, and a value a home's own `config.yaml` holds for either (`hermes plugins auto-update on` writes one) has no effect.
+
+| Key | Value | Why |
+|---|---|---|
+| `plugins.auto_apply` | `false` | Since Hermes 1.0.4 the gateway applies plugin updates unattended by default. Every version in this stack is pinned in the repo, so a plugin changes when the image does. The daily check still runs and only reports. |
+| `security.require_https_downloads` | `true` | Hermes's package manager otherwise accepts a plain-http npm mirror. |
+
+To change one, edit the file and `ordo apply`. Hermes cannot update itself in this image either: `hermes update` and the Webapp's update button are refused because the image carries upstream's provenance marker (`/etc/hermes/image-provenance.json`), and the update channel setting does not apply to it.
+
 ## Execute-don't-propose behavior
 
 The image seeds an opinionated `SOUL.md` on first run that pushes the agent toward Claude Code-style behavior: execute via tools, never return a plan for approval, only stop when the work is verifiably done. It is ordinary configuration: edit `SOUL.md` to change it.
@@ -254,11 +263,12 @@ deprecated in Hermes 1.0 and is no longer started). So:
 
 ## Updating Hermes
 
-The image is upstream's published `nousresearch/hermes-agent` plus this stack's layer, and it never modifies Hermes: stack behavior is configuration in the boot hook, the `ops-router` and `vision-preview` plugins, the `comfyui` image_gen backend, the repo-owned ComfyUI skill notes and the seed `SOUL.md`. The base is pinned by digest in `services/hermes/Dockerfile`, next to `HERMES_PINNED_SHA` (the upstream commit that digest was built from; the build fails if they disagree). To upgrade:
+The image is upstream's published `nousresearch/hermes-agent` plus this stack's layer, and it never modifies Hermes: stack behavior is configuration in the boot hook and the managed config, the `ops-router` and `vision-preview` plugins, the `comfyui` image_gen backend, the repo-owned ComfyUI skill notes and the seed `SOUL.md`. The base is pinned by digest in `services/hermes/Dockerfile`, next to `HERMES_PINNED_SHA` (the upstream commit that digest was built from; the build fails if they disagree). To upgrade:
 
 1. `docker buildx imagetools inspect nousresearch/hermes-agent:v<release>` for the new digest (upstream publishes a tag per release); pull it and read `revision` from `/etc/hermes/image-provenance.json`.
 2. Replace the tag, the digest and `HERMES_PINNED_SHA` together in `services/hermes/Dockerfile`, and commit. `tests/test_caddyfile_invariants.py` fails until the Webapp's file routes are read again from the new image (the comment above `HERMES_FILE_ROUTES` says how), so a file route upstream added is logged at the edge.
-3. `ordo apply` from the repo root (it builds the image, renders and recreates `agent`).
+3. Read the release's new settings and changed defaults (`hermes_cli/config_defaults.py` between the two tags). One that updates, installs or downloads something unasked is turned off in `services/hermes/managed-config.yaml`.
+4. `ordo backup --only agent`, then `ordo apply` from the repo root (it builds the image, renders and recreates `agent`).
 
 Upstream migrates `config.yaml` on the first boot of a new release and logs each change; read `docker logs ordo-agent-1` after an upgrade.
 

@@ -8,7 +8,7 @@
 # helper scripts. A Hermes behavior that configuration cannot express is an
 # upstream issue, not a local patch.
 #
-# Upstream pin: nousresearch/hermes-agent:v1.0.0 (2026-12-08), by release tag and digest.
+# Upstream pin: nousresearch/hermes-agent:v1.0.4 (2026-12-14), by release tag and digest.
 # HERMES_PINNED_SHA names the upstream commit that digest was built from, and the build asserts it
 # against the image's own provenance
 # (/etc/hermes/image-provenance.json), so the two cannot disagree. scripts/stack_monitor.py reads
@@ -16,9 +16,9 @@
 # To bump: resolve the release tag's digest (`docker buildx imagetools inspect
 # nousresearch/hermes-agent:v<release>`), read `revision` from that file in the pulled image, and
 # replace the tag, the digest and HERMES_PINNED_SHA together.
-ARG HERMES_PINNED_SHA=2e0157dd930767521e3f9ed1a7f61a7b59a0576d
+ARG HERMES_PINNED_SHA=3158e0779add50282a6fa69e16e4eb2a26a9a623
 ARG HERMES_REPO=https://github.com/NousResearch/hermes-agent.git
-FROM nousresearch/hermes-agent:v1.0.0@sha256:0e964bd756f03328d591d12e5457259fdc494f014defc800dfe36798f9d392a8
+FROM nousresearch/hermes-agent:v1.0.4@sha256:d4d5a7ccb8970eb225a094b96e310c3ab72f7ce271d79e9c54e91b5e7bf2bd7b
 ARG HERMES_PINNED_SHA
 
 USER root
@@ -153,9 +153,18 @@ ENV S6_BEHAVIOUR_IF_STAGE2_FAILS=2
 # live in the home volume. ops-controller reports any change under it and Alertmanager pages
 # (ImmutableFilesModified), because a hand-patched /opt/hermes is a hotfix the next recreate undoes.
 LABEL ordo.immutable-paths="/opt/hermes"
+# Hermes's managed scope (upstream's /etc/hermes/config.yaml): values laid over every home's
+# config.yaml, the default home and each profile, which only root can change (`hermes config set`
+# refuses them). It overrides two upstream defaults, because every version in this stack is pinned
+# in the repo: plugins.auto_apply (on by default since Hermes 1.0.4: the gateway applies plugin
+# updates unattended) is off, and security.require_https_downloads (off by default: Hermes's
+# package manager accepts a plain-http npm mirror) is on. Policy goes here and not in the boot
+# hook: a value the hook writes into a home can be changed back by the agent, and a profile created
+# while the container runs would not have it until the next boot.
+COPY managed-config.yaml /etc/hermes/config.yaml
 COPY secret-env.sh /opt/ordo/secret-env.sh
 COPY ordo-init.sh /etc/cont-init.d/50-ordo
 RUN chmod -R a+rX,go-w /opt/ordo /opt/ordo-skills /opt/ordo-seed /opt/hermes/plugins/ops-router \
     /opt/hermes/plugins/image_gen/comfyui /opt/hermes/plugins/vision-preview /opt/claude-code /opt/codex \
     && chmod 0755 /etc/cont-init.d/50-ordo /usr/local/bin/claude /usr/local/bin/codex /usr/local/bin/docker \
-    && chmod 0644 /etc/claude-code/managed-settings.json /etc/codex/managed_config.toml
+    && chmod 0644 /etc/claude-code/managed-settings.json /etc/codex/managed_config.toml /etc/hermes/config.yaml
