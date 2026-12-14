@@ -9,8 +9,12 @@ tests/test_blender_mcp_image.py.
 from __future__ import annotations
 
 import ast
+import os
+import signal
 import stat
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -19,6 +23,7 @@ SERVICE = Path(__file__).resolve().parents[1] / "services" / "blender-mcp"
 sys.path.insert(0, str(SERVICE))
 
 from blender_mcp import runner as runner_module  # noqa: E402
+from blender_mcp import tools as tools_module  # noqa: E402
 from blender_mcp.config import ConfigError, load_config  # noqa: E402
 from blender_mcp.files import FileStore, default_output_name  # noqa: E402
 from blender_mcp.runner import BlenderRunner, Run, RunnerError  # noqa: E402
@@ -153,6 +158,34 @@ def test_a_script_larger_than_the_ceiling_is_refused(setup):
     with pytest.raises(ToolError, match="more than the 262144 allowed"):
         tools.run_script("#" * (256 * 1024 + 1))
     assert runner.jobs == []
+
+
+def test_a_job_that_holds_the_server_well_past_its_time_limit_is_reported_as_stuck(setup, monkeypatch):
+    # Every tool waits for the one running job. A job still running long after its own time limit
+    # means the server is wedged; /healthz reports it (server.py).
+    tools, runner, _, _ = setup
+    monkeypatch.setattr(tools_module, "STUCK_AFTER_SECONDS", 0)
+    release = threading.Event()
+    answer = runner.answer
+    runner.run = lambda job, work_dir, timeout_seconds: (release.wait(10), answer)[1]
+    worker = threading.Thread(target=tools.run_script, args=("pass",), kwargs={"timeout_seconds": 1})
+    assert tools.stuck_seconds() == 0
+    worker.start()
+    try:
+        time.sleep(0.3)
+        assert tools.stuck_seconds() == 0                     # running, within its time limit
+        time.sleep(1.2)
+        assert tools.stuck_seconds() > 0                      # past it
+    finally:
+        release.set()
+        worker.join(10)
+    assert tools.stuck_seconds() == 0                         # the job ended
+
+
+def test_the_health_endpoint_reports_a_stuck_job():
+    server = (SERVICE / "server.py").read_text(encoding="utf-8")
+    healthz = server[server.index("async def healthz"):]
+    assert "tools.stuck_seconds()" in healthz
 
 
 # --- inspect_model ------------------------------------------------------------------------------------
@@ -376,6 +409,35 @@ def test_the_runner_stops_a_blender_that_runs_out_of_time(tmp_path):
         {"action": "inspect"}, _work(tmp_path), 1)
     assert run.timed_out and run.exit_code is None and run.result is None
     assert "started" in run.output
+
+
+def test_a_process_that_escapes_the_time_limit_holding_blenders_output_cannot_wedge_the_runner(tmp_path):
+    # The script starts a child in a session of its own (so killing Blender's process group misses
+    # it) that inherits Blender's output and keeps it open. Waiting for the end of that output
+    # would wait for the child; the runner gives up on it after a short grace period instead.
+    pid_file = tmp_path / "escaped.pid"
+    script = ("import subprocess, sys, time\n"
+              "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)\n"
+              f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+              "print('started', flush=True)\n"
+              "time.sleep(60)\n")
+    started = time.monotonic()
+    try:
+        run = _script_runner(tmp_path, script).run({"action": "inspect"}, _work(tmp_path), 1)
+        elapsed = time.monotonic() - started
+    finally:
+        if pid_file.exists():
+            _stop(int(pid_file.read_text()))
+    assert run.timed_out and run.result is None
+    assert elapsed < 1 + runner_module.POST_KILL_GRACE_SECONDS + 10, elapsed
+    assert "started" in run.output
+
+
+def _stop(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
 
 
 def test_the_runner_reports_a_failure_and_a_missing_or_broken_report(tmp_path):

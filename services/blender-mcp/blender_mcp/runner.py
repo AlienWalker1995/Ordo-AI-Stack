@@ -17,6 +17,9 @@ from typing import Any
 IN_BLENDER_SCRIPT = Path(__file__).with_name("in_blender.py")
 # The 3MF add-on the image installs (Dockerfile). Blender has no 3MF support of its own.
 THREEMF_ADDON = "bl_ext.user_default.ThreeMF_io"
+# How long to keep reading Blender's output after it was killed at the time limit. A process the
+# script started in a session of its own survives that kill and may hold the output open forever.
+POST_KILL_GRACE_SECONDS = 5
 
 
 class RunnerError(RuntimeError):
@@ -60,7 +63,7 @@ class BlenderRunner:
         result_file = work_dir / "result.json"
         job_file.write_text(json.dumps({**job, "result_file": str(result_file)}), encoding="utf-8")
         # Blender writes to its user folder (a cache beside the installed add-on). The image's copy
-        # is read-only at run time, so each run gets its own, thrown away with the job.
+        # is not writable by the run-time user, so each run gets its own, thrown away with the job.
         user_resources = work_dir / "blender-user"
         try:
             shutil.copytree(self.user_resources, user_resources)
@@ -86,9 +89,27 @@ class BlenderRunner:
             exit_code: int | None = process.returncode
         except subprocess.TimeoutExpired:
             _kill_group(process)
-            output, _ = process.communicate()
+            output = _output_after_kill(process)
             exit_code = None
         return Run(exit_code=exit_code, output=output or "", result=_read_result(result_file))
+
+
+def _output_after_kill(process: subprocess.Popen) -> str:
+    """What Blender wrote, read for at most POST_KILL_GRACE_SECONDS after the kill. When something
+    else still holds the output open, stop reading: close the pipe and reap Blender alone."""
+    try:
+        output, _ = process.communicate(timeout=POST_KILL_GRACE_SECONDS)
+        return output or ""
+    except subprocess.TimeoutExpired as expired:
+        partial = expired.output or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode("utf-8", "replace")
+        # On POSIX (the container) communicate() reads with a selector, so the pipe is free to
+        # close. Elsewhere a reader thread may still be blocked on it and close() would wait for it.
+        if os.name == "posix" and process.stdout is not None:
+            process.stdout.close()
+        process.wait(timeout=POST_KILL_GRACE_SECONDS)
+        return partial + "\n[output cut off: a process the script started kept Blender's output open]\n"
 
 
 def _read_result(result_file: Path) -> dict[str, Any] | None:

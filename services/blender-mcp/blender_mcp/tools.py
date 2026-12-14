@@ -6,11 +6,13 @@ arbitrary code, held by the container it runs in and by nothing in this module.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import shutil
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,9 @@ DEFAULT_SCRIPT_SECONDS = 120
 MIN_PREVIEW_PIXELS = 64
 MAX_PREVIEW_PIXELS = 1024
 SHARED_FILE_MODE = 0o644
+# A job still holding the server this long after its own time limit is stuck: the runner stops
+# Blender at the limit and gives up on its output within seconds, so this should never happen.
+STUCK_AFTER_SECONDS = 60
 
 
 class ToolError(Exception):
@@ -43,6 +48,26 @@ class BlenderTools:
         self._max_script_seconds = max_script_seconds
         # One Blender at a time: the container has one CPU and a fixed memory ceiling.
         self._one_job = threading.Lock()
+        # When the running job's time limit ends (time.monotonic()), None while no job runs.
+        self._job_deadline: float | None = None
+
+    @contextlib.contextmanager
+    def _job(self, timeout_seconds: int):
+        """Hold the server for one Blender run with this time limit."""
+        with self._one_job:
+            self._job_deadline = time.monotonic() + timeout_seconds
+            try:
+                yield
+            finally:
+                self._job_deadline = None
+
+    def stuck_seconds(self) -> float:
+        """How long the running job has held the server beyond its time limit plus
+        STUCK_AFTER_SECONDS; 0 when no job is stuck."""
+        deadline = self._job_deadline
+        if deadline is None:
+            return 0
+        return max(0.0, time.monotonic() - deadline - STUCK_AFTER_SECONDS)
 
     # --- run_script ---------------------------------------------------------------------------------
 
@@ -67,7 +92,7 @@ class BlenderTools:
         if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int)
                 or not 1 <= timeout_seconds <= self._max_script_seconds):
             raise ToolError(f"timeout_seconds must be a whole number from 1 to {self._max_script_seconds}")
-        with self._one_job, tempfile.TemporaryDirectory(dir=self._work_root) as work_dir:
+        with self._job(timeout_seconds), tempfile.TemporaryDirectory(dir=self._work_root) as work_dir:
             script_file = Path(work_dir) / "script.py"
             script_file.write_text(script, encoding="utf-8")
             before = self._files.snapshot()
@@ -100,7 +125,7 @@ class BlenderTools:
         volume. STL, OBJ and PLY carry no unit and are read as millimetres; glTF is read as
         metres. Changes nothing."""
         model = self._input(path)
-        with self._one_job, tempfile.TemporaryDirectory(dir=self._work_root) as work_dir:
+        with self._job(self._tool_seconds), tempfile.TemporaryDirectory(dir=self._work_root) as work_dir:
             report = self._report(self._run({"action": "inspect", "model": str(model)}, Path(work_dir),
                                             self._tool_seconds), model.name)
         return {"path": self._files.relative(model), "bytes": model.stat().st_size, **report}
@@ -122,7 +147,7 @@ class BlenderTools:
         output = self._guarded(self._files.output_file, output_name or default_output_name(model, format), format)
         if output.resolve() == model:
             raise ToolError("the output would replace the model it is made from: give another output_name")
-        with self._one_job, tempfile.TemporaryDirectory(dir=self._work_root) as work_dir:
+        with self._job(self._tool_seconds), tempfile.TemporaryDirectory(dir=self._work_root) as work_dir:
             exported = Path(work_dir) / f"export.{format}"
             report = self._report(self._run({"action": "export", "model": str(model), "format": format,
                                              "output": str(exported)}, Path(work_dir), self._tool_seconds),
@@ -144,7 +169,7 @@ class BlenderTools:
             if (isinstance(pixels, bool) or not isinstance(pixels, int)
                     or not MIN_PREVIEW_PIXELS <= pixels <= MAX_PREVIEW_PIXELS):
                 raise ToolError(f"{name} must be a whole number from {MIN_PREVIEW_PIXELS} to {MAX_PREVIEW_PIXELS}")
-        with self._one_job, tempfile.TemporaryDirectory(dir=self._work_root) as work_dir:
+        with self._job(self._tool_seconds), tempfile.TemporaryDirectory(dir=self._work_root) as work_dir:
             picture = Path(work_dir) / "preview.png"
             self._report(self._run({"action": "render", "model": str(model), "output": str(picture),
                                     "width": width, "height": height}, Path(work_dir), self._tool_seconds),

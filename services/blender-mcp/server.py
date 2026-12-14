@@ -58,8 +58,12 @@ async def render_preview(path: str, width: int = 768, height: int = 576) -> Imag
 @mcp.custom_route("/healthz", methods=["GET"])
 async def healthz(request: Request) -> JSONResponse:
     """The container's health: this server can do its job. That is more than "the process is up":
-    Blender is in place, and the shared folder and the scratch space take writes."""
+    Blender is in place, the shared folder and the scratch space take writes, and no job has held
+    the server long past its time limit (every tool waits for the running one)."""
     problems = []
+    stuck = tools.stuck_seconds()
+    if stuck:
+        problems.append(f"a Blender job has held the server {stuck:.0f} seconds longer than it may")
     if not os.access(config.binary, os.X_OK):
         problems.append(f"Blender is not executable at {config.binary}")
     for what, folder in (("shared files folder", config.files_dir), ("scratch space", config.work_dir)):
