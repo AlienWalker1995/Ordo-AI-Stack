@@ -321,6 +321,21 @@ def test_a_wrong_access_code_is_reported_and_not_tried_again(tmp_path, printer):
         link.close()
 
 
+def test_a_printer_that_is_not_ready_yet_is_tried_again(tmp_path, printer):
+    # A printer that is booting or updating its firmware answers the sign-in with "server
+    # unavailable". That is no reason to give up: the link must keep trying, and say why it waits.
+    printer.connack_refusals = [3, 3]
+    link = _link(tmp_path, printer)
+    link.start()
+    try:
+        assert _wait(lambda: "not ready" in link.connection()["detail"], seconds=10), link.connection()
+        assert "BAMBU_ACCESS_CODE" not in link.connection()["detail"]
+        assert link.session.wait_until_connected(15), link.connection()
+        assert len(printer.mqtt_logins) == 3
+    finally:
+        link.close()
+
+
 def test_a_printer_that_is_off_is_unavailable_and_is_found_when_it_comes_back(tmp_path):
     certificate = write_printer_certificate(tmp_path / "printer")
     switched_off = FakePrinter(certificate)
@@ -370,6 +385,16 @@ def test_an_upload_arrives_whole(connected, printer):
     connected.upload_file("new part.3mf", io.BytesIO(content))
     assert printer.files["new part.3mf"] == content
     assert {"name": "new part.3mf", "size": len(content), "directory": False} in connected.list_files("/")
+
+
+def test_a_source_that_cannot_be_read_is_not_blamed_on_the_printer(connected, printer):
+    class VanishingFile(io.BytesIO):
+        def read(self, *args):
+            raise FileNotFoundError(2, "No such file or directory")
+
+    with pytest.raises(link_module.SourceUnreadable, match="could not be read") as raised:
+        connected.upload_file("gone.3mf", VanishingFile())
+    assert "file service" not in str(raised.value)
 
 
 def test_the_camera_returns_one_frame(connected, printer):

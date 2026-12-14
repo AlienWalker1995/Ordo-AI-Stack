@@ -40,6 +40,15 @@ class CommandTimeout(TimeoutError):
     """The printer did not confirm a command in time."""
 
 
+class SourceUnreadable(RuntimeError):
+    """The local file to upload could not be read. The printer is not at fault."""
+
+
+# The sign-in refusals that stay true until the operator changes the access code. Every other
+# refusal (a printer that is booting or updating answers "Server unavailable") is retried.
+_CREDENTIAL_REFUSALS = ("Bad user name or password", "Not authorized")
+
+
 @dataclasses.dataclass(frozen=True)
 class Ports:
     mqtt: int = protocol.MQTT_PORT
@@ -260,11 +269,16 @@ class PrinterLink:
 
     def _on_connect(self, client, userdata, flags, reason_code, properties) -> None:
         if reason_code.is_failure:
-            # A wrong access code stays wrong until the operator changes the secret, which recreates
-            # this container: stop here instead of signing in with it again and again.
-            self.session.mark_disconnected(f"the printer refused the MQTT sign-in ({reason_code}): "
-                                           "check the BAMBU_ACCESS_CODE secret")
-            client.disconnect()
+            if reason_code.getName() in _CREDENTIAL_REFUSALS:
+                # A wrong access code stays wrong until the operator changes the secret, which
+                # recreates this container: stop here instead of signing in with it again and again.
+                self.session.mark_disconnected(f"the printer refused the MQTT sign-in ({reason_code}): "
+                                               "check the BAMBU_ACCESS_CODE secret")
+                client.disconnect()
+                return
+            # Anything else (a printer still starting up) passes: the client signs in again by itself.
+            self.session.mark_disconnected(f"the printer is not ready for the MQTT sign-in ({reason_code}); "
+                                           "trying again")
             return
         client.subscribe(protocol.report_topic(self._serial))
         self.session.mark_connected()
@@ -338,8 +352,11 @@ class PrinterLink:
         return protocol.parse_listing(lines)
 
     def upload_file(self, name: str, stream: BinaryIO) -> None:
+        """Upload `stream` as /`name`. A failure to read the stream raises SourceUnreadable; a
+        failure of the printer's file service raises PrinterUnavailable. Either can leave a
+        partial file on the printer."""
         with self._ftps() as ftps:
-            ftps.storbinary(f"STOR /{name}", stream)
+            ftps.storbinary(f"STOR /{name}", _LocalSource(stream))
 
     def capture_frame(self) -> bytes:
         try:
@@ -365,6 +382,8 @@ class PrinterLink:
             ftps.login(protocol.USERNAME, self._config.access_code)
             ftps.prot_p()
             yield ftps
+        except SourceUnreadable:
+            raise
         except ftplib.Error as error:
             raise PrinterUnavailable(f"the printer's file service refused the request: {error}") from None
         except (OSError, EOFError, CertificateError) as error:
@@ -373,3 +392,17 @@ class PrinterLink:
         finally:
             if ftps is not None:
                 ftps.close()
+
+
+class _LocalSource:
+    """The file being uploaded, with read errors told apart from the printer's: an OSError while
+    reading it is raised as SourceUnreadable, which _ftps passes through unchanged."""
+
+    def __init__(self, stream: BinaryIO) -> None:
+        self._stream = stream
+
+    def read(self, size: int = -1) -> bytes:
+        try:
+            return self._stream.read(size)
+        except OSError as error:
+            raise SourceUnreadable(f"the file to upload could not be read: {error}") from None

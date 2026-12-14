@@ -176,8 +176,9 @@ class PrinterTools:
         For a .3mf project: `plate` is the plate number, and `ams_mapping` (required with
         use_ams) lists, per filament of the project in order, the AMS tray to use: 0 to 15
         (unit times 4 plus tray), or -1 for a filament the plate does not use. A plain .gcode
-        file takes no options. Refused while a job is active. Confirmed by the printer
-        reporting a job state of PREPARE, SLICING or RUNNING."""
+        file takes no options. Refused while a job is active, and for an empty file. A failed
+        upload can leave a partial file under the name: upload it again before printing it.
+        Confirmed by the printer reporting a job state of PREPARE, SLICING or RUNNING."""
         name = _print_file_name(filename)
         _whole_number("plate", plate, 1, MAX_PLATE)
         options = {"bed_leveling": bed_leveling, "flow_calibration": flow_calibration,
@@ -186,8 +187,11 @@ class PrinterTools:
             _flag(option, value)
         mapping = self._ams_mapping(use_ams, ams_mapping)
         self._refuse_during_a_job("start a print")
-        if not any(entry["name"] == name for entry in self._link.list_files("/")):
+        listed = next((entry for entry in self._link.list_files("/") if entry["name"] == name), None)
+        if listed is None:
             raise ToolError(f"{name} is not on the printer's SD card: upload it first")
+        if listed["size"] == 0:
+            raise ToolError(f"{name} is empty on the printer's SD card (a failed upload?): upload it again")
         if name.lower().endswith(".gcode"):
             request = protocol.gcode_file(name)
         else:
@@ -291,11 +295,17 @@ class PrinterTools:
         the external spool. Refused while a job is active. Confirmed by the printer reporting
         the tray as its target; loading then takes a few minutes (follow it with get_ams)."""
         _flag("external_spool", external_spool)
+        if external_spool and nozzle_celsius is None:
+            raise ToolError("nozzle_celsius is required to load from the external spool")
+        if nozzle_celsius is not None:
+            self._loading_temperature(nozzle_celsius)
+        if not external_spool:
+            self._tray_numbers(ams, tray)
+        # Before reading the trays: right after a connect the first report, which lists them,
+        # may still be on its way.
+        self._refuse_during_a_job("load filament")
         state = self._link.session.snapshot()
         if external_spool:
-            if nozzle_celsius is None:
-                raise ToolError("nozzle_celsius is required to load from the external spool")
-            self._loading_temperature(nozzle_celsius)
             request = protocol.load_from_external_spool(nozzle_celsius)
             target = protocol.EXTERNAL_SPOOL_TRAY
         else:
@@ -309,7 +319,6 @@ class PrinterTools:
             self._loading_temperature(nozzle_celsius)
             request = protocol.load_from_ams(ams, tray, nozzle_celsius)
             target = ams * protocol.TRAYS_PER_AMS + tray
-        self._refuse_during_a_job("load filament")
         return self._filament_result(self._confirm(request, lambda now: protocol.target_tray(now) == str(target),
                                                    awaiting=f"the target tray {target}"))
 
@@ -348,6 +357,8 @@ class PrinterTools:
         if external_spool:
             ams_id, tray_id = protocol.EXTERNAL_SPOOL_AMS_ID, protocol.EXTERNAL_SPOOL_TRAY
         else:
+            self._tray_numbers(ams, tray)
+            self._await_first_report("set a tray's filament")
             self._ams_tray(self._link.session.snapshot(), ams, tray)
             ams_id, tray_id = ams, tray
         confirmation = self._confirm(protocol.ams_filament_setting(
@@ -400,17 +411,21 @@ class PrinterTools:
                                      awaiting=f"the job state {' or '.join(then)}")
         return self._job_result(confirmation)
 
-    def _refuse_during_a_job(self, action: str) -> None:
-        """Fail closed: act only on a status report, sent on the current connection, that names a
-        job state in which no job is active. Waits for that report at most the confirm timeout (on
-        first connect it is on its way: the link asks for it)."""
+    def _await_first_report(self, action: str) -> None:
+        """Wait, at most the confirm timeout, for a status report sent on the current connection
+        (on first connect it is on its way: the link asks for it). Without one, refuse."""
         session = self._link.session
         if not session.wait_until_connected(self._confirm_timeout):
             if not session.connected:
                 raise PrinterUnavailable(session.detail or "the printer is not connected")
-            raise ToolError(f"cannot {action}: no status report from the printer since it connected, so whether "
-                            "a job is active is not known; try again in a moment")
-        state = protocol.job_state(session.snapshot())
+            raise ToolError(f"cannot {action}: no status report from the printer since it connected, so its "
+                            "state is not known; try again in a moment")
+
+    def _refuse_during_a_job(self, action: str) -> None:
+        """Fail closed: act only on a status report, sent on the current connection, that names a
+        job state in which no job is active."""
+        self._await_first_report(action)
+        state = protocol.job_state(self._link.session.snapshot())
         if state in protocol.ACTIVE_JOB_STATES:
             raise ToolError(f"cannot {action} while a job is active: the printer reports the job state {state}")
         if state not in protocol.ENDED_JOB_STATES:
@@ -423,9 +438,12 @@ class PrinterTools:
     def _loading_temperature(self, celsius: Any) -> None:
         _whole_number("nozzle_celsius", celsius, 1, self._config.nozzle_max_c, " degrees Celsius")
 
-    def _ams_tray(self, state: dict, ams: Any, tray: Any) -> dict:
+    def _tray_numbers(self, ams: Any, tray: Any) -> None:
         _whole_number("ams", ams, 0, MAX_AMS_UNITS - 1)
         _whole_number("tray", tray, 0, protocol.TRAYS_PER_AMS - 1)
+
+    def _ams_tray(self, state: dict, ams: Any, tray: Any) -> dict:
+        self._tray_numbers(ams, tray)
         unit = next((unit for unit in protocol.ams_units(state) if unit["ams"] == ams), None)
         if unit is None:
             raise ToolError(f"the printer reports no AMS {ams}")

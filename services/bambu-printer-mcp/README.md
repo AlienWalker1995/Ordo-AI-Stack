@@ -150,7 +150,8 @@ What the tools refuse before anything is sent:
 - `start_print`, `home_axes`, `jog_axis`, `load_filament` and `unload_filament` unless the
   printer has reported, since the server last connected, a job state in which no job is active
   (`IDLE`, `FINISH` or `FAILED`). They fail closed: right after a connect they wait up to 20
-  seconds for that first report, and refuse without one. `pause_print`, `resume_print` and
+  seconds for that first report, and refuse without one. `start_print` also refuses an empty
+  file. `pause_print`, `resume_print` and
   `stop_print` are refused when there is nothing to act on.
 
 `send_gcode` is the exception by design: it is checked for size and printable characters only, so
@@ -189,6 +190,10 @@ above ever holds a tool that changes the printer.
   and upload it by name. This is the way for real print files, up to 1 GiB; the file is streamed
   to the printer, not held in memory.
 - `content_base64`: the file itself, at most 4 MiB. For small files only.
+
+An upload that fails part way (the connection drops, the file cannot be read) can leave a
+partial file under its name on the SD card. `start_print` refuses an empty file but cannot tell a
+truncated one: upload the file again before printing it.
 
 Files go to the root of the printer's SD card. The server does not slice: upload a sliced
 `.3mf` (`.gcode.3mf`) or `.gcode`.
@@ -236,7 +241,10 @@ every printer the vendor ever made).
 - **Health.** The default MCP probe: the container is healthy while the server answers on its MCP
   port. A printer that is switched off is normal and does not make the container unhealthy:
   `get_status` reports `connection.connected: false` with the reason, and the server reconnects
-  when the printer is back.
+  when the printer is back. Tools run in worker threads, so a tool waiting on the printer or an
+  upload in progress does not hold up the probe.
+- A printer that is starting up or updating refuses the sign-in for a while; the server keeps
+  trying and `get_status` says it is waiting.
 - A wrong access code is reported by `get_status` and not retried. Store the right one
   (`ordo secrets set BAMBU_ACCESS_CODE --from-stdin`) and `ordo apply`.
 

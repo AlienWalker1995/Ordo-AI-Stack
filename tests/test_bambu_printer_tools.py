@@ -114,11 +114,13 @@ def test_the_operator_can_offer_a_subset_of_the_tools():
 
 def test_the_server_registers_the_enabled_tools_and_reads_the_access_code_from_its_file():
     # Read from source: the MCP SDK is not a test dependency.
+    # (tests/test_bambu_printer_mcp_server.py runs the registration itself where the SDK is installed.)
     source = (SERVICE / "server.py").read_text(encoding="utf-8")
-    names = {node.id for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Name)}
-    assert {"enabled_tools", "READ_ONLY_TOOLS"} <= names
-    assert "enabled_tools(config.allowed_tools)" in source
+    assert "mcp_tools.register(mcp, tools, enabled_tools(config.allowed_tools))" in source
     assert 'read_secret("BAMBU_ACCESS_CODE")' in source
+    registration = (SERVICE / "bambu_printer" / "mcp_tools.py").read_text(encoding="utf-8")
+    names = {node.id for node in ast.walk(ast.parse(registration)) if isinstance(node, ast.Name)}
+    assert {"READ_ONLY_TOOLS", "in_worker_thread"} <= names
 
 
 # --- reads ------------------------------------------------------------------------------------------
@@ -303,6 +305,14 @@ def test_start_print_of_a_gcode_file_uses_the_gcode_command(tools, simulated, li
 def test_start_print_refuses_a_file_that_is_not_on_the_printer(tools):
     with pytest.raises(ToolError, match="not on the printer"):
         tools.start_print("absent.3mf")
+
+
+def test_start_print_refuses_an_empty_file(tools, simulated, link):
+    # An upload that failed at its start can leave an empty file behind.
+    link.files["empty.gcode"] = b""
+    with pytest.raises(ToolError, match="empty"):
+        tools.start_print("empty.gcode")
+    assert not simulated.requests
 
 
 def test_start_print_refuses_while_a_job_is_active(tools, simulated, link):
@@ -579,6 +589,41 @@ def test_a_first_report_of_an_active_job_refuses_the_tool(tmp_path, simulated):
             tools.jog_axis("X", 5)
     finally:
         first_report.cancel()
+
+
+def _first_report_after(link, seconds: float) -> threading.Timer:
+    timer = threading.Timer(seconds, link.session.handle_message, [{"print": copy.deepcopy(IDLE_STATE)}])
+    timer.start()
+    return timer
+
+
+def test_loading_filament_right_after_connect_waits_for_the_trays(tmp_path, simulated):
+    link = FirstConnectLink(simulated)
+    tools = tools_module.PrinterTools(load_config(_site(tmp_path), ACCESS_CODE), link, confirm_timeout=5)
+    first_report = _first_report_after(link, 0.1)
+    try:
+        assert tools.load_filament(ams=0, tray=1)["reported"]["target_tray"] == "1"
+    finally:
+        first_report.cancel()
+
+
+def test_setting_a_trays_filament_right_after_connect_waits_for_the_trays(tmp_path, simulated):
+    link = FirstConnectLink(simulated)
+    tools = tools_module.PrinterTools(load_config(_site(tmp_path), ACCESS_CODE), link, confirm_timeout=5)
+    first_report = _first_report_after(link, 0.1)
+    try:
+        result = tools.set_ams_filament("PETG", "FF0000", 220, 250, ams=0, tray=1)
+    finally:
+        first_report.cancel()
+    assert result["confirmed"] is True
+
+
+def test_setting_a_trays_filament_without_any_report_is_refused(tmp_path, simulated):
+    tools = tools_module.PrinterTools(load_config(_site(tmp_path), ACCESS_CODE), FirstConnectLink(simulated),
+                                      confirm_timeout=0.2)
+    with pytest.raises(ToolError, match="no status report"):
+        tools.set_ams_filament("PETG", "FF0000", 220, 250, ams=0, tray=1)
+    assert not simulated.requests
 
 
 def test_an_acting_tool_on_a_disconnected_printer_is_unavailable(tools, simulated, link):

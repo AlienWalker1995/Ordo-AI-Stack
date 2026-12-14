@@ -219,6 +219,9 @@ class FakePrinter:
         self._host = host
         self.files: dict[str, bytes] = {"old-part.3mf": b"x" * 10}
         self.mqtt_logins: list[tuple[str, str]] = []
+        # CONNACK return codes to answer the next sign-ins with, whatever their credentials
+        # (3: server unavailable, as a printer that is still starting up answers).
+        self.connack_refusals: list[int] = []
         self.camera_frame = JPEG
         self._context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self._context.load_cert_chain(certificate)
@@ -298,8 +301,11 @@ class FakePrinter:
                 password, offset = _mqtt_string(body, offset) if flags & 0x40 else (b"", offset)
                 self.mqtt_logins.append((username.decode(), password.decode()))
                 accepted = (username.decode(), password.decode()) == ("bblp", self.access_code)
-                connection.sendall(_mqtt_packet(0x20, bytes([0, 0 if accepted else 4])))
-                if not accepted:
+                code = 0 if accepted else 4
+                if self.connack_refusals:
+                    code = self.connack_refusals.pop(0)
+                connection.sendall(_mqtt_packet(0x20, bytes([0, code])))
+                if code:
                     return
             elif packet_type == 8:          # SUBSCRIBE
                 connection.sendall(_mqtt_packet(0x90, body[:2] + b"\x00"))

@@ -10,11 +10,11 @@ from __future__ import annotations
 import logging
 import os
 
+from bambu_printer import mcp_tools
 from bambu_printer.config import load_config
 from bambu_printer.link import PrinterLink
-from bambu_printer.tools import READ_ONLY_TOOLS, PrinterTools, enabled_tools
-from mcp.server.fastmcp import FastMCP, Image
-from mcp.types import ToolAnnotations
+from bambu_printer.tools import PrinterTools, enabled_tools
+from mcp.server.fastmcp import FastMCP
 
 from secret_env import read_secret
 
@@ -31,16 +31,7 @@ tools = PrinterTools(config, link)
 mcp = FastMCP("bambu-printer", host="0.0.0.0", port=9000, stateless_http=True)
 
 
-def get_camera_frame() -> Image:
-    return Image(data=tools.get_camera_frame(), format="jpeg")
-
-
-get_camera_frame.__doc__ = PrinterTools.get_camera_frame.__doc__
-
-
-for tool_name in enabled_tools(config.allowed_tools):
-    function = get_camera_frame if tool_name == "get_camera_frame" else getattr(tools, tool_name)
-    mcp.add_tool(function, name=tool_name, annotations=ToolAnnotations(readOnlyHint=tool_name in READ_ONLY_TOOLS))
+mcp_tools.register(mcp, tools, enabled_tools(config.allowed_tools))
 
 
 if __name__ == "__main__":
