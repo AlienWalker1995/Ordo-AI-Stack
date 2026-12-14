@@ -4,8 +4,8 @@ Headless Blender for an agent behind the gateway: it runs a Python script in Ble
 3D model, converts a model to STL or 3MF, and renders a preview picture. It is opt-in
 (`default: false`): `plugins: auto` never enables it.
 
-It needs no secret, no site key and no network: its container sits on an internal network of its
-own, shared with the gateway alone, with no route to the stack, your LAN or the internet.
+It needs no secret, no site key and no network: its container sits on the internal MCP network
+like the other MCP servers, with no route to the stack, your LAN or the internet.
 
 **Its `run_script` tool is arbitrary code execution.** The script is Python an agent wrote, and
 Blender's Python can do anything a program can do in the container. What keeps that small is the
@@ -29,13 +29,19 @@ Then grant the `blender` server to the keys that should see its tools, like any 
 let run code in that container.
 
 The server reads and writes one host folder, `<DATA_PATH>/bambu-printer`, as uid 1000 (the uid the
-stack's data folders use). Create it, and on Linux make it writable by that uid:
+stack's data folders use). **Nothing in the stack creates it**: Docker creates a missing bind
+folder owned by root, which uid 1000 cannot write. Create it before the first `ordo up`, and on
+Linux make it writable by that uid (the slicer and printer plugins use the same folder, so once is
+enough):
 
 ```sh
 mkdir -p "$DATA_PATH/bambu-printer" && sudo chown 1000:1000 "$DATA_PATH/bambu-printer"
 ```
 
-Until it is writable the container reports unhealthy, and its `/healthz` says why.
+Until it is writable every tool fails. The server's `/healthz` answers 503 and names the problem
+(`docker exec <container> python3 -c "import urllib.request;
+print(urllib.request.urlopen('http://localhost:9000/healthz').read())"`); the container's own
+health probe is the default MCP probe, which checks only that the server answers.
 
 ## Tools
 
@@ -69,7 +75,7 @@ One Blender unit is one millimetre in every session the server starts.
 - The shared files folder as its working directory, so `filepath="part.stl"` lands there.
 - No display and no GPU. Render with Cycles on the CPU (`scene.render.engine = "CYCLES"`); the
   other engines need a display.
-- One CPU, 2 GB of memory (scratch files in `/tmp` count against it) and the time limit. At the
+- One CPU, 2 GB of memory and the time limit. At the
   limit Blender is stopped with everything it started.
 
 A script that raises, exits with an error or is stopped is returned as an error that carries its
@@ -132,36 +138,41 @@ can read every file in the image, read, change and delete everything in the shar
 and use the container's CPU, memory and time. Assume any agent with this tool, and anything that
 can steer that agent (a web page, a file, a chat message), can do all of that.
 
-What the container does not let it do:
+What bounds it:
 
-- **No egress and no neighbours.** `network: isolated`: the container joins one internal network
-  of its own, with no route to the stack's services, the LAN or the internet. It is not on the
-  network the other MCP servers share, where each can call the others without the gateway's key:
-  a script finds no other MCP server (no web fetch tool, no notes vault). The one other member is
-  the gateway, whose API needs a key the container does not hold.
+- **No egress.** The container is on the internal MCP network (`network: internal`, like the
+  other MCP servers): no route to the stack's services, the LAN or the internet.
 - **No secret.** Nothing is mounted or passed in but the shared folder. Blender is started with a
   fresh environment.
-- **Read-only root filesystem**, every capability dropped, `no-new-privileges`, uid 1000, at
-  most 256 processes, 1 CPU, 2 GB of memory (`hardened: true`). No GPU and no device.
-- **Two writable paths:** the shared files folder, and a tmpfs at `/tmp` that is emptied of each
-  run's files when the run ends and counts against the 2 GB.
+- **What every MCP server gets:** `no-new-privileges`, 1 CPU, 2 GB of memory. It runs as uid 1000,
+  which cannot write to the server's code or to Blender. No GPU and no device.
 - **A time limit** on every Blender run, enforced by the server on Blender's whole process group.
   Blender runs with `--offline-mode` and `--disable-autoexec` (a file's embedded scripts are not
   run when it is loaded).
 
 What remains:
 
+- **The other MCP servers.** They share the internal MCP network, and each answers there without
+  the gateway's key. A script can call their tools directly (a web fetch tool, the notes vault,
+  whatever else is enabled). Enable this plugin only in a stack whose other MCP servers you would
+  let an agent's script use.
 - **The shared folder.** A script can replace a model another plugin later slices, or a sliced
   file another plugin later sends to a printer, and it can fill the disk the folder is on. Keep
   nothing in that folder you are not prepared to lose.
+- **No lockdown beyond the defaults.** The root filesystem is writable where uid 1000 may write
+  (`/tmp` among them), Docker's default capability set is not dropped (a non-root process under
+  `no-new-privileges` holds none of them in effect), and there is no process ceiling: a script can
+  start processes until memory runs out.
 - **A process that outlives its call.** The time limit stops Blender's process group. A script
   that moves a process out of that group can keep it running in the container until the container
-  restarts; it is still held by everything above.
+  restarts. The server stops waiting for such a process's output a few seconds after the limit, so
+  it does not hold up the next call, and `/healthz` reports a job that holds the server long past
+  its limit.
 - **The server in the same container.** A script runs as the same user as the MCP server and can
   interfere with it (signal it, answer in its place after a restart). Treat every answer of this
   server as untrusted input to the agent, like the content of any file an agent reads.
 - **Container escape.** The usual residual risk of running untrusted code in a container: a kernel
-  or runtime flaw. The lockdown above narrows it and does not remove it.
+  or runtime flaw.
 
 Model files are untrusted input too: `inspect_model`, `export_model` and `render_preview` parse
 them with Blender's importers and the 3MF add-on. A file that exploits one runs code with the same
@@ -169,11 +180,10 @@ reach as a script.
 
 ## What was checked, and what was not
 
-Checked against the real Blender, in the image, as the container runs in the stack (read-only, no
-capabilities, no network): each tool over MCP; a script's files reported; STL, 3MF, OBJ and glTF
+Checked against the real Blender, in the image, with the render's limits and no network: each tool over MCP; a script's files reported; STL, 3MF, OBJ and glTF
 read with the expected size; STL and 3MF written and read back; a preview returned as an image and
-looked at; a script stopped at its limit; a script refused the network and a write outside the two
-writable paths. A model exported here as STL and as 3MF was sliced and verified by the slicer
+looked at; a script stopped at its limit; a script refused the network and a write to the
+server's code or to Blender. A model exported here as STL and as 3MF was sliced and verified by the slicer
 plugin's image.
 
 Not checked:

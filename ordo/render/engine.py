@@ -1400,6 +1400,5 @@ def _render_mcp(mcps: list, project: str = "ordo") -> tuple[list[dict[str, Any]]
             "allowed_tools": list(spec.allowed_tools), "tools": list(spec.tools),
             "healthcheck": dict(spec.healthcheck),
             "secret_files": list(spec.secret_files),
-            "hardened": spec.hardened,
         })
     return servers, notes

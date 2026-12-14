@@ -35,7 +35,7 @@ LABEL org.opencontainers.image.title="blender-mcp" \
       org.opencontainers.image.source="https://projects.blender.org/blender/blender" \
       org.opencontainers.image.licenses="GPL-3.0-or-later" \
       org.opencontainers.image.version="${BLENDER_VERSION}"
-# The root filesystem is read-only at run time (plugin.yaml `hardened: true`): no bytecode cache.
+# The run-time user (uid 1000) cannot write to the code it runs: no bytecode cache.
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 # The shared libraries Blender links against and its release does not ship. It is a desktop
 # program, so they include window-system libraries, although no window is ever opened.
@@ -47,7 +47,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=download /opt/blender /opt/blender
 # Install the add-on where the server points Blender at run time (BLENDER_USER_RESOURCES). The
-# folder is read-only then, so it is installed here, once, and made readable by the run-time user.
+# run-time user cannot write to it, so it is installed here, once, and made readable by that user.
 RUN --mount=type=bind,from=download,source=/opt/threemf-io.zip,target=/opt/threemf-io.zip \
     BLENDER_USER_RESOURCES=/opt/blender-user /opt/blender/blender --background --factory-startup --offline-mode \
       --command extension install-file --repo user_default --enable /opt/threemf-io.zip \

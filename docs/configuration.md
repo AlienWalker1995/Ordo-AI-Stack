@@ -417,8 +417,7 @@ and emits the results into `.env` as `LOCAL_INPUT_COST_PER_TOKEN` / `LOCAL_OUTPU
 
 An MCP server is declared as a `kind: mcp` plugin manifest at `services/<id>/plugin.yaml`, with an
 `mcp:` block: `transport: http`, `image` or `url`, `port`, `path`, `network: internal|stack`, `env`,
-`secrets`, `volumes`, `timeout`, `auth`, `allowed_tools`, `tools`, `healthcheck`, `secret_files`,
-`hardened`. See
+`secrets`, `volumes`, `timeout`, `auth`, `allowed_tools`, `tools`. See
 [services/model-gateway/README.md](../services/model-gateway/README.md).
 
 Enabled servers render as compose services `mcp-<server_id>` on the internal `ordo-mcp-net`
@@ -449,30 +448,18 @@ A manifest's `auth: {type: bearer_token|api_key, secret: <KEY>}` is the credenti
 presents to that server. The key is required in the secret store while the plugin is enabled and
 reaches `model-gateway` as a read-only file, never as a rendered value.
 
-`hardened: true` in a manifest's `mcp:` block adds a read-only root filesystem (with a tmpfs at
-`/tmp`), drops every Linux capability and caps the container at 256 processes, on top of what
-every MCP service gets (`no-new-privileges`, 1 CPU, 2 GB). It is opt-in because the image must be
-built for it: it may write only to its declared volumes.
-
-`network: isolated` in a manifest's `mcp:` block gives the server an internal network of its own,
-shared with `model-gateway` alone, instead of the internal MCP network the other servers share.
-The servers on the shared network can call each other directly, without the gateway's key. A
-server that runs code it was given, or parses untrusted files with a large third-party program,
-takes `isolated`: code running in it finds no other MCP server, and no route to the stack, the LAN
-or the internet.
-
-The opt-in [`blender-mcp`](../services/blender-mcp/README.md) plugin (server `blender`, a
-first-party container, `hardened`, `network: isolated`) runs a pinned Blender release headless,
-one fresh session per call: it runs a Python script with a time limit, measures a model, converts
-a model to STL or 3MF and renders a preview picture. Its `run_script` tool is arbitrary code
-execution inside that container ([SECURITY.md](../SECURITY.md)). It needs no secret and no site
-key. It reads and writes one host folder, `<DATA_PATH>/bambu-printer`, which must be writable by
-uid 1000.
-
 Enable or disable a server by editing `ordo.yaml`'s `plugins:` list (or through ops-controller's
 `POST /plugins/{id}/...`, which edits the same file). A toggle there is applied by ops-controller:
 LiteLLM reads config-file MCP servers at startup, and model-gateway's definition carries a digest of that config,
 so the render's changed set recreates it. After a hand edit, `ordo apply` does the same.
+
+The opt-in [`blender-mcp`](../services/blender-mcp/README.md) plugin (server `blender`, a
+first-party container) runs a pinned Blender release headless, one fresh session per call: it runs
+a Python script with a time limit, measures a model, converts a model to STL or 3MF and renders a
+preview picture. Its `run_script` tool is arbitrary code execution inside that container, which
+sits on the internal `ordo-mcp-net` like the other servers ([SECURITY.md](../SECURITY.md)). It
+needs no secret and no site key. It reads and writes one host folder, `<DATA_PATH>/bambu-printer`,
+which must exist and be writable by uid 1000.
 
 ## Service cards for services outside the stack
 

@@ -17,7 +17,7 @@ class ConfigError(ValueError):
 @dataclasses.dataclass(frozen=True)
 class Config:
     files_dir: Path            # the shared folder: models in, models and script output out
-    work_dir: Path             # scratch space for one Blender run at a time (a tmpfs in the container)
+    work_dir: Path             # scratch space for one Blender run at a time (/tmp in the container)
     binary: Path
     user_resources: Path       # where the image installed the 3MF add-on
     threads: int               # Blender's worker threads: the container is limited to one CPU

@@ -127,15 +127,6 @@ def _mcp_net(project: str) -> str:
     `<project>-net`). `internal: true` at the top level = no default gateway, no egress."""
     return f"{project}-mcp-net"
 
-
-def _isolated_mcp_net(project: str, service: str) -> str:
-    """The network of ONE MCP server (`network: isolated`), shared with model-gateway alone and
-    `internal: true` like the MCP network. The servers on `<project>-mcp-net` can reach each
-    other without the gateway's key; a server that runs code it was given, or parses files it was
-    given with a large third-party program, gets this instead, so that code finds no other MCP
-    server to call."""
-    return f"{project}-{service}-net"
-
 def plugin_private_net(project: str, plugin_id: str, name: str) -> str:
     """A network private to one plugin (a service's `networks:` entry other than `stack`): only the
     plugin's services that list the same name join it. Internal, so it gives no egress; a service
@@ -673,17 +664,11 @@ def default_mcp_healthcheck(port: int, path: str) -> dict[str, Any]:
     }
 
 
-# The process ceiling of a `hardened: true` MCP server (plugins.py McpSpec.hardened): room for a
-# Python server's threads and a few helper processes, far below what a fork bomb needs.
-MCP_HARDENED_PIDS_LIMIT = 256
-
-
-def _mcp_service(server: dict[str, Any], *, net: str, mcp_net: str, isolated_net: str) -> dict[str, Any]:
+def _mcp_service(server: dict[str, Any], *, net: str, mcp_net: str) -> dict[str, Any]:
     """ONE MCP server as a long-lived compose service, from its render record (ordo/render._render_mcp).
     Isolation parity with what the retired Docker gateway spawned (no-new-privileges, 1 CPU / 2 GB,
     init) plus: NO env_file (only the manifest's declared env reaches it), the internal MCP network
-    (only model-gateway can call it), `stack` network only when it must reach another service,
-    `isolated` for a network of its own (`_isolated_mcp_net`), and
+    (only model-gateway can call it), `stack` network only when it must reach another service, and
     labels ops-api uses to list MCP services. LiteLLM dials http://mcp-<id>:<port><path>.
     The healthcheck defaults to default_mcp_healthcheck(port, path); a manifest `healthcheck:` is an
     override for the images that cannot run it (searxng-mcp ships node, not python3)."""
@@ -691,7 +676,7 @@ def _mcp_service(server: dict[str, Any], *, net: str, mcp_net: str, isolated_net
         "image": server["image"],
         "restart": "unless-stopped",
         "init": True,
-        "networks": {"internal": [mcp_net], "stack": [mcp_net, net], "isolated": [isolated_net]}[server["network"]],
+        "networks": [mcp_net] if server["network"] == "internal" else [mcp_net, net],
         "security_opt": [NO_NEW_PRIVILEGES],
         "deploy": {"resources": {"limits": {"cpus": "1", "memory": "2g"}}},
         "labels": {
@@ -710,12 +695,6 @@ def _mcp_service(server: dict[str, Any], *, net: str, mcp_net: str, isolated_net
         s["volumes"] = list(server["volumes"])
     if server["depends_on"]:
         s["depends_on"] = list(server["depends_on"])
-    if server.get("hardened"):
-        # The lockdown a manifest opts into (plugins.py McpSpec.hardened), in this one place.
-        s["read_only"] = True
-        s["tmpfs"] = ["/tmp"]
-        s["cap_drop"] = ["ALL"]
-        s["deploy"]["resources"]["limits"]["pids"] = MCP_HARDENED_PIDS_LIMIT
     _add_secret_files(s, server.get("secret_files", ()))
     return s
 
@@ -1102,13 +1081,7 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
     # nothing here (LiteLLM dials them directly).
     for server in (mcp_servers or []):
         if not server["hosted"]:
-            isolated_net = _isolated_mcp_net(project, server["service"])
-            svcs[server["service"]] = _mcp_service(server, net=net, mcp_net=_mcp_net(project),
-                                                   isolated_net=isolated_net)
-            if server["network"] == "isolated":
-                # The gateway is the one other member: it is how the server's tools are called.
-                svcs["model-gateway"]["networks"].append(isolated_net)
-                private_nets.append(isolated_net)
+            svcs[server["service"]] = _mcp_service(server, net=net, mcp_net=_mcp_net(project))
 
     if model_gateway_config_digest:
         for reader in MODEL_GATEWAY_CONFIG_READERS:

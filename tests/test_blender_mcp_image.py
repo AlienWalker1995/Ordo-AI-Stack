@@ -1,6 +1,6 @@
 """The blender-mcp image, end to end: built from this checkout (the build itself runs every tool
-against the pinned Blender, blender_mcp/selfcheck.py), started with the hardening the render gives
-it and no network at all, and driven over MCP the way the gateway drives it. A script makes a
+against the pinned Blender, blender_mcp/selfcheck.py), started with the container options the
+render gives it and no network at all, and driven over MCP the way the gateway drives it. A script makes a
 model, the model is measured, exported and rendered, and the container's limits hold for a script.
 
 tests/test_blender_mcp_tools.py replaces Blender with a fake; this runs the real one.
@@ -60,6 +60,8 @@ print("PROBE " + json.dumps({
 }))
 """
 
+HEALTHZ_PROBE = "import urllib.request; urllib.request.urlopen('http://localhost:9000/healthz', timeout=5)"
+
 # Run inside the container, where the MCP SDK is installed: one MCP session over streamable HTTP,
 # the calls given on stdin, each answer printed as a JSON line.
 MCP_CLIENT = """
@@ -109,15 +111,9 @@ def _rendered_service() -> dict:
 
 
 def _run_options(service: dict) -> list[str]:
-    """`docker run` options equal to the rendered service's lockdown."""
+    """`docker run` options equal to the rendered service's limits and security options."""
     limits = service["deploy"]["resources"]["limits"]
-    options = ["--cpus", limits["cpus"], "--memory", limits["memory"], "--pids-limit", str(limits["pids"])]
-    assert service["read_only"] is True
-    options.append("--read-only")
-    for path in service["tmpfs"]:
-        options += ["--tmpfs", path]
-    for capability in service["cap_drop"]:
-        options += ["--cap-drop", capability]
+    options = ["--cpus", limits["cpus"], "--memory", limits["memory"]]
     for option in service["security_opt"]:
         options += ["--security-opt", option]
     return options
@@ -141,7 +137,11 @@ def blender(tmp_path_factory):
         assert started.returncode == 0, started.stderr
         deadline = time.monotonic() + 90
         while True:
+            # The rendered probe (the default MCP probe), then the server's own /healthz: Blender
+            # and both writable folders are in place.
             probe = _docker("exec", name, *_rendered_service()["healthcheck"]["test"][1:])
+            if probe.returncode == 0:
+                probe = _docker("exec", name, "python3", "-c", HEALTHZ_PROBE)
             if probe.returncode == 0:
                 break
             assert time.monotonic() < deadline, f"never healthy: {probe.stderr}\n{_docker('logs', name).stderr[-2000:]}"
@@ -215,7 +215,8 @@ def test_a_script_is_held_by_the_container(blender):
     output = json.loads(answer["text"])["output"]
     probe = json.loads(next(line for line in output.splitlines() if line.startswith("PROBE ")).removeprefix("PROBE "))
     assert probe["uid"] == 1000
-    assert probe["write_image"] == "OSError" and probe["write_blender"] == "OSError"      # read-only root
+    # The server's code and Blender belong to root: the script's user cannot change them.
+    assert probe["write_image"] == "PermissionError" and probe["write_blender"] == "PermissionError"
     assert probe["write_tmp"] == "allowed" and probe["write_files"] == "allowed"
     assert probe["resolve"] != "allowed" and probe["connect"] != "allowed"                  # no network
     # Blender's own variables and the four the server sets: nothing of the server's environment.
