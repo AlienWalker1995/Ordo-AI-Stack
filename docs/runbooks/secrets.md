@@ -254,6 +254,7 @@ Regenerate at the provider first, then store the new value:
 | HuggingFace | https://huggingface.co/settings/tokens | `HF_TOKEN` |
 | Tailscale | admin console -> Settings -> Keys | `TS_AUTHKEY` |
 | Cloudflare (`cloudflare-mcp`) | My Profile -> API Tokens: roll the token, or delete it and create one with read permissions only ([services/cloudflare-mcp](../../services/cloudflare-mcp/README.md)) | `CLOUDFLARE_API_TOKEN_READONLY` |
+| Bambu Lab printer (`bambu-printer-mcp`) | On the printer: Settings -> Network (LAN Only Mode) -> refresh the access code | `BAMBU_ACCESS_CODE` |
 | Google service account (`google-workspace-mcp`) | Google Cloud -> IAM & Admin -> Service accounts -> Keys: add a JSON key, then delete the old one | `GOOGLE_WORKSPACE_SA_KEY` (the JSON key minified to one line) |
 
 ```

@@ -19,7 +19,8 @@ SECRETS_DIR = "${BASE_PATH:?BASE_PATH must be set (non-empty)}/out/secrets"
 # The site keys the edge and memory-vault plugins require (`requires.site`), so they render.
 REQUIRED_SITE = {"CADDY_BIND": "127.0.0.1", "CADDY_TAILNET_HOSTNAME": "host.example.ts.net",
                  "CADDY_TAILNET_DOMAIN": "example.ts.net", "SSO_ALLOWED_EMAILS": "me@example.com", "MEMORY_VAULT_PATH": "/srv/vault",
-                 "IMMICH_UPLOAD_LOCATION": "/srv/immich", "GOOGLE_WORKSPACE_MCP_USER": "auditor@example.com"}
+                 "IMMICH_UPLOAD_LOCATION": "/srv/immich", "GOOGLE_WORKSPACE_MCP_USER": "auditor@example.com",
+                 "BAMBU_HOST": "192.0.2.10", "BAMBU_MODEL": "P1S"}
 
 
 def test_core_services_present():

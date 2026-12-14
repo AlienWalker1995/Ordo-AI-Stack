@@ -664,6 +664,11 @@ def default_mcp_healthcheck(port: int, path: str) -> dict[str, Any]:
     }
 
 
+# The process ceiling of a `hardened: true` MCP server (plugins.py McpSpec.hardened): room for a
+# Python server's threads and a few helper processes, far below what a fork bomb needs.
+MCP_HARDENED_PIDS_LIMIT = 256
+
+
 def _mcp_service(server: dict[str, Any], *, net: str, mcp_net: str) -> dict[str, Any]:
     """ONE MCP server as a long-lived compose service, from its render record (ordo/render._render_mcp).
     Isolation parity with what the retired Docker gateway spawned (no-new-privileges, 1 CPU / 2 GB,
@@ -695,6 +700,12 @@ def _mcp_service(server: dict[str, Any], *, net: str, mcp_net: str) -> dict[str,
         s["volumes"] = list(server["volumes"])
     if server["depends_on"]:
         s["depends_on"] = list(server["depends_on"])
+    if server.get("hardened"):
+        # The lockdown a manifest opts into (plugins.py McpSpec.hardened), in this one place.
+        s["read_only"] = True
+        s["tmpfs"] = ["/tmp"]
+        s["cap_drop"] = ["ALL"]
+        s["deploy"]["resources"]["limits"]["pids"] = MCP_HARDENED_PIDS_LIMIT
     _add_secret_files(s, server.get("secret_files", ()))
     return s
 

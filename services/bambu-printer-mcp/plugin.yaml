@@ -1,0 +1,78 @@
+# Plugin manifest - data-only. Declares the Bambu Lab printer MCP server: a compose service
+# `mcp-bambu-printer` on the internal MCP network, registered with LiteLLM's MCP gateway (its tools
+# reach Hermes as `gateway__bambu_printer-<tool>`). Operator guide: README.md in this directory.
+#
+# OPT-IN (`default: false`): `plugins: auto` never enables it. It lets an agent heat and move a
+# physical machine; SECURITY.md lists the risks the operator accepts by enabling it. It needs the
+# printer's address and model (`site: BAMBU_HOST`, `BAMBU_MODEL`) and its LAN access code
+# (`BAMBU_ACCESS_CODE`, a file secret).
+#
+# A first-party server (build context: this directory), not an adopted one: README.md says which
+# open-source servers were considered and why none was shipped.
+id: bambu-printer-mcp
+name: Bambu Lab printer (MCP tools)
+description: Monitor and control one Bambu Lab 3D printer (P1 and A1 series) on the local network (status, files and print jobs, temperatures, fans, motion, filament, camera), via MCP.
+kind: mcp
+default: false
+requires:
+  nvidia: false
+  ram_gb: 1
+  # The printer's address and model. No default: an unset key refuses the render.
+  site: [BAMBU_HOST, BAMBU_MODEL]
+provides: [tools]
+# The printer's LAN access code. Declaring it here emits the key into secrets.env.example; the
+# server reads it from a file (mcp.secret_files below).
+secrets:
+  - BAMBU_ACCESS_CODE
+backup:
+  # The pinned printer certificate, written atomically. Kept in the backup so that a restore
+  # verifies the printer against the same pin instead of trusting the first answer again.
+  bambu-printer-state: live
+mcp:
+  # Server id + tool-namespace prefix (bambu_printer-*), decoupled from the plugin id as in
+  # comfyui-mcp.
+  server_id: bambu-printer
+  # Project buildable image (build context services/bambu-printer-mcp): pinned by its build
+  # context, so preflight reports 'build first' rather than a digest warning.
+  image: ordo/bambu-printer-mcp
+  transport: http
+  port: 9000
+  # EGRESS-CAPABLE: the printer is a host on the operator's LAN, reached over MQTT (8883), FTPS
+  # (990) and the camera port (6000), so the server needs a route out of the internal MCP network
+  # (SECURITY.md, "MCP SSRF"). Its tools take no host and no URL: the only address it dials is
+  # BAMBU_HOST.
+  network: stack
+  # Read-only root filesystem, no capabilities, a process ceiling. The image runs as uid 1000 and
+  # writes only to the state volume below.
+  hardened: true
+  # An upload of a large print file takes longer than LiteLLM's default 60 second tool timeout.
+  timeout: 300
+  # server.py reads it with secret_env.read_secret (BAMBU_ACCESS_CODE_FILE).
+  secret_files: [BAMBU_ACCESS_CODE]
+  volumes:
+    # The printer's pinned TLS certificate (trust on first use, README.md "TLS").
+    - bambu-printer-state:/state
+    # Print files for upload_file, read-only. The agent writes sliced files to the same host
+    # folder through its own data mount (/workspace/data/bambu-printer).
+    - ${DATA_PATH:?DATA_PATH must be set (non-empty)}/bambu-printer:/files:ro
+  env:
+    BAMBU_HOST: ${BAMBU_HOST:?BAMBU_HOST must be set in ordo.yaml site}
+    BAMBU_MODEL: ${BAMBU_MODEL:?BAMBU_MODEL must be set in ordo.yaml site}
+    # Optional site keys (README.md): an empty value is the server's default.
+    BAMBU_SERIAL: ${BAMBU_SERIAL:-}
+    BAMBU_CERT_SHA256: ${BAMBU_CERT_SHA256:-}
+    BAMBU_MAX_NOZZLE_TEMP: ${BAMBU_MAX_NOZZLE_TEMP:-}
+    BAMBU_MAX_BED_TEMP: ${BAMBU_MAX_BED_TEMP:-}
+    BAMBU_ALLOWED_TOOLS: ${BAMBU_ALLOWED_TOOLS:-}
+  # Overrides the default MCP probe, which passes on any HTTP answer. /healthz answers 200 only
+  # while the server maintains its link to the printer and its state volume takes writes. A
+  # printer that is switched off does NOT fail it (that is normal, and get_status reports it).
+  healthcheck:
+    test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9000/healthz', timeout=5)"]
+    interval: 30s
+    timeout: 10s
+    retries: 3
+    start_period: 30s
+  # Every tool the server registers (bambu_printer/tools.py; a test holds the two lists equal).
+  # The first six change nothing on the printer; `send_gcode` passes its input unchecked.
+  tools: [get_status, get_full_state, get_ams, get_firmware, list_files, get_camera_frame, upload_file, start_print, pause_print, resume_print, stop_print, set_nozzle_temperature, set_bed_temperature, set_fan_speed, set_speed_level, set_chamber_light, home_axes, jog_axis, load_filament, unload_filament, ams_control, set_ams_filament, send_gcode]
