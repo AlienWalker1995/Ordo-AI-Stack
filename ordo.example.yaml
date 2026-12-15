@@ -41,6 +41,9 @@ dashboard: dashboard
 # Two read-only MCP tool sources are opt-in as well: `cloudflare-mcp` (a Cloudflare account, see
 # services/cloudflare-mcp/README.md) and `google-workspace-mcp` (Gmail and Drive of one account,
 # see services/google-workspace-mcp/README.md; it needs GOOGLE_WORKSPACE_MCP_USER below).
+# `bambu-printer-mcp` is opt-in too and is NOT read-only: it lets an agent heat and move a Bambu
+# Lab 3D printer on your network. Read SECURITY.md and services/bambu-printer-mcp/README.md first;
+# it needs the BAMBU_* site keys below.
 # `blender-mcp` is opt-in too: headless Blender for an agent. Its `run_script` tool is arbitrary
 # code execution inside its container: read SECURITY.md and services/blender-mcp/README.md first.
 # `slicer-mcp` is opt-in too: it slices 3D models into verified print files with a pinned Bambu
@@ -72,6 +75,11 @@ site:
   # IMMICH_THUMBS_LOCATION: /srv/fast/immich-thumbs                  # optional: thumbnails elsewhere
   # IMMICH_ENCODED_VIDEO_LOCATION: /srv/fast/immich-encoded-video    # optional: encoded video elsewhere
   # GOOGLE_WORKSPACE_MCP_USER: auditor@example.com   # `google-workspace-mcp`: the one account it reads as
+  # The `bambu-printer-mcp` plugin (services/bambu-printer-mcp/README.md has every key).
+  # BAMBU_HOST: 192.0.2.10              # required: the printer's address on your network
+  # BAMBU_MODEL: P1S                    # required: P1P, P1S, A1 or A1MINI
+  # BAMBU_SERIAL: 01P00A000000000       # recommended: the printer's certificate must carry it
+  # BAMBU_ALLOWED_TOOLS: get_status,get_full_state,get_ams,get_firmware,list_files,get_camera_frame   # monitoring only
   # Serve Immich on an https address of your own, through an ingress you run. It puts Immich on
   # the public internet and locks sign-in to Google (services/immich/README.md, "Serving it on a
   # public address"). Leave it unset to keep Immich on the private address alone.

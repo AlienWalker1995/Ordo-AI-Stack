@@ -1,0 +1,1 @@
+- **Hermes sizes chat summaries to each session's own model.** The boot hook pinned the summariser's context window to the local model's, so a session on a model with a larger window had its compaction threshold lowered to that value and compacted far more often. The pin is now removed from the default home and every profile, and Hermes uses the session model's own window.

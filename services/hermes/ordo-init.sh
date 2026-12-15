@@ -93,9 +93,18 @@ hermes_config model.max_tokens "${HERMES_MAX_TOKENS:-65536}"
 hermes_config agent.max_turns "${HERMES_MAX_TURNS:-90}"
 hermes_config agent.gateway_timeout "${HERMES_GATEWAY_TIMEOUT:-3600}"
 hermes_config agent.api_max_retries "${HERMES_API_MAX_RETRIES:-10}"
-# The proxy's /v1/models exposes no max_input_tokens, so without this Hermes assumes a 128K
-# compression model and warns that it is smaller than the main model's compression threshold.
-hermes_config auxiliary.compression.context_length "$CONTEXT_WINDOW"
+# The summariser is the session's own model (auxiliary.compression.provider main, below, with no
+# model named), and Hermes then reuses that model's resolved context window. A fixed
+# auxiliary.compression.context_length overrides that for every model: a session on a larger-window
+# model had its compaction threshold lowered to the fixed value, so it compacted far more often.
+# The key is removed from the default home and from every profile, which holds its own copy of the
+# config; a profile created later is picked up at the next boot.
+for COMPRESSION_HOME in "$HERMES_HOME" "$HERMES_HOME"/profiles/*; do
+    [ -f "$COMPRESSION_HOME/config.yaml" ] || continue
+    if as_hermes env HERMES_HOME="$COMPRESSION_HOME" "$HERMES_BIN" config get auxiliary.compression.context_length >/dev/null 2>&1; then
+        as_hermes env HERMES_HOME="$COMPRESSION_HOME" "$HERMES_BIN" config unset auxiliary.compression.context_length >/dev/null
+    fi
+done
 # Every auxiliary task (titles, compression, vision, ...) runs on the main model, the stack's local
 # gateway. Their default, `auto`, probes for a provider and can route an aux task to any other
 # provider the home is signed in to (a ChatGPT/Codex login, for one); `main` keeps them local.

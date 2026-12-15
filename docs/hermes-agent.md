@@ -103,7 +103,7 @@ mcp_servers:
       Authorization: Bearer <LITELLM_KEY_HERMES>
 ```
 
-It also sets the per-turn budgets, the compression context length, every `auxiliary.<task>.provider` to `main`, and the provider timeouts (see `ordo-init.sh`). On a home's first start it also hides reasoning and interim assistant updates from replies, once (marker `.ordo-response-display-seeded-v1`), so later display changes stick. Any other keys you add manually (skills, memory providers, display preferences) are preserved across restarts.
+It also sets the per-turn budgets, every `auxiliary.<task>.provider` to `main`, and the provider timeouts (see `ordo-init.sh`). It removes `auxiliary.compression.context_length` from the default home and every profile, so the summariser uses each session model's own context window. On a home's first start it also hides reasoning and interim assistant updates from replies, once (marker `.ordo-response-display-seeded-v1`), so later display changes stick. Any other keys you add manually (skills, memory providers, display preferences) are preserved across restarts.
 
 Three settings are not in the volume: the image carries them as Hermes's managed config ([`services/hermes/managed-config.yaml`](../services/hermes/managed-config.yaml), installed as `/etc/hermes/config.yaml`). Hermes lays that file over the `config.yaml` of every home, profiles included (one created while the container runs too), and only root can change it: `hermes config set` on any of these keys is refused, and a value a home's own `config.yaml` holds for one (`hermes plugins auto-update on` writes one) has no effect.
 

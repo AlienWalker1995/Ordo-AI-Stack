@@ -14,4 +14,9 @@ jinja2==3.1.6
 # asyncio_mode = "auto" (pyproject) needs this. Present transitively today; declared explicitly
 # so the dependency can't silently drift away and quietly turn async tests into no-ops.
 pytest-asyncio==1.3.0
+# tests/test_bambu_printer_client.py runs the REAL printer client against a fake printer (a TLS
+# MQTT broker, FTPS and camera on loopback), so paho-mqtt must match
+# services/bambu-printer-mcp/requirements.txt. cryptography only mints that fake printer's certificate.
+paho-mqtt==2.2.0
+cryptography==51.0.1
 ruff==0.8.6  # pinned to match requirements-dev.txt — this is the job that actually runs the lint gate
