@@ -258,6 +258,7 @@ PY_HELPER_COPIES = [
     "services/evals/ordo_evals/secret_env.py",
     "services/model-gateway/secret_env.py",
     "services/langfuse/secret_env.py",
+    "services/bambu-printer-mcp/secret_env.py",
 ]
 SH_HELPER_COPIES = [
     "services/model-gateway/secret-env.sh",

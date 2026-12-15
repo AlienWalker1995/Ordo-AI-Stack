@@ -53,9 +53,9 @@ def test_dual_gpu_enables_the_full_parity_set():
 def test_parity_matrix_counts():
     # 19 kind=service plugins are REGISTERED (9 parity set + ltx-trainer + tailnet-names +
     # obsidian-livesync + obsidian-livesync-funnel + inference-engine-cpu + langfuse + evals + html-video
-    # + image-gen + immich) and 8 kind=mcp
+    # + image-gen + immich) and 9 kind=mcp
     # (qdrant-rag, searxng, memory-vault + the restored comfyui-mcp /
-    # orchestration, + the opt-in cloudflare-mcp, google-workspace-mcp and slicer-mcp, which
+    # orchestration, + the opt-in bambu-printer-mcp, cloudflare-mcp, google-workspace-mcp and slicer-mcp, which
     # `plugins: auto` leaves out like every opt-in plugin). 13 of the service plugins ENABLE on the full host: langfuse, evals, html-video, immich, the public
     # Funnel and the tailnet-name sidecars are opt-in (`default: false`), so `plugins: auto`
     # deliberately leaves them out. (The media "worker"
@@ -65,8 +65,8 @@ def test_parity_matrix_counts():
     svc = [p for p in REGISTRY.plugins if p.kind == "service"]
     mcp = [p for p in REGISTRY.plugins if p.kind == "mcp"]
     opt_in = [p.id for p in svc if not p.default]
-    assert len(svc) == 19 and len(mcp) == 8
-    assert sorted(p.id for p in mcp if not p.default) == ["cloudflare-mcp", "google-workspace-mcp", "slicer-mcp"]
+    assert len(svc) == 19 and len(mcp) == 9
+    assert sorted(p.id for p in mcp if not p.default) == ["bambu-printer-mcp", "cloudflare-mcp", "google-workspace-mcp", "slicer-mcp"]
     assert opt_in == ["evals", "html-video", "immich", "langfuse", "obsidian-livesync-funnel", "tailnet-names"]
     rc = _dual()
     assert len(rc.plugins_enabled) == 13

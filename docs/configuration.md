@@ -449,6 +449,18 @@ A manifest's `auth: {type: bearer_token|api_key, secret: <KEY>}` is the credenti
 presents to that server. The key is required in the secret store while the plugin is enabled and
 reaches `model-gateway` as a read-only file, never as a rendered value.
 
+One more opt-in server is not read-only: it controls a machine.
+
+| Plugin | Server | What it does | Needs |
+|---|---|---|---|
+| [`bambu-printer-mcp`](../services/bambu-printer-mcp/README.md) | `bambu-printer`: a first-party container | Monitors and controls one Bambu Lab 3D printer (P1 and A1 series) on the local network: status, files and print jobs, temperatures, fans, motion, filament, raw G-code, a camera image | `site: BAMBU_HOST` and `BAMBU_MODEL` (required: the render is refused without them), secret `BAMBU_ACCESS_CODE` (a file in its container only) |
+
+It heats and moves a physical machine: [SECURITY.md](../SECURITY.md) lists the risks you accept by
+enabling it. `site: BAMBU_ALLOWED_TOOLS` narrows it to the tools you name (the README gives the
+monitoring-only list and the list without raw G-code); `BAMBU_MAX_NOZZLE_TEMP` and
+`BAMBU_MAX_BED_TEMP` lower the temperature maximums. Its container joins the stack network,
+because the printer is a host on your LAN.
+
 The opt-in [`slicer-mcp`](../services/slicer-mcp/README.md) plugin (server `slicer`, a first-party
 container) turns 3D models and Bambu Studio projects into print files with a pinned Bambu Studio
 release, and returns a file only when the G-code in it passes verification (printable area,
