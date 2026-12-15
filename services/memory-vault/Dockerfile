@@ -14,7 +14,7 @@
 # the stdio JSON-RPC channel mcp-proxy reads. No banner suppression needed.
 FROM node@sha256:53ada149d435c38b14476cb57e4a7da73c15595aba79bd6971b547ceb6d018bf
 
-ARG MCPVAULT_VERSION=0.12.1
+ARG MCPVAULT_VERSION=0.19.1
 
 LABEL org.opencontainers.image.title="mcpvault-mcp" \
       org.opencontainers.image.description="Markdown memory-vault MCP server (stdio) for the Ordo stack" \
