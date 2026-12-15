@@ -448,6 +448,13 @@ A manifest's `auth: {type: bearer_token|api_key, secret: <KEY>}` is the credenti
 presents to that server. The key is required in the secret store while the plugin is enabled and
 reaches `model-gateway` as a read-only file, never as a rendered value.
 
+The opt-in [`slicer-mcp`](../services/slicer-mcp/README.md) plugin (server `slicer`, a first-party
+container) turns 3D models and Bambu Studio projects into print files with a pinned Bambu Studio
+release, and returns a file only when the G-code in it passes verification (printable area,
+excluded areas, height, temperatures, objects). It needs no secret and no site key, and it has no
+route out (the internal `ordo-mcp-net`, like the other servers). It reads and writes one host
+folder, `<DATA_PATH>/bambu-printer`, which must exist and be writable by uid 1000.
+
 Enable or disable a server by editing `ordo.yaml`'s `plugins:` list (or through ops-controller's
 `POST /plugins/{id}/...`, which edits the same file). A toggle there is applied by ops-controller:
 LiteLLM reads config-file MCP servers at startup, and model-gateway's definition carries a digest of that config,

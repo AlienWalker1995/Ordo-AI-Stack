@@ -43,6 +43,8 @@ dashboard: dashboard
 # see services/google-workspace-mcp/README.md; it needs GOOGLE_WORKSPACE_MCP_USER below).
 # `blender-mcp` is opt-in too: headless Blender for an agent. Its `run_script` tool is arbitrary
 # code execution inside its container: read SECURITY.md and services/blender-mcp/README.md first.
+# `slicer-mcp` is opt-in too: it slices 3D models into verified print files with a pinned Bambu
+# Studio release, with no network access (see services/slicer-mcp/README.md; no site key).
 # To run one, replace `auto` with an explicit list that includes it.
 plugins: auto
 

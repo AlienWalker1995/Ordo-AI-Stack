@@ -1,0 +1,41 @@
+# Plugin manifest - data-only. Declares the slicer MCP server: a compose service `mcp-slicer` on the
+# internal MCP network, registered with LiteLLM's MCP gateway (its tools reach Hermes as
+# `gateway__slicer-<tool>`). Operator guide: README.md in this directory.
+#
+# OPT-IN (`default: false`): `plugins: auto` never enables it. It turns 3D models into print files
+# with Bambu Studio's command line and checks every file it produces. It needs no secret and no
+# site key.
+#
+# A first-party server (build context: this directory) around a pinned Bambu Studio release:
+# README.md says why that slicer and how its presets are resolved.
+id: slicer-mcp
+name: Slicer (MCP tools)
+description: Slice 3D models and Bambu Studio projects into verified print files (.gcode.3mf) with Bambu Studio's command line, via MCP.
+kind: mcp
+default: false
+requires:
+  nvidia: false
+  ram_gb: 2
+provides: [tools]
+mcp:
+  # Server id + tool-namespace prefix (slicer-*), decoupled from the plugin id as in comfyui-mcp.
+  server_id: slicer
+  # Project buildable image (build context services/slicer-mcp): pinned by its build context, so
+  # preflight reports 'build first' rather than a digest warning.
+  image: ordo/slicer-mcp
+  transport: http
+  port: 9000
+  # NO EGRESS: slicing needs no network, so the server stays on the internal MCP network (the
+  # default `network: internal`): no route to the stack, the LAN or the internet. Its tools take no
+  # host and no URL. The image runs as uid 1000.
+  # A slice may run for 10 minutes (the server stops the slicer then); LiteLLM's default tool
+  # timeout is 60 seconds.
+  timeout: 900
+  volumes:
+    # Models in, sliced files out. The same host folder the printer plugin (`bambu-printer-mcp`)
+    # mounts read-only for its upload_file tool, and the agent reaches through its own data mount
+    # (/workspace/data/bambu-printer): a sliced file needs no copy between them.
+    - ${DATA_PATH:?DATA_PATH must be set (non-empty)}/bambu-printer:/files
+  # Every tool the server registers (slicer_mcp/tools.py; a test holds the two lists equal).
+  # Only `slice_model` writes: one print file in the shared folder.
+  tools: [inspect_model, list_presets, slice_model, verify_sliced_file]
