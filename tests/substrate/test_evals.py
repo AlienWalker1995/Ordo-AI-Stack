@@ -91,17 +91,16 @@ def test_code_results_vault_and_hermes_home_are_mounted_the_documented_way():
     assert "hermes-home:/hermes-home:ro" in volumes
 
 
-def test_evals_scratch_mount_overlaps_the_rag_watch_tree_only_because_it_is_hidden():
-    """E6: rag-ingestion (services/rag/plugin.yaml) watches the WHOLE memory vault recursively, with
-    no path-based exclusion in its mount - so the evals scratch folder, which lives inside that same
-    vault, can only safely overlap the ingester's watch tree because its name is dot-prefixed and
-    ingest.py's `_is_hidden` rule excludes any such path (tests/rag/test_ingest.py exercises that
-    rule directly). This test locks the two configs to the SAME root name (VAULT_EVAL_ROOT) and
-    checks the name is still hidden, so a future rename on either side cannot silently reopen the
-    leak this whole fix closes."""
+def test_evals_scratch_mount_sits_at_the_vault_root_the_rag_exclusion_names():
+    """E6: rag-ingestion (services/rag/plugin.yaml) watches the WHOLE memory vault recursively at
+    `/watch/memory-vault`, with no path-based exclusion in its mount - so the evals scratch folder,
+    which lives inside that same vault, stays out of RAG only through ingest.py's EXCLUDED_PREFIXES
+    entry `memory-vault/<VAULT_EVAL_ROOT>/` (tests/rag/test_ingest.py locks that entry to the root
+    and exercises it). That prefix only matches when the scratch folder is at the vault root, which
+    this test pins on the evals side."""
     from ordo_evals.checks import VAULT_EVAL_ROOT
 
-    assert VAULT_EVAL_ROOT.startswith("."), "the eval scratch root must be a dot-prefixed hidden path"
+    assert not VAULT_EVAL_ROOT.startswith("."), "the memory-vault MCP denies hidden paths"
 
     rc = render(_src(plugins=["evals", "rag"]), CATALOG, REGISTRY)
     compose = rc.compose_dict()
@@ -114,9 +113,11 @@ def test_evals_scratch_mount_overlaps_the_rag_watch_tree_only_because_it_is_hidd
 
     ingestion_volumes = compose["services"]["rag-ingestion"]["volumes"]
     vault_watch_mount = next(v for v in ingestion_volumes if v.endswith(":/watch/memory-vault:ro"))
-    assert not vault_watch_mount.endswith(f"/{VAULT_EVAL_ROOT}:/watch/memory-vault:ro"), (
-        "the ingester mount must not itself carve out the scratch folder: the whole point of the "
-        "fix is that the GENERIC hidden-path rule excludes it, not a path-scoped mount")
+    # The vault root is mounted at /watch/memory-vault, so the scratch folder's ingested sources are
+    # `memory-vault/<VAULT_EVAL_ROOT>/...`: exactly the prefix ingest.py excludes.
+    assert vault_watch_mount.startswith("${MEMORY_VAULT_PATH:-"), (
+        "the ingester must watch the vault root, or the `memory-vault/<root>/` exclusion no longer "
+        "matches the scratch folder's sources")
 
 
 def test_the_hermes_brain_volume_is_shared_read_only_with_the_agent():

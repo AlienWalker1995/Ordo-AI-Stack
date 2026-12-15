@@ -12,17 +12,17 @@ import pytest
 
 def test_is_hidden_excludes_a_dot_prefixed_folder_at_any_depth(tmp_path, monkeypatch):
     monkeypatch.setattr(ingest, "WATCH_DIR", tmp_path)
-    assert ingest._is_hidden(tmp_path / ".ordo-scratch" / "run-1" / "note.md")
-    assert ingest._is_hidden(tmp_path / "memory-vault" / ".ordo-scratch" / "note.md")
+    assert ingest._is_hidden(tmp_path / ".trash" / "run-1" / "note.md")
+    assert ingest._is_hidden(tmp_path / "memory-vault" / ".obsidian" / "note.md")
     assert not ingest._is_hidden(tmp_path / "memory-vault" / "notes" / "note.md")
 
 
-def test_iter_supported_files_skips_the_hidden_scratch_folder(tmp_path, monkeypatch):
+def test_iter_supported_files_skips_hidden_folders(tmp_path, monkeypatch):
     monkeypatch.setattr(ingest, "WATCH_DIR", tmp_path)
-    scratch = tmp_path / ".ordo-scratch" / "run-1"
-    scratch.mkdir(parents=True)
-    (scratch / "note.md").write_text("eval-token abc123\n", encoding="utf-8")
-    notes = tmp_path / "notes"
+    hidden = tmp_path / "memory-vault" / ".trash"
+    hidden.mkdir(parents=True)
+    (hidden / "old.md").write_text("deleted note\n", encoding="utf-8")
+    notes = tmp_path / "memory-vault" / "notes"
     notes.mkdir()
     (notes / "keep.md").write_text("real content\n", encoding="utf-8")
 
@@ -31,17 +31,50 @@ def test_iter_supported_files_skips_the_hidden_scratch_folder(tmp_path, monkeypa
     assert [f.name for f in files] == ["keep.md"]
 
 
-def test_ingest_path_refuses_a_hidden_file_even_called_directly(tmp_path, monkeypatch):
-    """The watchdog event path calls `ingest_path()` per file, not `_iter_supported_files()`; the
-    hidden-path guard must be enforced there too so a create/modify event for a scratch note is
-    never embedded even though it was never in the periodic scan's queue."""
+def test_the_eval_scratch_folder_is_an_excluded_prefix():
+    """E6: the evals harness's vault scratch folder is not hidden (the memory-vault MCP denies hidden
+    paths), so rag-ingestion keeps it out by name. Locks the ingester's prefix to the harness's root
+    so a rename on either side cannot silently reopen the leak."""
+    from ordo_evals.checks import VAULT_EVAL_ROOT
+
+    assert f"memory-vault/{VAULT_EVAL_ROOT}/" in ingest.EXCLUDED_PREFIXES
+
+
+def test_iter_supported_files_skips_the_eval_scratch_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(ingest, "WATCH_DIR", tmp_path)
-    scratch = tmp_path / ".ordo-scratch" / "run-1"
+    scratch = tmp_path / "memory-vault" / "ordo-scratch" / "run-1"
     scratch.mkdir(parents=True)
-    note = scratch / "note.md"
+    (scratch / "note.md").write_text("eval-token abc123\n", encoding="utf-8")
+    notes = tmp_path / "memory-vault" / "notes"
+    notes.mkdir()
+    (notes / "keep.md").write_text("real content\n", encoding="utf-8")
+
+    files = ingest._iter_supported_files()
+
+    assert [f.name for f in files] == ["keep.md"]
+
+
+@pytest.mark.parametrize("folder", [".trash", "ordo-scratch"])
+def test_ingest_path_refuses_a_hidden_or_scratch_file_even_called_directly(tmp_path, monkeypatch, folder):
+    """The watchdog event path calls `ingest_path()` per file, not `_iter_supported_files()`; the
+    hidden-path and excluded-folder guards must be enforced there too so a create/modify event for a
+    scratch note is never embedded even though it was never in the periodic scan's queue."""
+    monkeypatch.setattr(ingest, "WATCH_DIR", tmp_path)
+    folder_path = tmp_path / "memory-vault" / folder / "run-1"
+    folder_path.mkdir(parents=True)
+    note = folder_path / "note.md"
     note.write_text("eval-token abc123\n", encoding="utf-8")
 
     assert ingest.ingest_path(note, {}) is False
+
+
+def test_a_folder_that_only_starts_like_the_scratch_root_is_still_ingested(tmp_path, monkeypatch):
+    monkeypatch.setattr(ingest, "WATCH_DIR", tmp_path)
+    near = tmp_path / "memory-vault" / "ordo-scratch-notes"
+    near.mkdir(parents=True)
+    (near / "keep.md").write_text("real content\n", encoding="utf-8")
+
+    assert [f.name for f in ingest._iter_supported_files()] == ["keep.md"]
 
 
 class _DeleteRecorder:

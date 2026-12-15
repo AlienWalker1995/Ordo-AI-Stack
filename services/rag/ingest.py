@@ -102,7 +102,9 @@ CANONICAL_PREFIXES = _folder_prefixes(os.environ.get("CANONICAL_PREFIXES", DEFAU
 # Never indexed: the vault's copies of agent homes (agents/hermes/: thousands of skill files,
 # scripts and configs, refreshed daily by the operator's vault backup). The agent reads its own
 # skills directly; indexing the copy would bury notes under machinery and spend hours embedding it.
-EXCLUDED_PREFIXES = ("memory-vault/agents/",)
+# Also never indexed: the evals harness's vault scratch folder (services/evals/ordo_evals/checks.py's
+# VAULT_EVAL_ROOT), whose seeded fixtures and eval answers must not reach RAG (E6).
+EXCLUDED_PREFIXES = ("memory-vault/agents/", "memory-vault/ordo-scratch/")
 EPHEMERAL_PREFIXES = ("memory-vault/inbox/",)
 # History by location: every document under these folders is stored as `archived`, whatever its
 # frontmatter says, so old plans, logs and archives stay searchable on request (include_history)

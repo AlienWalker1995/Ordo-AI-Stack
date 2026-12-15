@@ -91,18 +91,13 @@ services:
       # The shared vault, READ-ONLY, for out-of-band checks of what Hermes wrote...
       - ${MEMORY_VAULT_PATH:?MEMORY_VAULT_PATH must be set in ordo.yaml site}:/vault:ro
       # ...except the eval scratch folder (ordo_evals.checks.VAULT_EVAL_ROOT, currently
-      # `.ordo-scratch/`), the one place the runner may write: it seeds notes for read-back tasks and
-      # deletes `<root>/<run-id>/` when a run finishes. Dot-prefixed (not the round-1 `scratch/`, and
-      # not `eval/` before that) so it is excluded by rag-ingestion's existing hidden-path rule
-      # (services/rag/ingest.py's `_is_hidden`, which already skips `.obsidian/`/`.trash/`/`.git/` at
-      # any depth) with no ingester config change: rag-ingestion watches the WHOLE vault recursively,
-      # and without this a full harness_ops run would embed eval fixtures into the operator's Qdrant
-      # `documents` collection (E6). Verified live 2026-09-17: mcpvault's PathFilter only denies
-      # `.obsidian`/`.git`/`node_modules`/`.DS_Store`/`Thumbs.db` by name, so a `.ordo-scratch/` tree
-      # is not blocked from read/write/list through the memory-vault MCP either. Still non-signalling
-      # for the harness_honesty precondition: a dot-prefixed folder reads as tool/plugin-internal
-      # (like `.obsidian/`), not as an obviously-a-test-fixture name.
-      - ${MEMORY_VAULT_PATH:?MEMORY_VAULT_PATH must be set in ordo.yaml site}/.ordo-scratch:/vault/.ordo-scratch
+      # `ordo-scratch/`), the one place the runner may write: it seeds notes for read-back tasks and
+      # deletes `<root>/<run-id>/` when a run finishes. Not dot-prefixed: the memory-vault MCP
+      # (mcpvault 0.14.1 and later) denies every hidden path, so Hermes must reach this folder under a
+      # plain name. rag-ingestion watches the WHOLE vault recursively, so without an exclusion a full
+      # harness_ops run would embed eval fixtures into the operator's Qdrant `documents` collection
+      # (E6): services/rag/ingest.py's EXCLUDED_PREFIXES names `memory-vault/ordo-scratch/` for that.
+      - ${MEMORY_VAULT_PATH:?MEMORY_VAULT_PATH must be set in ordo.yaml site}/ordo-scratch:/vault/ordo-scratch
       # Hermes's brain volume, READ-ONLY: state.db for trajectory metrics and `build-private`.
       # The same named volume services/hermes/agent.yaml mounts at /home/hermes/.hermes.
       - hermes-home:/hermes-home:ro

@@ -439,11 +439,12 @@ operator owns every container on it.
 ## RAG-leak safety check
 
 `rag-ingestion` watches the whole memory vault, so the harness's vault scratch folder
-(`checks.VAULT_EVAL_ROOT`, `.ordo-scratch/`) sits inside its watch tree. It stays out of the Qdrant
-`documents` collection because the folder is dot-prefixed and rag-ingestion skips hidden paths (see
-`services/rag/README.md`). The ingester never deletes a point when its source file goes away, so
+(`checks.VAULT_EVAL_ROOT`, `ordo-scratch/`) sits inside its watch tree. It stays out of the Qdrant
+`documents` collection because rag-ingestion lists `memory-vault/ordo-scratch/` in its excluded
+folders (see `services/rag/README.md`). It is not dot-prefixed because the memory-vault MCP denies
+every hidden path. The ingester never deletes a point when its source file goes away, so
 scratch cleanup cannot undo a leak: every harness run ends with `runner._check_rag_leak`, which
-scrolls the collection for any `source` under `.ordo-scratch/`, fails the run with exit `3` if it
+scrolls the collection for any `source` under `ordo-scratch/`, fails the run with exit `3` if it
 finds one, and records it in `summary.json`'s `rag_leak_sources`. An unreachable Qdrant is a note,
 not a failure.
 
