@@ -113,8 +113,8 @@ done
 # and measures again when a chat switches model. `main` does not do this: the summary call follows
 # the chat's model, but the window check runs outside the turn and falls back to the profile's
 # default model, so a chat on a larger-window model had its threshold lowered to the local model's
-# window. `auto` uses only the chat's own provider or a declared fallback, never another logged-in
-# account. A fixed auxiliary.compression.context_length would override the measured window for
+# window. `auto` tries the chat's own provider, then a declared fallback; only when both are
+# unavailable can Hermes fall back to another signed-in provider. A fixed auxiliary.compression.context_length would override the measured window for
 # every model, so it is removed. Each profile holds its own copy of the config; a profile created
 # later is picked up at the next boot.
 for COMPRESSION_HOME in "$HERMES_HOME" "$HERMES_HOME"/profiles/*; do
