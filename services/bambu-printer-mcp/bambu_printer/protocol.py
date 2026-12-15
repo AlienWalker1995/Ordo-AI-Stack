@@ -231,7 +231,9 @@ def _merge_by_id(cached: list[dict], incoming: list[dict]) -> None:
 ACTIVE_JOB_STATES = ("PREPARE", "SLICING", "RUNNING", "PAUSE")
 ENDED_JOB_STATES = ("IDLE", "FINISH", "FAILED")
 _FAN_FIELDS = {"part": "cooling_fan_speed", "aux": "big_fan1_speed", "chamber": "big_fan2_speed"}
-_FAN_STEPS = 15           # a fan is reported as "0" to "15"
+# A fan is reported as "0" to FAN_STEPS ("about 7 percent" steps); set_fan_speed maps a requested
+# percent onto this scale when it checks the printer's answer (fan_level_for_percent).
+FAN_STEPS = 15
 
 
 def job_state(state: dict) -> str:
@@ -247,9 +249,16 @@ def light_mode(state: dict) -> str:
 
 def fan_percent(state: dict, fan: str) -> int | None:
     try:
-        return round(int(state[_FAN_FIELDS[fan]]) * 100 / _FAN_STEPS)
+        return round(int(state[_FAN_FIELDS[fan]]) * 100 / FAN_STEPS)
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def fan_level_for_percent(percent: int) -> int:
+    """The 0 to FAN_STEPS level a report carries after the printer was sent `percent`
+    (`gcode_fan` sends S round(255*percent/100); the level is that value back on the report's
+    scale). The vendor publishes no mapping spec, so callers accept the neighbouring levels too."""
+    return round(round(255 * percent / 100) * FAN_STEPS / 255)
 
 
 def speed_level(state: dict) -> str:

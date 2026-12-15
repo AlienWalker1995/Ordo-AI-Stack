@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import io
 import re
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -93,6 +95,9 @@ class PrinterTools:
         self._config = config
         self._link = link
         self._confirm_timeout = confirm_timeout
+        # One server talks to one printer: held by _one_mutating_at_a_time across a mutating
+        # tool's job-state check and the command that follows (see that method for why).
+        self._mutating = threading.Lock()
 
     # --- reading -------------------------------------------------------------------------------
 
@@ -186,19 +191,22 @@ class PrinterTools:
         for option, value in options.items():
             _flag(option, value)
         mapping = self._ams_mapping(use_ams, ams_mapping)
-        self._refuse_during_a_job("start a print")
-        listed = next((entry for entry in self._link.list_files("/") if entry["name"] == name), None)
-        if listed is None:
-            raise ToolError(f"{name} is not on the printer's SD card: upload it first")
-        if listed["size"] == 0:
-            raise ToolError(f"{name} is empty on the printer's SD card (a failed upload?): upload it again")
-        if name.lower().endswith(".gcode"):
-            request = protocol.gcode_file(name)
-        else:
-            request = protocol.project_file(name, plate=plate, ams_mapping=mapping, **options)
-        confirmation = self._confirm(request, lambda state: protocol.job_state(state) in ("PREPARE", "SLICING",
-                                                                                           "RUNNING"),
-                                     awaiting="a started job")
+        with self._one_mutating_at_a_time():
+            # Held from this check until the command is confirmed below: a second start_print issued
+            # meanwhile sees this one's effect (PREPARE and on) instead of acting on the same state.
+            self._refuse_during_a_job("start a print")
+            listed = next((entry for entry in self._link.list_files("/") if entry["name"] == name), None)
+            if listed is None:
+                raise ToolError(f"{name} is not on the printer's SD card: upload it first")
+            if listed["size"] == 0:
+                raise ToolError(f"{name} is empty on the printer's SD card (a failed upload?): upload it again")
+            if name.lower().endswith(".gcode"):
+                request = protocol.gcode_file(name)
+            else:
+                request = protocol.project_file(name, plate=plate, ams_mapping=mapping, **options)
+            confirmation = self._confirm(request, lambda state: protocol.job_state(state) in ("PREPARE", "SLICING",
+                                                                                              "RUNNING"),
+                                         awaiting="a started job")
         return self._job_result(confirmation)
 
     def pause_print(self) -> dict:
@@ -239,17 +247,25 @@ class PrinterTools:
 
     def set_fan_speed(self, fan: str, percent: int) -> dict:
         """Set a fan: `fan` is part, aux or chamber, `percent` is 0 to 100. Confirmed by the
-        printer reporting that fan off (for 0) or running; the reported speed is in steps of
-        about 7 percent."""
+        printer reporting that fan at the level the request names, within one step (fans are
+        reported in steps of about 7 percent, so exact levels are not promised); for 0 it must
+        report off. A fan that stays several steps away - the command was not applied - times
+        out like any missing confirmation."""
         _choice("fan", fan, tuple(protocol.FAN_WORDS))
         _whole_number("percent", percent, 0, 100)
+        expected = protocol.fan_level_for_percent(percent)
 
         def fan_follows(state: dict) -> bool:
             reported = protocol.fan_percent(state, fan)
-            return reported is not None and (reported > 0) == (percent > 0)
+            if reported is None:
+                return False
+            if percent == 0:
+                return reported == 0
+            level = round(reported * protocol.FAN_STEPS / 100)
+            return max(expected - 1, 0) <= level <= min(expected + 1, protocol.FAN_STEPS)
 
         confirmation = self._confirm(protocol.gcode_line(protocol.gcode_fan(fan, percent)), fan_follows,
-                                     awaiting=f"the {fan} fan {'running' if percent else 'off'}")
+                                     awaiting=f"the {fan} fan at the level the request names")
         return self._result(confirmation, {"fans_percent": self._fans(confirmation.state)})
 
     def set_speed_level(self, level: str) -> dict:
@@ -270,8 +286,9 @@ class PrinterTools:
     def home_axes(self) -> dict:
         """Home all axes (G28). Refused while a job is active. Confirmed by the printer's
         acknowledgement; the motion itself takes longer and is not awaited."""
-        self._refuse_during_a_job("home the axes")
-        return self._result(self._confirm(protocol.gcode_line(protocol.GCODE_HOME)))
+        with self._one_mutating_at_a_time():
+            self._refuse_during_a_job("home the axes")
+            return self._result(self._confirm(protocol.gcode_line(protocol.GCODE_HOME)))
 
     def jog_axis(self, axis: str, distance_mm: int) -> dict:
         """Move one axis (X, Y or Z) by a relative distance in whole millimetres, from -100 to
@@ -282,8 +299,9 @@ class PrinterTools:
         _whole_number("distance_mm", distance_mm, -MAX_JOG_MILLIMETRES, MAX_JOG_MILLIMETRES, " millimetres")
         if distance_mm == 0:
             raise ToolError("distance_mm must not be 0")
-        self._refuse_during_a_job("move an axis")
-        return self._result(self._confirm(protocol.gcode_line(protocol.gcode_move(letter, distance_mm))))
+        with self._one_mutating_at_a_time():
+            self._refuse_during_a_job("move an axis")
+            return self._result(self._confirm(protocol.gcode_line(protocol.gcode_move(letter, distance_mm))))
 
     # --- filament ------------------------------------------------------------------------------
 
@@ -303,35 +321,37 @@ class PrinterTools:
             self._tray_numbers(ams, tray)
         # Before reading the trays: right after a connect the first report, which lists them,
         # may still be on its way.
-        self._refuse_during_a_job("load filament")
-        state = self._link.session.snapshot()
-        if external_spool:
-            request = protocol.load_from_external_spool(nozzle_celsius)
-            target = protocol.EXTERNAL_SPOOL_TRAY
-        else:
-            described = self._ams_tray(state, ams, tray)
-            if described["empty"]:
-                raise ToolError(f"AMS {ams} tray {tray} is empty")
-            if nozzle_celsius is None:
-                if "nozzle_min_celsius" not in described or "nozzle_max_celsius" not in described:
-                    raise ToolError("nozzle_celsius is required: the tray reports no nozzle temperature range")
-                nozzle_celsius = (described["nozzle_min_celsius"] + described["nozzle_max_celsius"]) // 2
-            self._loading_temperature(nozzle_celsius)
-            request = protocol.load_from_ams(ams, tray, nozzle_celsius)
-            target = ams * protocol.TRAYS_PER_AMS + tray
-        return self._filament_result(self._confirm(request, lambda now: protocol.target_tray(now) == str(target),
-                                                   awaiting=f"the target tray {target}"))
+        with self._one_mutating_at_a_time():
+            self._refuse_during_a_job("load filament")
+            state = self._link.session.snapshot()
+            if external_spool:
+                request = protocol.load_from_external_spool(nozzle_celsius)
+                target = protocol.EXTERNAL_SPOOL_TRAY
+            else:
+                described = self._ams_tray(state, ams, tray)
+                if described["empty"]:
+                    raise ToolError(f"AMS {ams} tray {tray} is empty")
+                if nozzle_celsius is None:
+                    if "nozzle_min_celsius" not in described or "nozzle_max_celsius" not in described:
+                        raise ToolError("nozzle_celsius is required: the tray reports no nozzle temperature range")
+                    nozzle_celsius = (described["nozzle_min_celsius"] + described["nozzle_max_celsius"]) // 2
+                self._loading_temperature(nozzle_celsius)
+                request = protocol.load_from_ams(ams, tray, nozzle_celsius)
+                target = ams * protocol.TRAYS_PER_AMS + tray
+            return self._filament_result(self._confirm(request, lambda now: protocol.target_tray(now) == str(target),
+                                                       awaiting=f"the target tray {target}"))
 
     def unload_filament(self) -> dict:
         """Unload the filament that is in the nozzle. Refused while a job is active. Confirmed
         by the printer reporting no tray (255) as its target; unloading then takes a minute."""
-        self._refuse_during_a_job("unload filament")
-        loaded = protocol.loaded_tray(self._link.session.snapshot())
-        from_ams = loaded.isdigit() and int(loaded) < MAX_AMS_UNITS * protocol.TRAYS_PER_AMS
-        ams_id = int(loaded) // protocol.TRAYS_PER_AMS if from_ams else protocol.EXTERNAL_SPOOL_AMS_ID
-        return self._filament_result(self._confirm(
-            protocol.unload(ams_id), lambda now: protocol.target_tray(now) == str(protocol.NO_TRAY),
-            awaiting=f"the target tray {protocol.NO_TRAY}"))
+        with self._one_mutating_at_a_time():
+            self._refuse_during_a_job("unload filament")
+            loaded = protocol.loaded_tray(self._link.session.snapshot())
+            from_ams = loaded.isdigit() and int(loaded) < MAX_AMS_UNITS * protocol.TRAYS_PER_AMS
+            ams_id = int(loaded) // protocol.TRAYS_PER_AMS if from_ams else protocol.EXTERNAL_SPOOL_AMS_ID
+            return self._filament_result(self._confirm(
+                protocol.unload(ams_id), lambda now: protocol.target_tray(now) == str(protocol.NO_TRAY),
+                awaiting=f"the target tray {protocol.NO_TRAY}"))
 
     def ams_control(self, action: str) -> dict:
         """Tell the AMS to resume (retry a filament operation), reset, pause, or that a manual
@@ -404,11 +424,14 @@ class PrinterTools:
                                            "loaded_tray": protocol.loaded_tray(confirmation.state)})
 
     def _change_job(self, verb: str, request: dict, *, needs: tuple[str, ...], then: tuple[str, ...]) -> dict:
-        state = protocol.job_state(self._link.session.snapshot())
-        if state not in needs:
-            raise ToolError(f"cannot {verb}: the printer reports the job state {state}, not {' or '.join(needs)}")
-        confirmation = self._confirm(request, lambda now: protocol.job_state(now) in then,
-                                     awaiting=f"the job state {' or '.join(then)}")
+        # The state check and the command it authorises run under the per-server lock (one
+        # pause cannot race another call past its check on the same reported state).
+        with self._one_mutating_at_a_time():
+            state = protocol.job_state(self._link.session.snapshot())
+            if state not in needs:
+                raise ToolError(f"cannot {verb}: the printer reports the job state {state}, not {' or '.join(needs)}")
+            confirmation = self._confirm(request, lambda now: protocol.job_state(now) in then,
+                                         awaiting=f"the job state {' or '.join(then)}")
         return self._job_result(confirmation)
 
     def _await_first_report(self, action: str) -> None:
@@ -431,6 +454,16 @@ class PrinterTools:
         if state not in protocol.ENDED_JOB_STATES:
             raise ToolError(f"cannot {action}: the printer reports the job state {state}, so whether a job is "
                             f"active is not known (acting needs {' or '.join(protocol.ENDED_JOB_STATES)})")
+
+    @contextlib.contextmanager
+    def _one_mutating_at_a_time(self):
+        """Held from a tool's job-state check until its command is confirmed, on one server for one
+        printer. Tools run in worker threads, so without it two mutating calls issued in parallel
+        both read the same reported state and both pass their checks - e.g. two `start_print`
+        calls each see IDLE and each start the print. Held by every tool whose decision reads the
+        reported job state (`_refuse_during_a_job`, `_change_job`)."""
+        with self._mutating:
+            yield
 
     def _fans(self, state: dict) -> dict:
         return {fan: protocol.fan_percent(state, fan) for fan in protocol.FAN_WORDS}

@@ -341,6 +341,46 @@ def test_start_print_times_out_when_the_printer_does_not_start(tools, simulated)
         tools.start_print("old-part.3mf")
 
 
+def test_two_parallel_start_prints_send_exactly_one_start(tools, simulated, link, monkeypatch):
+    # Both callers would read IDLE at their check: without a per-server lock each starts the
+    # print; with it the second one sees the first's effect (PREPARE) and is refused.
+    session = link.session
+    real_confirm = session.confirm
+    gate, release = threading.Event(), threading.Event()
+    sent = {"count": 0}
+
+    def gated_confirm(request, effect=None, **kwargs):
+        sent["count"] += 1
+        if sent["count"] == 1:
+            gate.set()               # the first caller is at its send, check passed
+            release.wait(timeout=5)  # hold it here until the second caller has run its check
+        return real_confirm(request, effect, **kwargs)
+
+    monkeypatch.setattr(session, "confirm", gated_confirm)
+    outcomes: dict[str, tuple[str, object]] = {}
+
+    def call(name: str) -> None:
+        try:
+            outcomes[name] = ("confirmed", tools.start_print("old-part.3mf"))
+        except Exception as error:
+            outcomes[name] = ("refused", error)
+
+    first = threading.Thread(target=call, args=("first",))
+    first.start()
+    assert gate.wait(timeout=5), "the first start_print never reached its send"
+    second = threading.Thread(target=call, args=("second",))
+    second.start()
+    release.set()
+    first.join(timeout=5)
+    second.join(timeout=5)
+    kinds = sorted(kind for kind, _ in outcomes.values())
+    assert kinds == ["confirmed", "refused"], outcomes
+    refused_error = next(value for kind, value in outcomes.values() if kind == "refused")
+    assert isinstance(refused_error, ToolError) and "while a job is active" in str(refused_error)
+    starts = [request for request in simulated.requests if request.get("print", {}).get("command") == "project_file"]
+    assert len(starts) == 1, f"the printer got {len(starts)} start commands"
+
+
 @pytest.mark.parametrize("tool, needs, command, reported", [
     ("pause_print", "RUNNING", "pause", "PAUSE"),
     ("resume_print", "PAUSE", "resume", "RUNNING"),
@@ -438,6 +478,23 @@ def test_a_fan_that_does_not_change_times_out(tools, simulated):
     simulated.no_effect.add("gcode_line")
     with pytest.raises(link_module.CommandTimeout, match="part fan"):
         tools.set_fan_speed("part", 100)
+
+
+def test_lowering_a_running_part_fan_that_stays_at_its_old_level_is_not_confirmed(tools, simulated, link):
+    # The part fan is running at step 10 (about 67 percent). A request for 20 must be answered
+    # at about step 3; a report that stays at the old level confirms nothing.
+    link.session.handle_message({"print": {"command": "push_status", "cooling_fan_speed": "10"}})
+    simulated.no_effect.add("gcode_line")
+    with pytest.raises(link_module.CommandTimeout, match="part fan"):
+        tools.set_fan_speed("part", 20)
+
+
+def test_a_mid_fan_speed_is_confirmed_at_the_nearest_reported_step(tools, simulated):
+    # 50 percent sends G-code S128; the fake reports it as step 8, which reads back as 53
+    # percent - within one step of what was asked, so confirmed.
+    result = tools.set_fan_speed("part", 50)
+    assert result["confirmed"] is True
+    assert result["reported"]["fans_percent"]["part"] == 53
 
 
 @pytest.mark.parametrize("level, number", [("silent", "1"), ("standard", "2"), ("sport", "3"), ("ludicrous", "4")])
@@ -753,6 +810,22 @@ def test_raw_gcode_must_be_bounded_printable_text(tools, simulated, gcode):
 def test_a_bad_site_value_is_refused_by_name(tmp_path, site, message):
     with pytest.raises(ConfigError, match=message):
         load_config(_site(tmp_path, **site), ACCESS_CODE)
+
+
+@pytest.mark.parametrize("raw", [",", ",,", " , "])
+def test_an_allowed_tools_value_that_names_nothing_is_refused(tmp_path, raw):
+    # Present but naming no tool: left alone it would enable all 23 tools (the server treats an
+    # empty allowlist as "offer everything"), so a typo silently opens every tool instead of
+    # failing closed.
+    with pytest.raises(ConfigError, match="names none"):
+        load_config(_site(tmp_path, BAMBU_ALLOWED_TOOLS=raw), ACCESS_CODE)
+
+
+def test_blank_or_absent_allowed_tools_offer_every_tool(tmp_path):
+    # Blank is what the manifest renders when the key is unset (${BAMBU_ALLOWED_TOOLS:-}, and
+    # compose delivers an unset variable as ""), so blank must mean unset: every tool offered.
+    assert load_config(_site(tmp_path, BAMBU_ALLOWED_TOOLS=""), ACCESS_CODE).allowed_tools == ()
+    assert load_config(_site(tmp_path), ACCESS_CODE).allowed_tools == ()
 
 
 def test_the_access_code_is_required_and_never_shown(tmp_path):

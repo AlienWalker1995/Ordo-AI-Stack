@@ -88,7 +88,7 @@ the apply is refused, naming it. Call `get_status` to see whether the printer an
 | `BAMBU_CERT_SHA256` | no | The SHA-256 fingerprint of the printer's certificate, to pin it before the first connection |
 | `BAMBU_MAX_NOZZLE_TEMP` | no | A lower nozzle maximum, in °C. It cannot raise the model's maximum |
 | `BAMBU_MAX_BED_TEMP` | no | A lower bed maximum, in °C. It cannot raise the model's maximum |
-| `BAMBU_ALLOWED_TOOLS` | no | The only tools the server offers (comma-separated). Unset, it offers all of them |
+| `BAMBU_ALLOWED_TOOLS` | no | The only tools the server offers (comma-separated). Unset, it offers all of them; a value that names no tool stops the server at start |
 
 The access code reaches the `mcp-bambu-printer` container as a read-only file
 (`/run/secrets/bambu_access_code`). It is in no rendered file, not in `docker inspect`, never
@@ -123,7 +123,7 @@ Tools that change the printer. Each answers with what the printer reported, or f
 | `stop_print` | Cancels the active job | The reported job state becomes `FAILED`, `IDLE` or `FINISH` |
 | `set_nozzle_temperature` | Sets the nozzle target, 0 to the maximum | The reported nozzle target equals it |
 | `set_bed_temperature` | Sets the bed target, 0 to the maximum | The reported bed target equals it |
-| `set_fan_speed` | Sets the part, aux or chamber fan, 0 to 100 percent | The reported fan is off (for 0) or running |
+| `set_fan_speed` | Sets the part, aux or chamber fan, 0 to 100 percent | The reported fan is at the level the request names, within one step (off for 0) |
 | `set_speed_level` | Silent, standard, sport or ludicrous | The reported speed level equals it |
 | `set_chamber_light` | Light on or off | The reported light mode equals it |
 | `home_axes` | Homes all axes | The printer's acknowledgement of the request |
@@ -152,7 +152,10 @@ What the tools refuse before anything is sent:
   (`IDLE`, `FINISH` or `FAILED`). They fail closed: right after a connect they wait up to 20
   seconds for that first report, and refuse without one. `start_print` also refuses an empty
   file. `pause_print`, `resume_print` and
-  `stop_print` are refused when there is nothing to act on.
+  `stop_print` are refused when there is nothing to act on. Those checks run one at a time on
+  one server: the check and the command it authorises are held under a per-server lock, so two
+  of these tools issued at once cannot both pass their check on the same reported state (a
+  double `start_print`).
 
 `send_gcode` is the exception by design: it is checked for size and printable characters only, so
 it bypasses the temperature limits and every other check. Leave it out (below) unless you want it.
@@ -160,7 +163,9 @@ it bypasses the temperature limits and every other check. Leave it out (below) u
 ### Offering only some of the tools
 
 `BAMBU_ALLOWED_TOOLS` names the only tools the server registers. A tool that is not registered is
-not listed and cannot be called. An unknown name stops the server at start, naming it.
+not listed and cannot be called. An unknown name stops the server at start, naming it, and so
+does a value that names no tool at all (only commas or spaces) - left alone, it would silently
+enable every tool. Blank means the same as unset: all tools.
 
 Monitoring only, no control:
 
@@ -190,6 +195,18 @@ above ever holds a tool that changes the printer.
   and upload it by name. This is the way for real print files, up to 1 GiB; the file is streamed
   to the printer, not held in memory.
 - `content_base64`: the file itself, at most 4 MiB. For small files only.
+
+The host folder must exist and be writable by the agent before the first `ordo up`: nothing in
+the stack creates it, and Docker creates a missing bind folder owned by root (mode 0755), which
+the agent's uid 1000 cannot write, so a sliced file may never land where `upload_file` looks for
+it. Create it once:
+
+```sh
+mkdir -p "${DATA_PATH:?}/bambu-printer" && sudo chown 1000:1000 "${DATA_PATH:?}/bambu-printer"
+```
+
+The sibling blender-mcp plugin shares this folder (its tools write it without the `:ro`) and
+documents the same one-time step; the slicer and printer plugins use it, so once is enough.
 
 An upload that fails part way (the connection drops, the file cannot be read) can leave a
 partial file under its name on the SD card. `start_print` refuses an empty file but cannot tell a

@@ -88,12 +88,20 @@ def load_config(env: Mapping[str, str], access_code: str) -> Config:
     if not access_code.isascii() or len(access_code) > 32:
         raise ConfigError("the BAMBU_ACCESS_CODE secret is not a LAN access code (at most 32 ASCII characters)")
     limits = MODEL_LIMITS[model]
+    allowed_raw = env.get("BAMBU_ALLOWED_TOOLS", "")
+    allowed = tuple(name.strip() for name in allowed_raw.split(",") if name.strip())
+    if not allowed and allowed_raw.strip():
+        # An empty value means the site key was left unset: the manifest renders
+        # ${BAMBU_ALLOWED_TOOLS:-} and compose delivers an unset key as "". Only a NON-empty value
+        # that names nothing looks like a mistake, and it would otherwise enable every tool.
+        raise ConfigError(f"BAMBU_ALLOWED_TOOLS must name at least one tool, or be left blank; "
+                          f"{allowed_raw!r} names none (blank offers every tool)")
     return Config(
         host=host, model=model, serial=serial,
         certificate_sha256=normalise_fingerprint(fingerprint) if fingerprint else "",
         nozzle_max_c=_limit(env, "BAMBU_MAX_NOZZLE_TEMP", limits.nozzle_max_c),
         bed_max_c=_limit(env, "BAMBU_MAX_BED_TEMP", limits.bed_max_c),
-        allowed_tools=tuple(name.strip() for name in env.get("BAMBU_ALLOWED_TOOLS", "").split(",") if name.strip()),
+        allowed_tools=allowed,
         state_dir=Path(env.get("BAMBU_STATE_DIR", "/state")),
         files_dir=Path(env.get("BAMBU_FILES_DIR", "/files")),
         access_code=access_code,
