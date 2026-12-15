@@ -41,6 +41,8 @@ dashboard: dashboard
 # Two read-only MCP tool sources are opt-in as well: `cloudflare-mcp` (a Cloudflare account, see
 # services/cloudflare-mcp/README.md) and `google-workspace-mcp` (Gmail and Drive of one account,
 # see services/google-workspace-mcp/README.md; it needs GOOGLE_WORKSPACE_MCP_USER below).
+# `slicer-mcp` is opt-in too: it slices 3D models into verified print files with a pinned Bambu
+# Studio release, with no network access (see services/slicer-mcp/README.md; no site key).
 # To run one, replace `auto` with an explicit list that includes it.
 plugins: auto
 
