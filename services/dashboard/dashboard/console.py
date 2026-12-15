@@ -266,12 +266,16 @@ def build_attention(cards: list[dict], containers_by_id: dict, hardware: dict,
 
     Every item carries a stable `id` naming the condition, so a person can dismiss it until the
     condition clears (split_dismissed). `leases` is the control plane's lease history: a job it
-    rejected is listed for REJECTION_ALERT_WINDOW_S after the rejection."""
+    rejected is listed for REJECTION_ALERT_WINDOW_S after the rejection.
+
+    The failing probe of an `external` card (a service outside the stack, from the operator's
+    `extra_service_catalogs`) is a warning: the stack does not run that service."""
     items: list[dict] = []
     evicted = set((status_gpu or {}).get("evicted_residents") or {})
     for card in cards or []:
         if card.get("ok") is False and (card.get("ops_service") or card.get("id")) not in evicted:
-            items.append({"id": f"probe-down:{card.get('id')}", "severity": "critical",
+            items.append({"id": f"probe-down:{card.get('id')}",
+                          "severity": "warning" if card.get("external") else "critical",
                           "title": f"{card.get('name')} is not responding",
                           "detail": card.get("error") or "", "service": card.get("id")})
     for sid, row in sorted((containers_by_id or {}).items()):
@@ -716,6 +720,9 @@ def build_service_table(cards: list[dict], containers_by_id: dict,
 
 # The group Ordo's own service UIs list under; a labelled container names its own.
 ORDO_APPS_GROUP = "Ordo"
+# The group for an app with no group of its own: a labelled container that names neither a group
+# nor a compose project, and a card for a service outside the stack.
+OTHER_APPS_GROUP = "Other"
 
 
 def _app_status(row: dict) -> str:
@@ -749,7 +756,8 @@ def launcher_apps(cards: list[dict], host_containers: list[dict] | None) -> list
             continue
         ok = card.get("ok")
         apps.append({"name": card.get("name") or card.get("id"), "url": card["open_url"],
-                     "description": card.get("description") or "", "group": ORDO_APPS_GROUP,
+                     "description": card.get("description") or "",
+                     "group": OTHER_APPS_GROUP if card.get("external") else ORDO_APPS_GROUP,
                      "status": "up" if ok else "down" if ok is False else "unknown"})
     for row in host_containers or []:
         link = row.get("link")
@@ -757,7 +765,7 @@ def launcher_apps(cards: list[dict], host_containers: list[dict] | None) -> list
             continue
         apps.append({"name": link.get("name") or row.get("name"), "url": link["href"],
                      "description": link.get("description") or "",
-                     "group": link.get("group") or row.get("project") or "Other",
+                     "group": link.get("group") or row.get("project") or OTHER_APPS_GROUP,
                      "status": _app_status(row)})
     spelling: dict[str, str] = {}
     for app in apps:

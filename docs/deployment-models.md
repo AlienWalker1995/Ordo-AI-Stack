@@ -30,10 +30,10 @@ removes the SSO gate. See [Security note](#security-note) below.
 
 | | Model 1 - Tailscale | Model 2 - Self-hosted domain | Model 3 - Cloud VM (AWS/equiv.) |
 |---|---|---|---|
-| **Exposure** | Private tailnet only; zero public surface | Public internet (your NAT/router or tunnel) | Public internet (cloud provider network) |
+| **Exposure** | Private tailnet only; zero public surface, unless you opt in to a public address for Immich ([services/immich](../services/immich/README.md#serving-it-on-a-public-address)) | Public internet (your NAT/router or tunnel) | Public internet (cloud provider network) |
 | **DNS** | MagicDNS (`host.tailnet.ts.net` + `chat\|dash\|comfy\|hermes.<tailnet>.ts.net`) | Your domain - public A/AAAA or split-horizon (`ordo.example.com`) | Route 53 / any DNS → the VM's elastic IP |
 | **Cert mechanism** | `tailscale cert` (front door) + per-node MagicDNS certs via `tailscale serve` (sidecars); both auto-renew | Wildcard `*.example.com` via ACME **DNS-01** (no inbound `:80` needed) | ACM behind an ALB, **or** Caddy DNS-01 on the instance |
-| **NAT / tunnel** | None - WireGuard mesh | Port-forward `:443` (+`:8443`–`:8450`) **or** an outbound tunnel | Security group allowing inbound `:443` only; ALB optional |
+| **NAT / tunnel** | None - WireGuard mesh | Port-forward `:443` (+`:8443`–`:8451`) **or** an outbound tunnel | Security group allowing inbound `:443` only; ALB optional |
 | **SSO gate** | Google SSO at the edge | Google SSO at the edge (unchanged) | Google SSO at the edge (unchanged) |
 | **Implemented?** | ✅ **Yes - current default** | ⚠️ Documented path, not wired | ⚠️ Documented path, not wired |
 
@@ -51,14 +51,16 @@ tailnet; there is no public DNS record and no port open to the internet.
   `0.0.0.0` that stays internet-dark because nothing is port-forwarded).
 - **The SSO-gated port layer** - Caddy publishes `:443` (front door: landing page, the one Google
   OAuth callback, `/llm/*` and `/mcp` API routes, legacy-subpath
-  302s) plus one dedicated SSO-gated port per UI: `:8443` Open WebUI, `:8444` Dashboard (+`/grafana/`),
-  `:8446` ComfyUI, `:8447` Hermes, `:8449` LiteLLM admin UI, `:8450` Langfuse. Every prebuilt SPA is served
+  302s) plus one dedicated port per UI, SSO-gated unless noted: `:8443` Open WebUI, `:8444` Dashboard (+`/grafana/`),
+  `:8446` ComfyUI, `:8447` Hermes, `:8449` LiteLLM admin UI, `:8450` Langfuse, `:8451` Immich (its own sign-in). Every prebuilt SPA is served
   at the root it was compiled for. (See [operator-guide](operator-guide.md) and
   [configuration → Network Ports](configuration.md#network-ports).)
 - **Clean per-service hostnames** via the [`tailnet-names`](../services/tailnet-names/plugin.yaml)
   plugin: one minimal Tailscale sidecar per UI joins the tailnet as its own node -
-  `chat|dash|comfy|hermes.<tailnet>.ts.net` - and `tailscale serve` forwards its clean host
-  into the *existing* SSO-gated Caddy port over loopback (`network_mode: service:caddy`). So
+  `chat|dash|comfy|hermes|llm.<tailnet>.ts.net` - and `tailscale serve` forwards its clean host
+  into the *existing* SSO-gated Caddy port over loopback (`network_mode: service:caddy`). The sidecar of an
+  opt-in plugin's UI (`langfuse.<tailnet>.ts.net`, `photos.<tailnet>.ts.net` for Immich) is rendered
+  only while that plugin is enabled too, so a stack without the plugin registers no node for it. So
   `https://chat.<tailnet>.ts.net/` and `https://host.tailnet.ts.net:8443/` are the same Open WebUI
   behind the same gate.
 - **Auto-issued, auto-renewed TLS.** The front-door cert comes from `tailscale cert` (mounted at
@@ -73,10 +75,12 @@ tailnet; there is no public DNS record and no port open to the internet.
   ACL) in `TS_AUTHKEY`, held in the secret store and materialized into `out/secrets.env` (this repo is
   public: never inline it). Each
   sidecar consumes ~1 of the plan's 50 free tagged resources.
-- A Google OAuth 2.0 Web client with **exactly one** redirect URI -
+- A Google OAuth 2.0 Web client with **exactly one** redirect URI for the SSO gate -
   `https://host.tailnet.ts.net/oauth2/callback` on `:443`. One domain-scoped oauth2-proxy cookie plus
   one wildcard `--whitelist-domain=.${CADDY_TAILNET_DOMAIN}` covers every port *and* every sidecar
-  name, so no per-port or per-name redirect URIs are needed. (The gate builds `rd=` from `{host}`,
+  name, so no per-port or per-name redirect URIs are needed. Immich, when its opt-in plugin is
+  enabled, signs users in itself and adds its own redirect URIs to that client
+  ([services/immich](../services/immich/README.md#signing-in)). (The gate builds `rd=` from `{host}`,
   portless, precisely so the sidecar clean names sign in correctly; see the
   `(sso_forward_auth)` note in the [Caddyfile](../auth/caddy/Caddyfile).)
 - Env identity in `ordo.yaml`'s `site:` block: `CADDY_TAILNET_HOSTNAME`, `CADDY_TAILNET_DOMAIN`,
@@ -117,7 +121,7 @@ membership.
 - **A wildcard TLS cert via ACME DNS-01.** DNS-01 lets Caddy prove domain control by writing a TXT
   record through your DNS provider's API, so it can issue `*.example.com` **without any inbound `:80`**
   reaching the host. *This is the piece that does not exist in the repo today:* the shipped
-  `caddy:2.11.4-alpine` image in [`services/edge/plugin.yaml`](../services/edge/plugin.yaml) has **no
+  `caddy:2.11.9-alpine` image in [`services/edge/plugin.yaml`](../services/edge/plugin.yaml) has **no
   DNS-provider module**, and the [Caddyfile](../auth/caddy/Caddyfile) runs with `auto_https off` and a
   static `tls /etc/caddy/certs/tailnet.{crt,key}` mount.
   - **Requires:** a custom Caddy build (e.g. `xcaddy` with `caddy-dns/<provider>`) swapped into the
@@ -125,7 +129,7 @@ membership.
     change from `auto_https off` + static `tls` to either Caddy-managed DNS-01 issuance
     (`tls { dns <provider> … }`) or a mounted wildcard cert. Describe-not-implement: no such build,
     credential, or `tls` block is in the tree.
-- **Inbound reachability** - either NAT/port-forward `:443` (plus `:8443`–`:8450` if you keep the
+- **Inbound reachability** - either NAT/port-forward `:443` (plus `:8443`–`:8451` if you keep the
   port-per-service layout) from your router to the host, **or** an outbound tunnel (e.g. a
   cloudflared/Tailscale-Funnel-style connector) so no inbound firewall hole is opened.
 - **A new Google OAuth redirect URI** - `https://ordo.example.com/oauth2/callback` - added to the
@@ -139,7 +143,7 @@ membership.
 | `CADDY_TAILNET_HOSTNAME` / `_DOMAIN` | `host.tailnet.ts.net` / `tailnet.ts.net` | your real host/domain (the Caddyfile site block `{$CADDY_TAILNET_HOSTNAME}` and the oauth2-proxy `--whitelist-domain=.${CADDY_TAILNET_DOMAIN}` / `--cookie-domain` reuse these keys verbatim) |
 | Cert source | `tailscale cert` + `serve` MagicDNS certs | ACME DNS-01 wildcard (custom Caddy build) |
 | `auto_https` | `off` (static `tls` mount) | managed issuance or mounted wildcard |
-| `tailnet-names` plugin | 6 MagicDNS sidecars | not applicable - replaced by public/wildcard DNS |
+| `tailnet-names` plugin | 5 MagicDNS sidecars, plus one each for Langfuse and Immich while enabled | not applicable - replaced by public/wildcard DNS |
 | Google redirect URI | one, on the tailnet `:443` | one, on `https://ordo.example.com/oauth2/callback` |
 
 ### Tradeoffs
@@ -178,7 +182,7 @@ primitives differ.
     is just TLS + inbound.)
   - **Caddy DNS-01 on the instance** - the Route 53 DNS-provider variant of Model 2's custom Caddy
     build, issuing the wildcard directly on the VM (no ALB).
-- **Security groups locking inbound to `:443`** (plus `:8443`–`:8450` only if you expose the ports
+- **Security groups locking inbound to `:443`** (plus `:8443`–`:8451` only if you expose the ports
   directly rather than fronting everything through an ALB path). Everything else stays on the internal
   Docker network, unpublished.
 - The **same Google OAuth redirect URI** as Model 2 (`https://ordo.example.com/oauth2/callback`).

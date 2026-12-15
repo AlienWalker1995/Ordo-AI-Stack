@@ -319,8 +319,10 @@ def test_an_apply_dry_run_hashes_against_the_digests_out_holds_now(tmp_path):
 
     out = tmp_path / "out"
     out.mkdir()
-    (out / "ordo.yaml").write_text(yaml.safe_dump({"hardware": {"gpus": [], "ram_gb": 32, "cpu_cores": 8}}),
-                                   encoding="utf-8")
+    # A source the stack can start from: `ordo apply` refuses one that sets no BASE_PATH or DATA_PATH.
+    source = {"hardware": {"gpus": [], "ram_gb": 32, "cpu_cores": 8},
+              "site": {"BASE_PATH": "/srv/ordo", "DATA_PATH": "/srv/ordo/data"}}
+    (out / "ordo.yaml").write_text(yaml.safe_dump(source), encoding="utf-8")
     (out / "secret-files.env").write_text("ORDO_SECRET_FILE_SHA256_OPS_CONTROLLER_TOKEN=abc\n", encoding="utf-8")
     host = RealHost(source_path=out / "ordo.yaml", catalog_path=ROOT / "catalog" / "models.yaml", out=out,
                     project="ordo", preflight=lambda _: True, materialize_secrets=lambda: 0, doctor=lambda: 0)

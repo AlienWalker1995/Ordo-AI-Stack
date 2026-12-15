@@ -36,7 +36,14 @@ dashboard: dashboard
 # OPT-IN plugins (`default: false` in their manifest) are the exception: "auto" NEVER enables
 # them, because the hardware gate says nothing useful about whether you want them. Today that is
 # `langfuse`: self-hosted agent tracing (see services/langfuse/README.md), six containers behind
-# the `langfuse` compose profile. To run it, replace `auto` with an explicit list that includes it.
+# the `langfuse` compose profile, and `immich`: a photo library over your existing photo folders,
+# read-only and CPU-only (see services/immich/README.md; it needs the IMMICH_* site keys below).
+# Two read-only MCP tool sources are opt-in as well: `cloudflare-mcp` (a Cloudflare account, see
+# services/cloudflare-mcp/README.md) and `google-workspace-mcp` (Gmail and Drive of one account,
+# see services/google-workspace-mcp/README.md; it needs GOOGLE_WORKSPACE_MCP_USER below).
+# `slicer-mcp` is opt-in too: it slices 3D models into verified print files with a pinned Bambu
+# Studio release, with no network access (see services/slicer-mcp/README.md; no site key).
+# To run one, replace `auto` with an explicit list that includes it.
 plugins: auto
 
 # Host/site config — NOT derived from the model and NOT secret. Flows VERBATIM into the rendered
@@ -56,6 +63,17 @@ site:
   # NOTES_DRIFT_CHECK_INTERVAL_HOURS: 6   # notes sync: hours between drift checks (`ordo notes-drift`)
   # NOTES_DRIFT_THRESHOLD: 20             # notes sync: stale plus missing documents above this, on two checks
   #                                   # in a row, post to the operator's channel (docs/runbooks/notes-sync.md)
+  # The `immich` plugin's storage. Each value is an absolute host path or the name of a Docker
+  # volume you created (the form for NFS: services/immich/README.md has the `docker volume create`).
+  # IMMICH_UPLOAD_LOCATION: /srv/immich        # required: everything Immich writes
+  # IMMICH_LIBRARIES: family=/srv/photos/family,scans=photos-scans   # name=source, mounted read-only
+  # IMMICH_THUMBS_LOCATION: /srv/fast/immich-thumbs                  # optional: thumbnails elsewhere
+  # IMMICH_ENCODED_VIDEO_LOCATION: /srv/fast/immich-encoded-video    # optional: encoded video elsewhere
+  # GOOGLE_WORKSPACE_MCP_USER: auditor@example.com   # `google-workspace-mcp`: the one account it reads as
+  # Serve Immich on an https address of your own, through an ingress you run. It puts Immich on
+  # the public internet and locks sign-in to Google (services/immich/README.md, "Serving it on a
+  # public address"). Leave it unset to keep Immich on the private address alone.
+  # IMMICH_PUBLIC_URL: https://photos.example.com
   # DATA_PATH: /srv/ordo/data           # where mutable data (agent brain, qdrant, …) is bind-mounted
   # BASE_PATH: /srv/ordo                 # the repo checkout: tracked config, scripts, rendered out/
   # CODE_ROOT: /home/me/dev              # the agent's /c/dev mirror
@@ -127,3 +145,14 @@ probes: []
   #   url: https://media.example.com/health
   # - name: storage-nfs
   #   tcp: 192.0.2.10:2049
+
+# Dashboard cards for services OUTSIDE the stack (another compose project on this host, a service on
+# another machine). Each entry is the path of a JSON file you keep outside this repo, shaped like a
+# services/<id>/catalog.json fragment: {"cards": [{"id": "example-app", "name": "Example App",
+# "url": "https://example-app.example.com/", "check": "https://example-app.example.com/health"}]}.
+# A relative path resolves against this checkout, like SECRETS_SOURCE. `ordo render` validates the
+# cards and merges them into the dashboard's catalog: a link and a health probe each, never a
+# start or stop button. Fields, limits and what the probe can reach: docs/configuration.md
+# (Service cards for services outside the stack). After editing a listed file: `ordo apply`.
+extra_service_catalogs: []
+  # - ../example-app/dashboard-cards.json

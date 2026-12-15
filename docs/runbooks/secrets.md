@@ -8,7 +8,9 @@
   one: `SECRETS_SOURCE: ../ordo-secrets/secrets.env.sops` (a relative
   path resolves against this checkout; any path works).
 - **Everything else is materialized.** `ordo secrets materialize` decrypts the
-  store in memory and writes, mode 600:
+  store in memory and writes, readable by the operator only (mode 600; on
+  Windows, where a mode restricts nothing, an NTFS access control list naming
+  the operator alone):
   - `out/secrets.env`: exactly the keys the current render needs
     (`required_secrets` in `out/manifest.json`), plus optional ones the store
     holds. Compose interpolates each service's own keys from it
@@ -20,7 +22,17 @@
     gets only the path (`<KEY>_FILE`, or the name its image reads, such as
     `POSTGRES_PASSWORD_FILE`), so the value stays out of `docker inspect`. The
     directory is owner-only (700); each file is 644, because the container
-    reads it as its own uid. A key the store lacks materializes as an empty
+    reads it as its own uid. On Windows the directory and each file carry the
+    operator-only access control list instead, and a container still reads its
+    file: Docker Desktop reads a bind mount as the operator who runs it, so
+    run `ordo` and Docker Desktop as the same Windows account. `ordo doctor`
+    fails with a `! secrets:` line naming any of these paths (and the notes
+    sync's `out/notes-sync/settings.json`) that someone else can reach; `ordo secrets materialize` restricts them again, the
+    files no render declares any more included. When it cannot (it prints
+    `WARNING: could not restrict <path>`, for example on a volume without
+    access control lists or a file another account owns), restrict that
+    path by hand or move `out/` to a volume that can. A key
+    the store lacks materializes as an empty
     file. `ordo secrets materialize` names files no render declares any more
     and keeps them: delete one after recreating the services that mounted it.
   - `out/secret-files.env`: a short digest of each file secret (never the
@@ -200,7 +212,7 @@ ordo secrets rotate --internal     # or name keys: ordo secrets rotate OPS_CONTR
 `OPS_CONTROLLER_TOKEN`, `THROUGHPUT_RECORD_TOKEN`, `OAUTH2_PROXY_COOKIE_SECRET`,
 `HERMES_API_SERVER_KEY`, and the Langfuse infra credentials
 (`LANGFUSE_DB_PASSWORD`, `_CLICKHOUSE_PASSWORD`, `_REDIS_AUTH`,
-`_MINIO_SECRET`, `_NEXTAUTH_SECRET`). It never touches:
+`_MINIO_SECRET`, `_NEXTAUTH_SECRET`) and `IMMICH_DB_PASSWORD`. It never touches:
 
 - `LITELLM_SALT_KEY`, `LANGFUSE_SALT`, `LANGFUSE_ENCRYPTION_KEY`,
   `LIVESYNC_E2EE_PASSPHRASE`: each hashes or encrypts stored data, so a new
@@ -218,6 +230,8 @@ own copy of a password, so run the `ALTER USER` it names first:
   `docker exec -it ordo-litellm-db-1 psql -U litellm -d litellm`.
 - `LANGFUSE_DB_PASSWORD` / `LANGFUSE_CLICKHOUSE_PASSWORD`: the same inside
   `langfuse-db` / `langfuse-clickhouse`.
+- `IMMICH_DB_PASSWORD`: `ALTER USER postgres PASSWORD '<new>';` in `psql -U postgres`
+  inside `immich-db`.
 
 The new value is in `out/secrets.env` (`grep KEY out/secrets.env` on the host).
 Then run the printed `ordo recreate --reading KEY...` outside a GPU lease: it
@@ -239,6 +253,8 @@ Regenerate at the provider first, then store the new value:
 | GitHub App | the app's page -> *Generate a private key* (then delete the old key there) | `GITHUB_APP_PRIVATE_KEY` (base64 of the `.pem`, one line) |
 | HuggingFace | https://huggingface.co/settings/tokens | `HF_TOKEN` |
 | Tailscale | admin console -> Settings -> Keys | `TS_AUTHKEY` |
+| Cloudflare (`cloudflare-mcp`) | My Profile -> API Tokens: roll the token, or delete it and create one with read permissions only ([services/cloudflare-mcp](../../services/cloudflare-mcp/README.md)) | `CLOUDFLARE_API_TOKEN_READONLY` |
+| Google service account (`google-workspace-mcp`) | Google Cloud -> IAM & Admin -> Service accounts -> Keys: add a JSON key, then delete the old one | `GOOGLE_WORKSPACE_SA_KEY` (the JSON key minified to one line) |
 
 ```
 ordo secrets set <KEY> --from-stdin      # then run the recreate it prints

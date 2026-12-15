@@ -75,7 +75,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         return 1
 
     print(f"\nWrote {result.source_path}")
-    print(f"Wrote {result.secrets_path}  (chmod 600)")
+    print(f"Wrote {result.secrets_path}  (readable by its owner only)")
     if result.secrets_store and result.secrets_store != str(result.secrets_path):
         print(f"  secrets are kept in {result.secrets_store}; secrets.env is materialized from it")
     print(f"  Model   : {result.model_name} ({result.model_id})")

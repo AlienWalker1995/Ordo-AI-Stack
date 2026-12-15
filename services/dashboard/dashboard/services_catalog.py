@@ -41,28 +41,34 @@ def mcp_external_url() -> str | None:
 def service_open_url(card: dict) -> str | None:
     """The browsable Open link for one card, resolved SERVER-side so the browser never guesses.
 
-    Three shapes, in order:
+    Four shapes, in order:
       1. the clean per-service tailnet name (`https://<label>.<domain>/`) when the sidecar
          layer is enabled - the same answer every service gets;
-      2. the service's own SSO-gated Caddy PORT ROOT (`https://<host>:<sso_port>/`) when the
+      2. the card's own `url` when the card is `external` (a service outside the stack, from the
+         operator's `extra_service_catalogs`): the stack serves no edge site for it, and the
+         render accepts only an http(s) URL there;
+      3. the service's own SSO-gated Caddy PORT ROOT (`https://<host>:<sso_port>/`) when the
          card carries `sso_port` and the sidecars are off;
-      3. None when no edge hostname is configured, so the frontend falls back to its own route
+      4. None when no edge hostname is configured, so the frontend falls back to its own route
          rather than rendering a link to a host that does not exist.
 
     A card may add `sso_path` (default `/`) when the human-facing surface is not the origin
     root - e.g. model-gateway, whose LiteLLM admin UI lives at `/ui/` (swagger stays at `/`).
 
     Both fallbacks are a port ROOT on purpose. A prefix-stripping subpath route breaks any app
-    that emits root-absolute assets: through the edge's `/llm/*` route LiteLLM's admin UI HTML
-    returns 200 but every `/ui/_next/*` asset escapes the handler and 404s, rendering a blank
-    page that reads as an outage. `/llm/*` stays the SSO-BYPASSING API base for programmatic
-    bearer clients; it is not a browser entry. The same reasoning applies to Langfuse (:8450),
+    that emits root-absolute assets: under a prefix LiteLLM's admin UI HTML would load while
+    every `/ui/_next/*` asset escapes the handler and 404s, rendering a blank page that reads
+    as an outage. The edge's `/llm/*` route is not a browser entry at all: it is the
+    SSO-BYPASSING API base for programmatic bearer clients, proxies only `/v1/*` and answers
+    404 for the admin UI and everything else. The same reasoning applies to Langfuse (:8450),
     which is why this is one generic resolver and not a per-service special case.
     """
     path = str(card.get("sso_path") or "/")
     subdomain = tailnet_open_url(card.get("id", ""))
     if subdomain:
         return subdomain.rstrip("/") + path
+    if card.get("external"):
+        return card.get("url") or None
     port = card.get("sso_port")
     host = os.environ.get("CADDY_TAILNET_HOSTNAME", "").strip()
     if port and host:
@@ -95,6 +101,9 @@ def tailnet_open_url(service_id: str) -> str | None:
 # reshuffles the UI). `runs_in` names the compose service whose container serves a card with no
 # `ops_service` (Hermes runs inside `agent`), so the Services table shows the two as one row.
 # `notes` is rationale for humans reading the fragment; the API/frontend ignore it.
+# `external: true` marks a card for a service outside the stack (the operator's
+# `extra_service_catalogs`, merged by `ordo render`: ordo/render/extra_catalogs.py): a link and a
+# probe, never bound to a stack container.
 #
 # `port`/`url` are the FRONTEND's last-resort direct-link fallback and only make sense for a
 # service that actually publishes a host port. A service reached solely through the edge
@@ -183,7 +192,7 @@ TAILNET_LABELS = {s["id"]: s["tailnet_label"] for s in SERVICES if s.get("tailne
 # their true up/down from ops-controller container health, see routes_hub) it ALSO tags the
 # infra/backend services that have a port & health check but no browsable UI a person
 # visits: inference-engine-gpu, inference-engine-cpu, mcp, qdrant, stt, tts, couchdb. The main grid is ONLY
-# the user-facing UIs (webui/comfyui/hermes/langfuse) plus
+# the user-facing UIs (webui/comfyui/hermes/langfuse/immich) plus
 # model-gateway (its Open link points at the LiteLLM admin UI at /ui/ through the edge; see
 # service_open_url() above).
 #
@@ -201,7 +210,7 @@ TAILNET_LABELS = {s["id"]: s["tailnet_label"] for s in SERVICES if s.get("tailne
 CARD_PLUGINS = frozenset({
     "open-webui", "comfyui", "rag",
     "hermes-dashboard", "voice",
-    "inference-engine-cpu", "langfuse",
+    "inference-engine-cpu", "langfuse", "immich",
 })
 
 

@@ -105,6 +105,16 @@ mcp_servers:
 
 It also sets the per-turn budgets, the compression context length, every `auxiliary.<task>.provider` to `main`, and the provider timeouts (see `ordo-init.sh`). On a home's first start it also hides reasoning and interim assistant updates from replies, once (marker `.ordo-response-display-seeded-v1`), so later display changes stick. Any other keys you add manually (skills, memory providers, display preferences) are preserved across restarts.
 
+Three settings are not in the volume: the image carries them as Hermes's managed config ([`services/hermes/managed-config.yaml`](../services/hermes/managed-config.yaml), installed as `/etc/hermes/config.yaml`). Hermes lays that file over the `config.yaml` of every home, profiles included (one created while the container runs too), and only root can change it: `hermes config set` on any of these keys is refused, and a value a home's own `config.yaml` holds for one (`hermes plugins auto-update on` writes one) has no effect.
+
+| Key | Value | Why |
+|---|---|---|
+| `agent.disabled_toolsets` | `[connections]` | Every MCP server goes through the model gateway. The `connections` toolset's one tool, `manage_connections`, installs a plain MCP server into a home's `mcp_servers` once a person in the chat approves it (and links hosted connector accounts). With the toolset off the agent is not offered the tool and a call to it is refused. The agent's shell can still edit its own `config.yaml` or run `hermes mcp add`, which no setting can stop; the gateway-only rule covers that path. Lists are not merged: this list replaces a home's own `agent.disabled_toolsets`, so another toolset to switch off is added here. |
+| `plugins.auto_apply` | `false` | Since Hermes 1.0.4 the gateway applies plugin updates unattended by default. Every version in this stack is pinned in the repo, so a plugin changes when the image does. The daily check still runs and only reports. |
+| `security.require_https_downloads` | `true` | Hermes's package manager otherwise accepts a plain-http npm mirror. |
+
+To change one, edit the file and `ordo apply`. Hermes cannot update itself in this image either: `hermes update` and the Webapp's update button are refused because the image carries upstream's provenance marker (`/etc/hermes/image-provenance.json`), and the update channel setting does not apply to it.
+
 ## Execute-don't-propose behavior
 
 The image seeds an opinionated `SOUL.md` on first run that pushes the agent toward Claude Code-style behavior: execute via tools, never return a plan for approval, only stop when the work is verifiably done. It is ordinary configuration: edit `SOUL.md` to change it.
@@ -201,8 +211,38 @@ deprecated in Hermes 1.0 and is no longer started). So:
   Upstream still refuses credential file names (`.env`, `auth.json`) and credential folders
   (`.ssh`, `.aws`, ...). A signed-in user can already get all of this by asking the agent, so the
   setting removes a step, not a wall: sign-in is the control. Leave it unset unless every Webapp
-  user is trusted with all of it. The edge logs every request to the file routes (`/api/fs/*`,
-  `/api/files*`): `docker compose -p ordo logs caddy`.
+  user is trusted with all of it.
+- File route log: the edge writes one line (client address, method, URI, status) for every request
+  to the Webapp's file route families: `/api/fs/*` (browse, preview, download, save, rename),
+  `/api/files` and `/api/files/*` (the file manager) and `/api/git/*` (status, diffs and the review
+  pane, which return file content and file names). Read it with `docker compose -p ordo logs caddy`.
+  What it does not record:
+  - the file a save, an upload, a rename, a delete or a git write acted on. Those routes take the
+    path in the request body, which is never logged, so the line shows only that the route was
+    called. A read (`GET`) carries its path in the query, so the line shows what was read;
+  - who signed in. The session cookie, the session token and the download ticket are removed from
+    the line, so the caller is a client address;
+  - anything outside those families: files the agent reads in a chat or a shell reads in the
+    Webapp's terminal (both run over WebSockets), and images served by `/api/media` from the Hermes
+    home.
+
+  So it is a record of the file routes, not of every file read through the Webapp. The families
+  are pinned to the routes of the pinned agent image by `tests/test_caddyfile_invariants.py`.
+
+  What is redacted in which line of `docker compose -p ordo logs caddy`:
+
+  | Line | Written for | Query string | Request headers |
+  |---|---|---|---|
+  | File route log (`http.log.access.*`) | every request to the file route families | kept, with the values of `token` and `ticket` replaced by `REDACTED` | kept, without `X-Hermes-Session-Token`; `Cookie` and `Authorization` read `REDACTED` |
+  | Error line (`http.log.error*`) | any request, on any site of the edge, that an upstream could not answer (a 502 while the agent restarts, for example) | replaced by `?REDACTED` | none |
+
+  The error line used to carry the request as sent. Caddy redacts `Authorization`, `Cookie`,
+  `Set-Cookie` and `Proxy-Authorization` on its own and nothing else, and the file route log's
+  filter applies to access lines only, so the session token (as a query value and as a header) and
+  the download ticket were written whenever the agent was unreachable. The edge's default logger
+  now drops the query string and every request header from every line it writes
+  (`auth/caddy/Caddyfile`, global options); `tests/test_edge_log_redaction.py` runs the pinned
+  Caddy against an unreachable upstream and reads its log.
 - Sign-in: Google, through Hermes's bundled OIDC provider (setup: [runbooks/auth.md](runbooks/auth.md)).
   Only `/api/status` answers without signing in. The stack dashboard's Hermes card probes it through Caddy (`edge_check`), so the card goes red when the site does.
 
@@ -224,11 +264,12 @@ deprecated in Hermes 1.0 and is no longer started). So:
 
 ## Updating Hermes
 
-The image is upstream's published `nousresearch/hermes-agent` plus this stack's layer, and it never modifies Hermes: stack behavior is configuration in the boot hook, the `ops-router` and `vision-preview` plugins, the `comfyui` image_gen backend, the repo-owned ComfyUI skill notes and the seed `SOUL.md`. The base is pinned by digest in `services/hermes/Dockerfile`, next to `HERMES_PINNED_SHA` (the upstream commit that digest was built from; the build fails if they disagree). To upgrade:
+The image is upstream's published `nousresearch/hermes-agent` plus this stack's layer, and it never modifies Hermes: stack behavior is configuration in the boot hook and the managed config, the `ops-router` and `vision-preview` plugins, the `comfyui` image_gen backend, the repo-owned ComfyUI skill notes and the seed `SOUL.md`. The base is pinned by digest in `services/hermes/Dockerfile`, next to `HERMES_PINNED_SHA` (the upstream commit that digest was built from; the build fails if they disagree). To upgrade:
 
 1. `docker buildx imagetools inspect nousresearch/hermes-agent:v<release>` for the new digest (upstream publishes a tag per release); pull it and read `revision` from `/etc/hermes/image-provenance.json`.
-2. Replace the tag, the digest and `HERMES_PINNED_SHA` together in `services/hermes/Dockerfile`, and commit.
-3. `ordo apply` from the repo root (it builds the image, renders and recreates `agent`).
+2. Replace the tag, the digest and `HERMES_PINNED_SHA` together in `services/hermes/Dockerfile`, and commit. `tests/test_caddyfile_invariants.py` fails until the Webapp's file routes are read again from the new image (the comment above `HERMES_FILE_ROUTES` says how), so a file route upstream added is logged at the edge.
+3. Read the release's new settings and changed defaults (`hermes_cli/config_defaults.py` between the two tags). One that updates, installs or downloads something unasked is turned off in `services/hermes/managed-config.yaml`.
+4. `ordo backup --only agent`, then `ordo apply` from the repo root (it builds the image, renders and recreates `agent`).
 
 Upstream migrates `config.yaml` on the first boot of a new release and logs each change; read `docker logs ordo-agent-1` after an upgrade.
 

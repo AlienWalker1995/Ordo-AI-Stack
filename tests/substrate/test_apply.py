@@ -778,6 +778,47 @@ def test_cli_apply_without_a_source_in_out_refuses(tmp_path, capsys):
     assert "ordo.yaml" in capsys.readouterr().err
 
 
+# A source that sets BASE_PATH but leaves DATA_PATH out: the rendered compose guards both with
+# `${VAR:?...}`, so `docker compose` refuses the file this source renders.
+SOURCE_WITHOUT_DATA_PATH = """\
+hardware: {gpus: [{name: op-gpu, vram_gb: 32}], ram_gb: 128, cpu_cores: 32, platform: Linux}
+model: auto
+tier: auto
+plugins: []
+site:
+  BASE_PATH: /srv/operator/ordo
+"""
+
+
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]])
+def test_cli_apply_refuses_a_source_missing_a_required_value_before_it_changes_anything(
+        tmp_path, monkeypatch, capsys, flags):
+    """`ordo render` refuses a source that leaves a `${VAR:?}` value unset; `ordo apply` renders the
+    same source, so it must refuse too, with the same words, before a build, a write or a secret
+    read. Otherwise the deploy writes a stack that `docker compose` then refuses."""
+    out = tmp_path / "out"
+    out.mkdir()
+    source = out / "ordo.yaml"
+    source.write_text(SOURCE_WITHOUT_DATA_PATH, encoding="utf-8")
+    steps = []
+    monkeypatch.setattr(bringup, "read_gpu_status", lambda project: None)
+    monkeypatch.setattr(apply.RealHost, "planned_builds", lambda self, only: steps.append("planned_builds") or [])
+    monkeypatch.setattr(apply.RealHost, "build", lambda self, builds: steps.append("build") or 0)
+    monkeypatch.setattr(apply.RealHost, "materialize_secrets", lambda self: steps.append("materialize_secrets") or 1)
+
+    assert cli.main(["--source", str(source), "apply", "--out", str(out), *flags]) == 1
+    assert steps == [], "apply went on past a render that cannot start"
+    assert [path.name for path in out.iterdir()] == ["ordo.yaml"], "apply wrote into out/"
+    refusal = capsys.readouterr().err.strip()
+    assert refusal.startswith("ordo apply: ")
+
+    # The same words `ordo render` uses for the same source and out/.
+    assert cli.main(["--source", str(source), "render", "--out", str(out)]) == 1
+    rendered = capsys.readouterr().out.strip()
+    assert "DATA_PATH" in rendered and "ordo init" in rendered
+    assert refusal.removeprefix("ordo apply: ") == rendered.removeprefix("error: ")
+
+
 # --------------------------------------------------------------------------- #
 # A service the render no longer defines (a plugin removed from ordo.yaml) is stopped, as
 # ops-controller's disable does. Audit F11-02.

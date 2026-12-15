@@ -1,0 +1,45 @@
+{
+  "ffmpeg": {
+    "accel": "disabled"
+  },
+  "job": {
+    "thumbnailGeneration": {
+      "concurrency": 2
+    },
+    "smartSearch": {
+      "concurrency": 1
+    },
+    "faceDetection": {
+      "concurrency": 1
+    },
+    "ocr": {
+      "concurrency": 1
+    },
+    "videoConversion": {
+      "concurrency": 1
+    }
+  },
+  "library": {
+    "scan": {
+      "cronExpression": "0 0 * * *",
+      "enabled": true
+    },
+    "watch": {
+      "enabled": false
+    }
+  },
+  "machineLearning": {
+    "urls": ["http://immich-machine-learning:3003"]
+  },
+  "oauth": {
+    "enabled": false,
+    "issuerUrl": "https://accounts.google.com",
+    "scope": "openid email profile",
+    "buttonText": "Sign in with Google",
+    "autoRegister": false,
+    "autoLaunch": false
+  },
+  "passwordLogin": {
+    "enabled": true
+  }
+}

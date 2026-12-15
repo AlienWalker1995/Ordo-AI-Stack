@@ -302,6 +302,8 @@ jobs:
               - 'tests/substrate/test_backend_contract.py'
               - 'tests/test_secrets_isolation.py'
               - 'tests/test_hermes_docker_access.py'
+              - 'tests/test_edge_log_redaction.py'
+              - 'tests/test_slicer_mcp_image.py'
               - 'ordo.example.yaml'
               - 'requirements-dev.txt'
               - 'pyproject.toml'
@@ -336,7 +338,9 @@ jobs:
         if: steps.filter.outputs.docker == 'true'
         run: bash scripts/ci/live-stack-up.sh
 
-      - name: Live docker checks (secrets isolation, Hermes docker access)
+      # tests/test_slicer_mcp_image.py builds the slicer-mcp image here (it downloads the pinned
+      # slicer release) and slices with the real slicer.
+      - name: Live docker checks (secrets isolation, Hermes docker access, edge log redaction, slicer image)
         if: steps.filter.outputs.docker == 'true'
         run: python -m pytest tests -m docker --ignore=tests/substrate -q -rs
 

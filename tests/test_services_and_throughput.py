@@ -107,11 +107,9 @@ def test_model_gateway_open_url_prefers_its_subdomain(client, monkeypatch):
     """model-gateway stays in the main grid (user-facing) and its Open link is the
     llm.<domain> subdomain's admin UI at /ui/ - the same shape as every other service.
 
-    It must NOT be the edge's `/llm/` route. That route strips its prefix, and the admin UI
-    (and swagger) HTML then requests root-absolute `/ui/_next/*` (or `/swagger/*`) assets,
-    which escape the handler and 404: the document returns 200 and the page renders blank.
-    `/llm/*` stays the SSO-bypassing API base for programmatic bearer clients, not a browser
-    entry."""
+    It must NOT be the edge's `/llm/` route. That route proxies only `/v1/*` and answers 404
+    for the admin UI, swagger and everything else: it is the SSO-bypassing API base for
+    programmatic bearer clients, not a browser entry."""
     monkeypatch.delenv("MANIFEST_PATH", raising=False)
     monkeypatch.setenv("CADDY_TAILNET_HOSTNAME", "ordo.example.ts.net")
     monkeypatch.setenv("CADDY_TAILNET_DOMAIN", "example.ts.net")
@@ -140,6 +138,88 @@ def test_model_gateway_open_url_falls_back_when_host_unset(client, monkeypatch):
     monkeypatch.delenv("CADDY_TAILNET_HOSTNAME", raising=False)
     mg = {s["id"]: s for s in _service_cards()["services"]}["model-gateway"]
     assert mg["open_url"] is None
+
+
+# A card as `ordo render` merges it from the operator's `extra_service_catalogs`: a service
+# outside the stack (ordo/render/extra_catalogs.py).
+EXTERNAL_CARD = {"id": "example-app", "name": "Example App", "url": "https://example-app.example.com/",
+                 "check": "http://192.0.2.10:8080/health", "plugin": None, "external": True}
+
+
+def _only_card(monkeypatch, card: dict, tailnet_labels: dict | None = None) -> dict:
+    from dashboard import services_catalog
+
+    monkeypatch.delenv("MANIFEST_PATH", raising=False)
+    monkeypatch.setattr(services_catalog, "SERVICES", [card])
+    monkeypatch.setattr(services_catalog, "TAILNET_LABELS", tailnet_labels or {})
+    [served] = _service_cards()["services"]
+    return served
+
+
+def test_an_external_card_opens_its_own_url(client, monkeypatch):
+    """The stack serves no edge site for a service it does not run, so the link is the URL the
+    operator declared, with or without an edge host."""
+    monkeypatch.setenv("CADDY_TAILNET_HOSTNAME", "ordo.example.ts.net")
+    monkeypatch.delenv("TAILNET_NAMES_ENABLED", raising=False)
+    served = _only_card(monkeypatch, EXTERNAL_CARD)
+    assert served["open_url"] == "https://example-app.example.com/"
+    assert served["ok"] is True and "check" not in served
+
+
+def test_an_external_card_with_a_tailnet_label_opens_its_tailnet_name(client, monkeypatch):
+    monkeypatch.setenv("CADDY_TAILNET_DOMAIN", "example.ts.net")
+    monkeypatch.setenv("TAILNET_NAMES_ENABLED", "1")
+    card = {**EXTERNAL_CARD, "tailnet_label": "example"}
+    assert _only_card(monkeypatch, card, {"example-app": "example"})["open_url"] == "https://example.example.ts.net/"
+
+
+def test_an_external_card_with_a_tailnet_label_falls_back_to_its_url_without_the_names_layer(client, monkeypatch):
+    monkeypatch.setenv("CADDY_TAILNET_DOMAIN", "example.ts.net")
+    monkeypatch.delenv("TAILNET_NAMES_ENABLED", raising=False)
+    card = {**EXTERNAL_CARD, "tailnet_label": "example"}
+    assert _only_card(monkeypatch, card, {"example-app": "example"})["open_url"] == "https://example-app.example.com/"
+
+
+def test_an_external_card_without_a_url_has_no_link(client, monkeypatch):
+    monkeypatch.setenv("CADDY_TAILNET_HOSTNAME", "ordo.example.ts.net")
+    card = {k: v for k, v in EXTERNAL_CARD.items() if k != "url"}
+    assert _only_card(monkeypatch, card)["open_url"] is None
+
+
+def test_a_stack_cards_url_is_still_never_its_link(client, monkeypatch):
+    """A stack card's `url` is a host:port that only exists on the host itself; only an external
+    card's `url` is a link."""
+    monkeypatch.setenv("CADDY_TAILNET_HOSTNAME", "ordo.example.ts.net")
+    monkeypatch.delenv("TAILNET_NAMES_ENABLED", raising=False)
+    card = {"id": "qdrant", "name": "Qdrant", "url": "http://localhost:6333", "plugin": None,
+            "check": "http://qdrant:6333/"}
+    assert _only_card(monkeypatch, card)["open_url"] is None
+
+
+def _health_with(client, monkeypatch, cards: list[dict], down: set[str]) -> dict:
+    """GET /api/health over `cards`, with the probes of the ids in `down` failing."""
+    async def _check(url: str, client=None, *, card_id: str = ""):
+        return (False, "HTTP 502") if card_id in down else (True, "")
+
+    monkeypatch.setattr("dashboard.routes_hub._check_service", _check)
+    monkeypatch.setattr("dashboard.routes_hub.visible_services", lambda: cards)
+    return client.get("/api/health").json()
+
+
+STACK_CARD = {"id": "qdrant", "name": "Qdrant", "plugin": None, "check": "http://qdrant:6333/"}
+
+
+def test_a_down_external_card_does_not_fail_the_platforms_health(client, monkeypatch):
+    """The platform's `ok` is about the services the stack runs. A card for a service outside it
+    is still listed with its own state."""
+    health = _health_with(client, monkeypatch, [STACK_CARD, EXTERNAL_CARD], down={"example-app"})
+    assert health["ok"] is True
+    assert {"id": "example-app", "ok": False, "error": "HTTP 502"} in health["services"]
+
+
+def test_a_down_stack_card_still_fails_the_platforms_health(client, monkeypatch):
+    health = _health_with(client, monkeypatch, [STACK_CARD, EXTERNAL_CARD], down={"qdrant"})
+    assert health["ok"] is False
 
 
 def test_services_do_not_leak_auth_token(client, monkeypatch):

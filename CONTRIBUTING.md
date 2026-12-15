@@ -17,17 +17,18 @@ This repository is a showcase of one person's work. Pull requests and issues fro
 
 ## Pull request rules
 
-Three rules apply to every change:
+Four rules apply to every change:
 
 - **Target the default branch.** Base every pull request on `main`; a stacked pull request merges into its base branch and its content never ships.
 - **No AI-assistant attribution** in a commit message or in a pull request's title and body (no `Co-Authored-By` line naming an assistant, no "Generated with" footer).
 - **No em dash** in a commit message, a pull request's title and body, or a tracked Markdown file. Use a comma, a colon, parentheses or a plain hyphen.
+- **A changelog entry is a fragment file, never an edit of `CHANGELOG.md`.** A change worth an entry adds one new file, `changelog.d/<category>-<slug>.md`, holding that one entry ([`changelog.d/README.md`](changelog.d/README.md) has the rule and an example). Two pull requests then never touch the same lines, so they cannot conflict over the changelog. The owner folds the fragments into `CHANGELOG.md` with `python scripts/ci/changelog_fragments.py assemble`, in a pull request that changes `CHANGELOG.md`, deletes fragments and does nothing else.
 
 `scripts/ci/pr_rules.py` checks them in the `PR rules` workflow and in the `commit-msg` hook (enable hooks once per clone with `git config core.hooksPath .githooks`). To fix a failing commit message, amend or reword the commit (`git commit --amend`, or `git rebase -i` for an older one), then push. For a pull request's title or body, edit it on the pull request.
 
 ## Edge serving contract
 
-Every UI serves at its origin **root** behind a plain SSO reverse_proxy (`import sso_service <upstream>`); **no** edge- or sidecar-side path rewriting (`handle_path`/`strip_prefix`, `X-Forwarded-Prefix` injection, `sub_filter`) in a UI block - enforced by `tests/test_caddyfile_invariants.py`. Exceptions: Grafana's native same-origin `/grafana/` embed, and Hermes (`:8447`, `import self_authenticating_service`), whose dashboard runs its own Google sign-in because its desktop app cannot pass oauth2-proxy.
+Every UI serves at its origin **root** behind a plain SSO reverse_proxy (`import sso_service <upstream>`); **no** edge- or sidecar-side path rewriting (`handle_path`/`strip_prefix`, `X-Forwarded-Prefix` injection, `sub_filter`) in a UI block - enforced by `tests/test_caddyfile_invariants.py`. Exceptions: Grafana's native same-origin `/grafana/` embed, and Hermes (`:8447`, `import self_authenticating_service`), whose dashboard runs its own Google sign-in because its desktop app cannot pass oauth2-proxy, and Immich (`:8451`, the same import), which has its own accounts because its phone apps cannot pass it either.
 
 ## Security review checklist (every PR)
 

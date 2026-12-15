@@ -251,6 +251,17 @@ def test_attention_lists_real_problems_and_skips_finished_jobs():
     assert items[0]["severity"] == "critical"  # criticals sort first
 
 
+def test_a_down_external_card_is_a_warning_not_a_critical():
+    """A card for a service outside the stack (the operator's extra_service_catalogs): its failing
+    probe is worth a look, but the stack does not run it, so it never turns the status critical."""
+    cards = [{"id": "example-app", "name": "Example App", "ok": False, "error": "HTTP 502", "external": True},
+             {"id": "webui", "name": "Open WebUI", "ok": False, "error": "HTTP 502"}]
+    items = console.build_attention(cards, {}, {"disk_pct": 10, "ram_pct": 10}, IDLE)
+    assert [(i["id"], i["severity"]) for i in items] == [("probe-down:webui", "critical"),
+                                                        ("probe-down:example-app", "warning")]
+    assert items[1]["title"] == "Example App is not responding" and items[1]["detail"] == "HTTP 502"
+
+
 def test_a_disk_below_the_threshold_is_not_an_alert():
     items = console.build_attention([], {}, {"disk_pct": 60, "ram_pct": 40}, IDLE)
     assert items == []
@@ -956,6 +967,25 @@ def test_apps_come_from_cards_with_an_open_link_and_labelled_containers():
     assert [(a["group"], a["name"]) for a in apps] == [
         ("Ordo", "ComfyUI"), ("Ordo", "Open WebUI"), ("Automation", "Radarr"), ("Media", "Jellyfin")]
     assert apps[0]["status"] == "down" and apps[1]["description"] == "Chat"
+
+
+def test_an_external_cards_app_is_not_listed_under_ordo():
+    """A card for a service outside the stack (the operator's extra_service_catalogs) is not one of
+    Ordo's own UIs."""
+    cards = [{"id": "webui", "name": "Open WebUI", "open_url": "https://chat/", "ok": True},
+             {"id": "example-app", "name": "Example App", "open_url": "https://example-app.example.com/",
+              "ok": True, "external": True}]
+    apps = console.launcher_apps(cards, [_labelled("plain", "http://plain/", project="")])
+    assert [(a["group"], a["name"]) for a in apps] == [
+        ("Ordo", "Open WebUI"), ("Other", "Example App"), ("Other", "plain")]
+
+
+def test_an_external_card_is_a_probe_only_row_with_no_controls():
+    cards = [{"id": "example-app", "name": "Example App", "plugin": None, "external": True,
+              "open_url": "https://example-app.example.com/", "ok": True, "error": None}]
+    [row] = console.build_service_table(cards, {"open-webui": {"id": "open-webui", "state": "running"}})[:1]
+    assert (row["id"], row["control"], row["actions"], row["compose"]) == ("link:example-app", "link", [], None)
+    assert row["verdict"] == "up" and row["open_url"] == "https://example-app.example.com/"
 
 
 def test_a_labelled_container_without_a_name_or_group_falls_back_to_its_own():

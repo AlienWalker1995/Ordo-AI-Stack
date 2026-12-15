@@ -18,7 +18,8 @@ REGISTRY = PluginRegistry.load(ROOT / "services")
 SECRETS_DIR = "${BASE_PATH:?BASE_PATH must be set (non-empty)}/out/secrets"
 # The site keys the edge and memory-vault plugins require (`requires.site`), so they render.
 REQUIRED_SITE = {"CADDY_BIND": "127.0.0.1", "CADDY_TAILNET_HOSTNAME": "host.example.ts.net",
-                 "CADDY_TAILNET_DOMAIN": "example.ts.net", "SSO_ALLOWED_EMAILS": "me@example.com", "MEMORY_VAULT_PATH": "/srv/vault"}
+                 "CADDY_TAILNET_DOMAIN": "example.ts.net", "SSO_ALLOWED_EMAILS": "me@example.com", "MEMORY_VAULT_PATH": "/srv/vault",
+                 "IMMICH_UPLOAD_LOCATION": "/srv/immich", "GOOGLE_WORKSPACE_MCP_USER": "auditor@example.com"}
 
 
 def test_core_services_present():
@@ -597,10 +598,11 @@ SERVE_DIR = Path(__file__).resolve().parents[2] / "assets" / "tailscale-serve"
 
 
 def test_tailscale_sidecars_have_their_own_netns(tmp_path):
-    c = _render_with_plugins(["edge", "tailnet-names", "obsidian-livesync", "obsidian-livesync-funnel"],
-                             tmp_path)
+    # langfuse and immich are listed so the sidecars that require them are rendered too
+    c = _render_with_plugins(["edge", "tailnet-names", "obsidian-livesync", "obsidian-livesync-funnel",
+                              "langfuse", "immich"], tmp_path)
     sidecars = {n: s for n, s in c["services"].items() if n.startswith("tailnet-") or n == "notes-funnel"}
-    assert len(sidecars) == 7, sorted(sidecars)
+    assert len(sidecars) == 8, sorted(sidecars)
     for name, svc in sidecars.items():
         assert "network_mode" not in svc, f"{name} shares a netns: it is lost on any daemon restart"
         assert svc["networks"], f"{name} has no network to reach its upstream on"

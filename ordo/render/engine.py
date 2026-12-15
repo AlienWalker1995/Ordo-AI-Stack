@@ -8,6 +8,7 @@ only the source (its `overrides:` for llama.cpp tuning, see `_apply_overrides`) 
 from __future__ import annotations
 
 import dataclasses
+import ipaddress
 import json
 import re
 import shutil
@@ -16,7 +17,17 @@ from typing import Any
 
 import yaml
 
-from . import backup_policy, bind_configs, compose, gpu, secret_files, substrate, vault_readonly
+from . import (
+    backup_policy,
+    bind_configs,
+    compose,
+    extra_catalogs,
+    gpu,
+    operator_mounts,
+    secret_files,
+    substrate,
+    vault_readonly,
+)
 from .agents import AgentRegistry
 from .catalog import DEFAULT_VRAM_RESERVE_GB, LOAD_MODES, Catalog, Model
 from .config import Source
@@ -62,6 +73,16 @@ GATED_SERVICE_URL_ENV: dict[str, str] = {"comfyui": "COMFYUI_URL"}
 LANGFUSE_TAILNET_LABEL = "langfuse"
 # Fallback login identity for the headless Langfuse init. A site `LANGFUSE_ADMIN_EMAIL` overrides it.
 LANGFUSE_DEFAULT_ADMIN_EMAIL = "admin@ordo.local"
+
+# The clean tailnet label Immich's sidecar registers (services/tailnet-names). Its edge port is
+# immich's `edge_site` (services/immich/plugin.yaml), read by render().
+IMMICH_TAILNET_LABEL = "photos"
+# An address the operator serves Immich on (`site: IMMICH_PUBLIC_URL`): scheme, host and an optional
+# port, nothing else. Immich appends its own paths to it (sign-in redirects, share links).
+_HTTPS_ORIGIN = re.compile(r"https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?", re.IGNORECASE)
+# The Google OAuth client. With an operator address, Google sign-in is the only way in, so the
+# pair stops being optional (services/immich/plugin.yaml lists it under `optional_secrets:`).
+IMMICH_SSO_ONLY_SECRETS: tuple[str, ...] = ("OAUTH2_PROXY_CLIENT_ID", "OAUTH2_PROXY_CLIENT_SECRET")
 
 # model-gateway's edge site: the LiteLLM admin UI's own SSO-gated port. model-gateway is a core
 # service with no manifest (ordo/render/compose.py renders it), so this is its `edge_site`
@@ -399,8 +420,14 @@ class RenderedConfig:
     # {volume: method}: how `ordo backup` saves each named volume, as the core, the agent and the
     # enabled plugins declare it (ordo/render/backup_policy.py).
     backup: dict[str, str] = dataclasses.field(default_factory=dict)
+    # The Docker volumes the operator created and named in `site:` (ordo/render/operator_mounts.py).
+    # compose declares each `external`, and `backup` holds each as `skip`.
+    operator_volumes: tuple[str, ...] = ()
     # What the chat window costs the CPU fallback (_cpu_fallback_window); None when it is not rendered.
     cpu_fallback: dict[str, Any] | None = None
+    # The operator's cards for services outside the stack ([{source, cards}], validated:
+    # ordo/render/extra_catalogs.py), merged into the dashboard's catalog.
+    extra_service_catalogs: list[dict[str, Any]] = dataclasses.field(default_factory=list)
 
     def resident_vram_gb(self) -> float:
         """The GPU footprint the resident LLM actually holds while cached: weights + KV at the
@@ -521,7 +548,9 @@ class RenderedConfig:
 
     def services_catalog_text(self) -> str:
         """out/services-catalog.json: the dashboard's service-card catalog (aggregate_services_catalog)."""
-        return json.dumps(aggregate_services_catalog(gpu_engine=self.model.backend), indent=2) + "\n"
+        catalog = aggregate_services_catalog(gpu_engine=self.model.backend,
+                                             extra_service_catalogs=self.extra_service_catalogs)
+        return json.dumps(catalog, indent=2) + "\n"
 
     def sso_allowlist_files(self) -> dict[str, str]:
         """out/oauth2-proxy/, file name -> text: the edge's Google-account allowlist, one address per
@@ -582,7 +611,8 @@ class RenderedConfig:
             # The keys this render wrote to .env: a service's declared derived key renders as a
             # `${KEY?}` reference only when the render produced it.
             available_env=frozenset(self.env),
-            model_gateway_config_digest=compose.rendered_config_digest(self.model_gateway_config_files()))
+            model_gateway_config_digest=compose.rendered_config_digest(self.model_gateway_config_files()),
+            operator_volumes=self.operator_volumes)
         pin_first_party(doc["services"], self.first_party_images, image_tags or {})
         if "dashboard" in doc["services"]:
             # The dashboard loads its card list once, at start, through a bind compose does not hash:
@@ -600,7 +630,8 @@ class RenderedConfig:
         """Write the render to `out_dir`. `refresh_bind_configs` (the host's renders only) also writes
         out/bind-configs.env from the checkout; a control-plane render keeps the digests the host
         last wrote, so a checkout edit never makes it recreate a service (the exact cases are in
-        ordo/render/bind_configs.py)."""
+        ordo/render/bind_configs.py). The same holds for out/extra-service-cards.json: only a host
+        render reads the operator's card files, so only it writes or removes their record."""
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
         # .env (derived — regenerated every time; hand-edits here do not survive)
@@ -613,6 +644,17 @@ class RenderedConfig:
         # card(s) next to its other manifests). Mounted read-only into the dashboard like the
         # manifest; services_catalog.py loads it (SERVICES_CATALOG_PATH) and React renders it.
         (out / "services-catalog.json").write_text(self.services_catalog_text(), encoding="utf-8")
+        # extra-service-cards.json: the operator's cards for services outside the stack, as a host
+        # render read them. A control-plane render cannot read the operator's files, so it merges
+        # this record and never changes it (ordo/render/extra_catalogs.py). No file when the source
+        # listed no catalog at the last host render.
+        if refresh_bind_configs:
+            extra_cards_record = out / extra_catalogs.SNAPSHOT_FILE
+            if self.extra_service_catalogs:
+                extra_cards_record.write_text(extra_catalogs.snapshot_text(self.extra_service_catalogs),
+                                              encoding="utf-8")
+            else:
+                extra_cards_record.unlink(missing_ok=True)
         # secrets.env.example: the KEYS the enabled stack needs, values EMPTY. A reference, never
         # copied by hand. `ordo secrets materialize` writes secrets.env from the secret store (the SOPS
         # file `site: SECRETS_SOURCE` names, or secrets.env itself without one). Derived config (.env)
@@ -709,7 +751,8 @@ def gpu_engine_label(backend: str) -> str:
 
 
 def aggregate_services_catalog(services_dir: str | Path = DEFAULT_PLUGINS_DIR,
-                               gpu_engine: str | None = None) -> dict[str, Any]:
+                               gpu_engine: str | None = None,
+                               extra_service_catalogs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Aggregate the per-service dashboard-card fragments (services/<id>/catalog.json) into
     the single catalog document the dashboard consumes (out/services-catalog.json).
 
@@ -725,6 +768,10 @@ def aggregate_services_catalog(services_dir: str | Path = DEFAULT_PLUGINS_DIR,
 
     `gpu_engine` is the active model's catalog `backend:`; the GPU chat card is named after it, so
     the Services page names the engine that actually serves chat (llama.cpp or NInfer).
+
+    `extra_service_catalogs` are the operator's cards for services outside the stack
+    (ordo/render/extra_catalogs.py): merged as they are, with no edge site, and refused when an id
+    or a `tailnet_label` is a stack card's.
     """
     services = Path(services_dir)
     sites = declared_edge_sites(PluginRegistry.load(services), DashboardRegistry.load(services))
@@ -742,6 +789,7 @@ def aggregate_services_catalog(services_dir: str | Path = DEFAULT_PLUGINS_DIR,
             if gpu_engine and card.get("id") == GPU_CHAT_CARD:
                 card["name"] = f"{gpu_engine_label(gpu_engine)} (GPU)"
             cards.append(card)
+    cards.extend(extra_catalogs.merged_cards(extra_service_catalogs or [], list(cards)))
     cards.sort(key=lambda c: (int(c.get("order", 1000)), str(c.get("id", ""))))
     return {"version": 1, "services": cards}
 
@@ -770,13 +818,79 @@ def langfuse_public_url(env: dict[str, str], plugins_enabled: list[str], edge_po
     Empty is a valid answer, not a failure: Langfuse boots and serves the API with an empty
     NEXTAUTH_URL; only the interactive browser sign-in needs the origin to match.
     """
+    return _edge_origin(env, plugins_enabled, LANGFUSE_TAILNET_LABEL, edge_port)
+
+
+def _edge_origin(env: dict[str, str], plugins_enabled: list[str], tailnet_label: str,
+                 edge_port: int | None) -> str:
+    """The browser-facing origin of a UI behind the edge: its clean sidecar name with tailnet-names,
+    its port root on the edge hostname with the edge alone, "" without either (see
+    langfuse_public_url for why each branch checks the plugin that serves the URL)."""
     domain = str(env.get("CADDY_TAILNET_DOMAIN", "") or "").strip()
     hostname = str(env.get("CADDY_TAILNET_HOSTNAME", "") or "").strip()
     if "tailnet-names" in plugins_enabled and domain:
-        return f"https://{LANGFUSE_TAILNET_LABEL}.{domain}"
+        return f"https://{tailnet_label}.{domain}"
     if "edge" in plugins_enabled and hostname and edge_port is not None:
         return f"https://{hostname}:{edge_port}"
     return ""
+
+
+def immich_public_url(env: dict[str, str], plugins_enabled: list[str], edge_port: int | None) -> str:
+    """The browser-facing origin of Immich, derived like LANGFUSE_PUBLIC_URL. Immich builds its
+    Google sign-in redirects from it (services/immich/write-config.mjs): the web redirect
+    `<origin>/auth/login` and the phone apps' `<origin>/api/oauth/mobile-redirect`, the URIs the
+    operator registers in Google Cloud. Empty (no edge) leaves Google sign-in off."""
+    return _edge_origin(env, plugins_enabled, IMMICH_TAILNET_LABEL, edge_port)
+
+
+def immich_sso_only_env(operator_url: str) -> dict[str, str]:
+    """The keys that lock Immich to Google sign-in, for an address the operator set
+    (`site: IMMICH_PUBLIC_URL`). The stack does not serve that address and cannot know who reaches
+    it, so it is treated as public:
+
+      IMMICH_SSO_ONLY=1         services/immich/write-config.mjs turns password login and passkeys
+                                off, and refuses to start Immich without the Google client
+      IMMICH_ALLOW_SETUP=false  Immich's own switch: no admin sign-up by the first visitor and no
+                                database restore from the first-visit screen
+
+    Raises ValueError unless the address is an https origin."""
+    if not _HTTPS_ORIGIN.fullmatch(operator_url):
+        raise ValueError(
+            f"site: IMMICH_PUBLIC_URL must be an https origin, written like https://photos.example.com "
+            f"(https, a host name and an optional port; no path, query, fragment, credentials or "
+            f"surrounding spaces), got {operator_url!r}")
+    return {"IMMICH_SSO_ONLY": "1", "IMMICH_ALLOW_SETUP": "false"}
+
+
+def _check_immich_trusted_proxies(value: str) -> None:
+    """Refuse a `site: IMMICH_TRUSTED_PROXIES` Immich would not start with. It is the list of peers
+    whose `X-Forwarded-For` Immich believes when it records a client address: comma-separated IP
+    addresses or CIDR ranges, nothing else (Immich's own check; a name such as `uniquelocal` is
+    only its built-in default, used while the key is unset)."""
+    for entry in (part.strip() for part in value.split(",")):
+        if not entry:
+            continue
+        try:
+            ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            raise ValueError(f"site: IMMICH_TRUSTED_PROXIES must be comma-separated IP addresses or CIDR "
+                             f"ranges (for example 192.0.2.10 or 192.0.2.0/24), got {entry!r}") from None
+
+
+def _add_operator_mounts(plugin_services: list[tuple[Plugin, Any]],
+                         env: dict[str, str]) -> tuple[list[tuple[Plugin, Any]], tuple[str, ...]]:
+    """Resolve every service's `operator_mounts` against the site values in `env` and add the
+    mounts to its volumes. Returns the (plugin, service) pairs and the operator volumes they
+    mount, sorted (ordo/render/operator_mounts.py)."""
+    resolved_services = []
+    volumes: set[str] = set()
+    for plugin, service in plugin_services:
+        mounts = operator_mounts.resolve(service.operator_mounts, env)
+        if mounts:
+            service = dataclasses.replace(service, volumes=[*service.volumes, *(m.compose() for m in mounts)])
+            volumes.update(m.source for m in mounts if m.is_volume)
+        resolved_services.append((plugin, service))
+    return resolved_services, tuple(sorted(volumes))
 
 
 def litellm_google_sso_env(env: dict[str, str], plugins_enabled: list[str], admin_identity: str) -> dict[str, str]:
@@ -835,7 +949,14 @@ def render(source: Source, catalog: Catalog,
            plugins: PluginRegistry | None = None,
            reserve_gb: float = DEFAULT_VRAM_RESERVE_GB,
            agents: AgentRegistry | None = None,
-           dashboards: DashboardRegistry | None = None) -> RenderedConfig:
+           dashboards: DashboardRegistry | None = None,
+           extra_service_catalogs: list[dict[str, Any]] | None = None) -> RenderedConfig:
+    """`extra_service_catalogs` is for a render that cannot read the operator's files
+    (ops-controller passes the host's record, extra_catalogs.recorded_catalogs); by default the
+    files `source.extra_service_catalogs` names are read here, relative to the checkout."""
+    if extra_service_catalogs is None:
+        extra_service_catalogs = extra_catalogs.load_catalogs(source.extra_service_catalogs,
+                                                              substrate.PACKAGE_ROOT)
     hw = _resolve_hardware(source)
     backend, backend_notes = select_backend(hw)
     model, warnings = catalog.resolve(hw, source.model, source.tier, reserve_gb)
@@ -1011,8 +1132,11 @@ def render(source: Source, catalog: Catalog,
     edge_sites.update({p.id: p.edge_site for p in services if p.edge_site is not None})
     _refuse_shared_edge_ports(edge_sites)
     compose_profiles = sorted({p.compose_profile for p in services if p.compose_profile})
-    # flatten to (plugin, service) pairs — compose builds each declared service from data
-    plugin_services = [(p, ps) for p in services for ps in p.services]
+    # flatten to (plugin, service) pairs — compose builds each declared service from data. A service
+    # that names other plugins (`requires_plugins:`) is left out while any of them is disabled.
+    enabled_ids = {p.id for p in enabled}
+    plugin_services = [(p, ps) for p in services for ps in p.services
+                       if enabled_ids.issuperset(ps.requires_plugins)]
     mcp_servers, mcp_notes = _render_mcp(mcps)
     # server_id → plugin_id for EVERY registered kind=mcp plugin, not just the enabled ones. The
     # server_id defaults to the plugin id (mirrors _render_mcp), decoupled only when a plugin sets
@@ -1046,6 +1170,10 @@ def render(source: Source, catalog: Catalog,
     for k, v in (source.site or {}).items():
         env.setdefault(str(k), str(v))
 
+    # Operator storage (a service's `operator_mounts:`): each named site value becomes a mount of a
+    # host folder or of a Docker volume the operator created.
+    plugin_services, operator_volumes = _add_operator_mounts(plugin_services, env)
+
     # The vault's read-only folders (site: MEMORY_VAULT_READONLY_DIRS), mounted over the read-write
     # vault binds of the MCP server and the agent. Unset: nothing is added.
     warnings = warnings + _mount_vault_readonly_dirs(env, hermes, mcp_servers)
@@ -1063,6 +1191,24 @@ def render(source: Source, catalog: Catalog,
         env.setdefault("LANGFUSE_PUBLIC_URL", langfuse_public_url(
             env, [p.id for p in services], langfuse_site.port if langfuse_site else None))
         env.setdefault("LANGFUSE_ADMIN_EMAIL", LANGFUSE_DEFAULT_ADMIN_EMAIL)
+
+    # Immich's browser-facing origin: a default like LANGFUSE_PUBLIC_URL, emitted only with the plugin.
+    immich_sso_only = False
+    if "immich" in [p.id for p in services]:
+        if "IMMICH_SSO_ONLY" in env:
+            raise ValueError("site: IMMICH_SSO_ONLY is derived by the render and cannot be set by hand. "
+                             "Set `site: IMMICH_PUBLIC_URL` to the address you serve Immich on; the "
+                             "Google-sign-in-only lock follows it")
+        # Only a `site:` value can be here yet. One the operator set is an address the stack does
+        # not serve itself, so Immich is locked to Google sign-in on it (see immich_sso_only_env).
+        operator_url = env.get("IMMICH_PUBLIC_URL", "")
+        if operator_url.strip():
+            immich_sso_only = True
+            env.update(immich_sso_only_env(operator_url))
+        _check_immich_trusted_proxies(env.get("IMMICH_TRUSTED_PROXIES", ""))
+        immich_site = edge_sites.get("immich")
+        env.setdefault("IMMICH_PUBLIC_URL", immich_public_url(
+            env, [p.id for p in services], immich_site.port if immich_site else None))
 
     # LiteLLM admin UI Google SSO: model-gateway is core (always rendered), so - unlike Langfuse -
     # this is gated on the edge wiring alone, not on a plugin of its own. `LITELLM_ADMIN_IDENTITY`
@@ -1101,6 +1247,8 @@ def render(source: Source, catalog: Catalog,
     def _is_optional(key: str) -> bool:
         if key in CORE_SECRET_KEYS and key not in CORE_OPTIONAL_SECRET_KEYS:
             return False
+        if immich_sso_only and key in IMMICH_SSO_ONLY_SECRETS:
+            return False
         plugin_readers = readers.get(key, [])
         if not plugin_readers:
             return key in CORE_OPTIONAL_SECRET_KEYS
@@ -1108,7 +1256,8 @@ def render(source: Source, catalog: Catalog,
 
     optional_secrets = [key for key in required_secrets if _is_optional(key)]
 
-    return RenderedConfig(
+    rendered = RenderedConfig(
+        extra_service_catalogs=extra_service_catalogs,
         hardware=hw, model=model, ctx_size=ctx, tier=(model.tier), cpu_fallback=cpu_fallback,
         warnings=warnings + mcp_notes, env=env, hermes=hermes, model_gateway=model_gateway,
         dashboard=dashboard,
@@ -1125,8 +1274,23 @@ def render(source: Source, catalog: Catalog,
             ("core", compose.CORE_BACKUP),
             *([(f"agent {agent.id}", agent.backup)] if agent is not None else []),
             *((f"plugin {p.id}", p.backup) for p in enabled),
+            operator_mounts.backup_declaration(operator_volumes),
         ]),
+        operator_volumes=operator_volumes,
     )
+    if extra_service_catalogs:
+        # Refuse a card whose id is a stack card's or a stack service's here, so every caller of
+        # render() gets the one error before anything is written.
+        rendered.services_catalog_text()
+        # Every compose service the stack can render: this render's, and those of the plugins that
+        # are registered but not enabled.
+        stack_services = set(rendered.compose_dict()["services"])
+        for plugin in plugins.plugins:
+            stack_services.update(service.name for service in plugin.services)
+            if plugin.mcp is not None and plugin.mcp.service_name:
+                stack_services.add(plugin.mcp.service_name)
+        extra_catalogs.reject_stack_service_ids(extra_service_catalogs, stack_services)
+    return rendered
 
 
 def _mount_vault_readonly_dirs(env: dict[str, str], hermes: dict[str, Any],

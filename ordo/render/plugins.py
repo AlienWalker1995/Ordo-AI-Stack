@@ -15,9 +15,10 @@ from typing import Any
 
 import yaml
 
-from . import backup_policy
+from . import backup_policy, operator_mounts
 from .bind_configs import parse_config_mounts
 from .buildspec import BuildSpec
+from .compose import MODEL_GATEWAY_RESERVED_SECRET_NAMES
 from .engines import Serves
 from .gpu import GpuArbitration
 from .hardware import HardwareProfile
@@ -133,6 +134,10 @@ class PluginService:
     env: dict[str, str] = dataclasses.field(default_factory=dict)
     command: list[str] = dataclasses.field(default_factory=list)
     volumes: list[str] = dataclasses.field(default_factory=list)
+    # Storage the operator owns, named by a `site:` key and mounted at a container path: a host
+    # folder or a Docker volume the operator created (ordo/render/operator_mounts.py). The render
+    # adds the resolved mounts to `volumes`.
+    operator_mounts: tuple[operator_mounts.OperatorMount, ...] = ()
     # The container paths of the read-only checkout binds this service reads as config at start.
     # Each is labelled with its content digest, so an edit to the file recreates the service
     # (ordo/render/bind_configs.py). A bind it re-reads live (watched docs, a cert it re-reads on
@@ -215,6 +220,11 @@ class PluginService:
     # The model this service serves, if any (ordo/render/engines.py). The render stamps it on the
     # service as `ordo.serves.*` labels; the registry, metrics and dashboard read those labels.
     serves: Serves | None = None
+    # The plugin IDS that must also be enabled for this service to be rendered
+    # (`requires_plugins: [immich]`). For a service that exists only to front another plugin's
+    # service, such as a tailnet sidecar: with that plugin off it is left out of the render, along
+    # with the named volumes only it mounts. Empty -> rendered whenever its own plugin is enabled.
+    requires_plugins: tuple[str, ...] = ()
 
     def compose_networks(self, stack_net: str, private_net: Callable[[str], str]) -> list[str] | None:
         """The compose networks this service joins, or None for the default (the stack network
@@ -254,6 +264,7 @@ class PluginService:
             env={str(k): str(v) for k, v in (d.get("env", {}) or {}).items()},
             command=[str(c) for c in (d.get("command", []) or [])],
             volumes=[str(v) for v in (d.get("volumes", []) or [])],
+            operator_mounts=operator_mounts.parse(where, d.get("operator_mounts")),
             config_mounts=parse_config_mounts(where, d.get("config_mounts"), d.get("volumes", []) or []),
             healthcheck=dict(d.get("healthcheck", {}) or {}),
             depends_on=depends_on,
@@ -274,6 +285,7 @@ class PluginService:
             resources={str(k): str(v) for k, v in (d.get("resources", {}) or {}).items()},
             restart=_restart_policy(name, d.get("restart", "")),
             serves=Serves.from_manifest(d.get("serves"), where),
+            requires_plugins=parse_requires_plugins(where, d.get("requires_plugins")),
         )
 
 
@@ -297,6 +309,15 @@ def parse_networks(where: str, raw: Any, *, network_mode: str) -> tuple[str, ...
         raise ValueError(f"{where}: private network names must be lowercase letters, digits and "
                          f"hyphens, starting with a letter: {bad}")
     return names
+
+
+def parse_requires_plugins(where: str, raw: Any) -> tuple[str, ...]:
+    """Parse a service's `requires_plugins: [PLUGIN IDS]` (default: none)."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not raw or not all(isinstance(item, str) and item for item in raw):
+        raise ValueError(f"{where}: `requires_plugins` must be a non-empty list of plugin ids (got {raw!r})")
+    return tuple(raw)
 
 
 def parse_derived_env(where: str, d: Mapping[str, Any]) -> tuple[str, ...]:
@@ -416,6 +437,13 @@ class McpSpec:
             raise ValueError(f"{prefix}: auth.type must be bearer_token or api_key (got {auth_type!r})")
         if auth_type and not auth_secret:
             raise ValueError(f"{prefix}: auth.secret (the secrets.env var NAME) is required with auth.type")
+        # The name reaches model-gateway's entrypoint, which exports it from its file.
+        if auth_secret and not re.fullmatch(r"[A-Z][A-Z0-9_]*", auth_secret):
+            raise ValueError(f"{prefix}: auth.secret must be a secrets.env var NAME such as SOME_TOKEN "
+                             f"(got {auth_secret!r})")
+        if auth_secret in MODEL_GATEWAY_RESERVED_SECRET_NAMES:
+            raise ValueError(f"{prefix}: auth.secret {auth_secret} collides with a secret the model gateway "
+                             "reserves for itself; give the server's credential a dedicated name")
         if url and d.get("secret_files"):
             raise ValueError(f"{prefix}: a hosted (`url`) server has no container to mount `secret_files` into")
         timeout = int(d.get("timeout", 60) or 60)
@@ -571,6 +599,13 @@ class PluginRegistry:
     def __init__(self, plugins: list[Plugin]):
         self.plugins = plugins
         self._by_id = {p.id: p for p in plugins}
+        # A misspelt id would leave the service out of every render without a word.
+        for plugin in plugins:
+            for service in plugin.services:
+                unknown = sorted(set(service.requires_plugins) - set(self._by_id))
+                if unknown:
+                    raise ValueError(f"plugin '{plugin.id}' service '{service.name}': requires_plugins names "
+                                     f"{unknown}, which no manifest in the registry declares")
 
     @classmethod
     def load(cls, plugins_dir: str | Path) -> PluginRegistry:

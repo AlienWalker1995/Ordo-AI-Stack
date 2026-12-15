@@ -473,6 +473,21 @@ MODEL_GATEWAY_GOOGLE_SSO_SECRET_FILES: tuple[SecretFileRef, ...] = (
     SecretFileRef("OAUTH2_PROXY_CLIENT_ID", "GOOGLE_CLIENT_ID_FILE"),
     SecretFileRef("OAUTH2_PROXY_CLIENT_SECRET", "GOOGLE_CLIENT_SECRET_FILE"),
 )
+# Every name the gateway's own secrets occupy: each one's store key (the file it is mounted from)
+# and the variable the entrypoint exports it as (its `<NAME>_FILE` without the suffix). An MCP
+# server's `auth.secret` is mounted and exported the same way, so it may be none of these
+# (McpSpec.from_dict refuses one).
+MODEL_GATEWAY_RESERVED_SECRET_NAMES: frozenset[str] = frozenset(
+    name
+    for ref in (*MODEL_GATEWAY_SECRET_FILES, *MODEL_GATEWAY_LANGFUSE_SECRET_FILES,
+                *MODEL_GATEWAY_GOOGLE_SSO_SECRET_FILES)
+    for name in (ref.key, ref.env.removesuffix("_FILE"))
+)
+
+# The names of the upstream MCP credentials the gateway reads (each enabled server's `auth.secret`),
+# space-separated. Each one is a file like every other gateway secret; this variable tells the
+# entrypoint which ones to export, so LiteLLM resolves the fragment's `os.environ/<NAME>`.
+MCP_AUTH_SECRET_NAMES_ENV = "MCP_AUTH_SECRET_NAMES"
 
 # The healthcheck runs as a fresh `docker exec`, outside the entrypoint's environment, so it reads
 # the master key from its file itself.
@@ -487,7 +502,7 @@ MODEL_GATEWAY_HEALTHCHECK = (
 
 def _model_gateway(project: str, net: str, langfuse_tracing: bool = False,
                     google_sso_env: dict[str, str] | None = None,
-                    available_env=None) -> dict[str, Any]:
+                    available_env=None, mcp_auth_secrets: tuple[str, ...] = ()) -> dict[str, Any]:
     """LiteLLM behind the `local-chat` alias AND the MCP gateway (`/mcp`). The agent gates on
     `model-gateway: service_healthy` (audit G5), so this service MUST render a healthcheck or that
     gate is unsatisfiable and the agent never starts. Probe: GET /v1/models with the master key.
@@ -504,7 +519,11 @@ def _model_gateway(project: str, net: str, langfuse_tracing: bool = False,
     edge's OAuth client pair reaches LiteLLM as GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET through the
     files in MODEL_GATEWAY_GOOGLE_SSO_SECRET_FILES. Empty when the edge wiring can't produce a
     PROXY_BASE_URL; the admin/master-key login is unaffected either way (see
-    services/model-gateway/README.md)."""
+    services/model-gateway/README.md).
+
+    `mcp_auth_secrets` are the credentials LiteLLM presents to MCP servers (each enabled server's
+    `auth.secret`). Each is mounted as a file and named in MCP_AUTH_SECRET_NAMES_ENV, so the
+    entrypoint exports it; without that LiteLLM would dial the server with no credential."""
     s = _svc(f"{project}/model-gateway", net=net)
     s["networks"] = [net, _mcp_net(project)]
     s["depends_on"] = _depends_on({"inference-engine-gpu": "service_started", "litellm-db": "service_healthy"})
@@ -527,13 +546,17 @@ def _model_gateway(project: str, net: str, langfuse_tracing: bool = False,
         s["environment"].update(GATEWAY_LANGFUSE_ENV)
     if google_sso_env:
         s["environment"].update(google_sso_env)
+    if mcp_auth_secrets:
+        s["environment"][MCP_AUTH_SECRET_NAMES_ENV] = " ".join(mcp_auth_secrets)
     _add_derived_env(s, MODEL_GATEWAY_DERIVED_ENV, available_env)
     # Master key (admin API + healthcheck), the DB-credential salt and password, the throughput-record
-    # token the dashboard checks, the Langfuse pair only while its callback is on, and the Google
-    # client pair only while the admin UI signs in with Google.
+    # token the dashboard checks, the Langfuse pair only while its callback is on, the Google
+    # client pair only while the admin UI signs in with Google, and the upstream credential of each
+    # enabled MCP server that declares one.
     _add_secret_files(s, [*MODEL_GATEWAY_SECRET_FILES,
                           *(MODEL_GATEWAY_LANGFUSE_SECRET_FILES if langfuse_tracing else ()),
-                          *(MODEL_GATEWAY_GOOGLE_SSO_SECRET_FILES if google_sso_env else ())])
+                          *(MODEL_GATEWAY_GOOGLE_SSO_SECRET_FILES if google_sso_env else ()),
+                          *(SecretFileRef(key, f"{key}_FILE") for key in mcp_auth_secrets)])
     s["healthcheck"] = {
         "test": ["CMD-SHELL", MODEL_GATEWAY_HEALTHCHECK],
         "interval": "30s", "timeout": "10s", "retries": 3, "start_period": "60s",
@@ -893,7 +916,8 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
                    publish_local_ports: bool = False,
                    available_env: frozenset[str] | None = None,
                    edge_ports: list[int] | None = None,
-                   model_gateway_config_digest: str | None = None) -> dict[str, Any]:
+                   model_gateway_config_digest: str | None = None,
+                   operator_volumes: tuple[str, ...] = ()) -> dict[str, Any]:
     """`available_env` is the set of keys in the rendered .env (RenderedConfig.env): a declared
     derived key renders only when the render produced it. None emits every declared key.
 
@@ -901,7 +925,11 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
     published on the one service that declares `edge_listener`.
 
     `model_gateway_config_digest` (`rendered_config_digest` of out/model-gateway/) is stamped on
-    MODEL_GATEWAY_CONFIG_READERS; None leaves the label off."""
+    MODEL_GATEWAY_CONFIG_READERS; None leaves the label off.
+
+    `operator_volumes` are the Docker volumes the operator created and named in `site:`
+    (ordo/render/operator_mounts.py). Each is declared `external`: compose uses the volume of exactly
+    that name, never creates it, and refuses to start a service that mounts a missing one."""
     net = f"{project}-net"
     # the agent is swappable (Hermes is the default); a registry manifest may pin any image,
     # else fall back to the <project>/agent-<id> convention (render tags it, see ordo/host/images.py).
@@ -967,9 +995,10 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
         "inference-engine-gpu": gpu_chat_svc,
         "litellm-db": _litellm_db(net),
         # LITELLM_MASTER_KEY + LITELLM_SALT_KEY + THROUGHPUT_RECORD_TOKEN are secrets (secrets.env).
-        "model-gateway": _model_gateway(project, net, langfuse_tracing=langfuse_tracing,
-                                         google_sso_env=litellm_google_sso_env,
-                                         available_env=available_env),
+        "model-gateway": _model_gateway(
+            project, net, langfuse_tracing=langfuse_tracing, google_sso_env=litellm_google_sso_env,
+            available_env=available_env,
+            mcp_auth_secrets=tuple(sorted({s["auth_secret"] for s in (mcp_servers or []) if s["auth_secret"]}))),
         "model-gateway-keys": _model_gateway_keys(project, net, litellm_key_envs),
         "ops-controller": _ops_controller(project, net, nvidia_gpu),
         # The dashboard is pluggable (data-driven): the selected manifest supplies image/env/
@@ -1074,7 +1103,7 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
     # name, not a ./bind or absolute path) — compose requires them in the top-level `volumes:`.
     named = _named_volumes(svcs)
     if named:
-        out["volumes"] = {v: None for v in named}
+        out["volumes"] = {v: ({"name": v, "external": True} if v in operator_volumes else None) for v in named}
     return out
 
 

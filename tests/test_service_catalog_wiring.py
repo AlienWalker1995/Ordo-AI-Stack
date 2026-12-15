@@ -38,12 +38,14 @@ from dashboard.services_catalog import (  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # The machine and site the stack below is rendered for. Two GPUs, because the voice plugin runs only on
-# a secondary card; the site keys are the ones the edge (which the Hermes Webapp card depends on) needs.
+# a secondary card; the site keys are the ones the edge (which the Hermes Webapp card depends on) needs,
+# plus the upload location the immich card's plugin refuses to render without.
 RENDER_HARDWARE = {"gpus": [{"name": "primary", "vram_gb": 32, "uuid": "GPU-primary"},
                             {"name": "secondary", "vram_gb": 8, "uuid": "GPU-secondary"}], "ram_gb": 128}
 RENDER_SITE = {"CADDY_BIND": "127.0.0.1", "CADDY_TAILNET_HOSTNAME": "host.example.ts.net",
                "CADDY_TAILNET_DOMAIN": "example.ts.net", "SSO_ALLOWED_EMAILS": "me@example.com",
-               "MEMORY_VAULT_PATH": "/srv/vault"}
+               "MEMORY_VAULT_PATH": "/srv/vault", "IMMICH_UPLOAD_LOCATION": "/srv/immich",
+               "GOOGLE_WORKSPACE_MCP_USER": "auditor@example.com"}
 
 
 @functools.cache
@@ -192,7 +194,7 @@ def test_visible_services_shows_all_for_live_enabled_set():
     """Against the real rendered manifest's enabled set, nothing is hidden."""
     enabled = {
         "automation", "comfyui", "edge", "hermes-dashboard", "html-video",
-        "langfuse", "inference-engine-cpu", "ltx-trainer", "monitoring", "open-webui", "rag",
+        "langfuse", "immich", "inference-engine-cpu", "ltx-trainer", "monitoring", "open-webui", "rag",
         "searxng-web", "song-gen", "tailnet-names", "voice", "obsidian-livesync",
         "obsidian-livesync-funnel",
     }

@@ -9,6 +9,7 @@ from typing import Any
 
 import yaml
 
+from .extra_catalogs import validate_paths as validate_extra_service_catalogs
 from .hardware import GPU, HardwareProfile
 from .probes import parse_probes
 
@@ -167,6 +168,10 @@ class Source:
     # Endpoints outside the stack that ops-controller probes and the ProbeDown alert watches
     # (ordo/render/probes.py): each entry is {name, url} or {name, tcp}. Empty (the default) means none.
     probes: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    # JSON files outside this repo declaring dashboard cards for services the stack does not run
+    # (ordo/render/extra_catalogs.py). A relative path resolves against the checkout. Empty (the
+    # default) means none.
+    extra_service_catalogs: list[str] = dataclasses.field(default_factory=list)
 
     @classmethod
     def load(cls, path: str | Path) -> Source:
@@ -188,6 +193,7 @@ class Source:
             cost=data.get("cost") or {},
             managed_projects=data.get("managed_projects") or [],
             probes=data.get("probes") or [],
+            extra_service_catalogs=data.get("extra_service_catalogs") or [],
         )
         s.validate()
         return s
@@ -208,6 +214,7 @@ class Source:
         secret_backend(self.site)
         _validate_managed_projects(self.managed_projects)
         parse_probes(self.probes)
+        validate_extra_service_catalogs(self.extra_service_catalogs)
         if isinstance(self.hardware, dict):
             _reject_unknown_keys("hardware", self.hardware, [f.name for f in dataclasses.fields(HardwareProfile)])
             for i, gpu in enumerate(self.hardware.get("gpus") or []):

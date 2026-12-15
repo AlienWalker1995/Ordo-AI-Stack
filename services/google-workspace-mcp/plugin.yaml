@@ -1,0 +1,77 @@
+# Plugin manifest - data-only. Declares a READ-ONLY Google Workspace MCP server: a compose service
+# `mcp-google-workspace` on the internal MCP network, registered with LiteLLM's MCP gateway (its
+# tools reach Hermes as `gateway__google_workspace-<tool>`). Operator guide: README.md in this
+# directory.
+#
+# OPT-IN (`default: false`): `plugins: auto` never enables it. It needs a service account key the
+# operator creates (`GOOGLE_WORKSPACE_SA_KEY`) and the account it reads as
+# (`site: GOOGLE_WORKSPACE_MCP_USER`).
+#
+# WHAT IT COVERS: the Gmail mailbox and the Drive files of ONE account, read-only. It does NOT
+# cover the Admin SDK (login and admin audit events, users, admin roles, 2-step verification),
+# the Alert Center or Gmail settings such as forwarding rules: no maintained server with a sound
+# supply chain offers those today (README.md lists what was considered).
+#
+# READ-ONLY, BY THREE LOCKS:
+#   1. `allowed_tools` below. LiteLLM lists only these tools and refuses a call to any other with 403.
+#   2. The credential. The service account is delegated two scopes, both read-only
+#      (`gmail.readonly`, `drive.readonly`). Google refuses a write whatever the server asks for.
+#   3. `WORKSPACE_MCP_READ_ONLY=true`: the server itself registers no tool that needs a write scope.
+#
+# ONE ACCOUNT. The server signs in as `USER_GOOGLE_EMAIL` and refuses any other subject. The key
+# itself could read every account of the domain for the two delegated scopes, which is why it is a
+# file secret and why README.md asks for a dedicated service account.
+id: google-workspace-mcp
+name: Google Workspace (read-only MCP tools)
+description: Read-only Gmail and Drive of one Google Workspace account (mail search and content, file search, sharing and public-access checks), via MCP.
+kind: mcp
+default: false
+requires:
+  nvidia: false
+  ram_gb: 1
+  # The account the server reads as. No default: an unset key refuses the render.
+  site: [GOOGLE_WORKSPACE_MCP_USER]
+provides: [tools]
+# The service account's JSON key, minified to one line. Declaring it here emits the key into
+# secrets.env.example; the server reads it from a file (mcp.secret_files below).
+secrets:
+  - GOOGLE_WORKSPACE_SA_KEY
+mcp:
+  # Server id + tool-namespace prefix (google_workspace-*), decoupled from the plugin id as in
+  # comfyui-mcp.
+  server_id: google-workspace
+  # Upstream taylorwilsdon/google_workspace_mcp (PyPI `workspace-mcp`), release v2.10.1, pinned by
+  # tag + digest (the index digest from `docker buildx imagetools inspect <name:tag>`). Bump
+  # deliberately, and re-check the allowlist against the new release's tool list.
+  image: ghcr.io/taylorwilsdon/google_workspace_mcp:2.10.1@sha256:84e8d1dda91eb4121371dbd94f91f82d60785bdca184aecdc0400694be4211b1
+  transport: http
+  port: 8000
+  # Calls Google's APIs, so it needs a route out (SECURITY.md, "MCP SSRF").
+  network: stack
+  # The image reads the key file path from GOOGLE_SERVICE_ACCOUNT_KEY_FILE.
+  secret_files:
+    - {key: GOOGLE_WORKSPACE_SA_KEY, env: GOOGLE_SERVICE_ACCOUNT_KEY_FILE}
+  env:
+    USER_GOOGLE_EMAIL: ${GOOGLE_WORKSPACE_MCP_USER:?GOOGLE_WORKSPACE_MCP_USER must be set in ordo.yaml site}
+    WORKSPACE_MCP_READ_ONLY: "true"
+    # Only these two services are loaded, so only their two read-only scopes are ever requested.
+    WORKSPACE_MCP_TOOLS: gmail,drive
+    # The image listens on loopback by default; LiteLLM dials it from another container.
+    WORKSPACE_MCP_HOST: 0.0.0.0
+  # Every tool the image registers with the environment above, minus three: `start_google_auth`
+  # (an interactive sign-in, unused with a service account), and `get_gmail_attachment_content`
+  # and `get_drive_file_download_url`, which write the fetched file to the container's disk.
+  # Each tool below requests exactly `gmail.readonly` or `drive.readonly`.
+  allowed_tools:
+    - search_gmail_messages
+    - get_gmail_message_content
+    - get_gmail_messages_content_batch
+    - get_gmail_thread_content
+    - get_gmail_threads_content_batch
+    - list_gmail_labels
+    - search_drive_files
+    - list_drive_items
+    - get_drive_file_content
+    - get_drive_file_permissions
+    - check_drive_file_public_access
+    - get_drive_shareable_link

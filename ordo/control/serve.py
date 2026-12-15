@@ -14,7 +14,7 @@ from pathlib import Path
 
 from ..render.catalog import Catalog
 from ..render.config import Source
-from ..render.engine import DEFAULT_PLUGINS_DIR, render
+from ..render.engine import DEFAULT_PLUGINS_DIR
 from ..render.hardware import detect
 from ..render.models_volume import DockerRunner, volume_files
 from ..render.plugins import PluginRegistry
@@ -76,7 +76,9 @@ def cmd_serve(args: argparse.Namespace) -> int:  # pragma: no cover - binds a so
     # the lease loop or the API run (a lease held across this restart keeps its resident evicted,
     # and one that expired while down is swept), then the adopted footprints reconciled with the
     # render (ordo/control/residents.py).
-    start_residents(sched, broker, cp.residents, render(src, cat, reg) if hw.has_gpu else None)
+    # A record of extra service cards this process cannot use is left out, with a warning, and
+    # never stops the start (StackSource.startup_render).
+    start_residents(sched, broker, cp.residents, cp.source.startup_render(src) if hw.has_gpu else None)
     if state_store is not None:
         print(f"[scheduler] lease state persisted at {state_path}; adopted "
               f"running={sched.running_ids} queued={sched.queued_ids} "

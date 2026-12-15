@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
 from ..render.catalog import Catalog
 from ..render.config import Source
 from ..render.engine import render
+from ..render.extra_catalogs import SNAPSHOT_FILE, recorded_catalogs
 from ..render.plugins import PluginRegistry
 from .responses import error
 
@@ -43,7 +45,35 @@ class StackSource:
 
     def render_source(self, source: Source) -> Any:
         """The render of a source that is not (yet) on disk."""
-        return render(source, self.catalog, self.registry)
+        # The operator's extra service catalogs are files on the host, out of this container's
+        # reach: merge the cards the host's last render recorded in out/, whatever the source
+        # lists now (a changed list takes effect at the next host render).
+        recorded = recorded_catalogs(self.out_dir)
+        return render(source, self.catalog, self.registry, extra_service_catalogs=recorded)
+
+    def startup_render(self, source: Source) -> Any:
+        """The render `ordo serve` registers the GPU residents from, before the API is up.
+
+        A record of extra service cards this process cannot use (truncated, hand-edited, written by
+        another version) must not keep the control plane down until the host re-renders: the cards
+        are display only. When the source renders without the record and not with it, this render
+        leaves the cards out and says so once. Any other failure is raised as before.
+
+        Only this render does that. `render` and `render_source` still refuse the record, so
+        `GET /status` reports it as `render_error` and a model switch or a plugin toggle changes
+        nothing until a host render rewrites it."""
+        try:
+            return self.render_source(source)
+        except ValueError as failure:
+            record = self.out_dir / SNAPSHOT_FILE
+            if not record.exists():
+                raise
+            rendered = render(source, self.catalog, self.registry, extra_service_catalogs=[])
+            print(f"[ops-controller] WARNING: starting without the extra service cards recorded in {record}: "
+                  f"{failure}. GET /status reports this as render_error, and a model switch or a plugin "
+                  "toggle is refused, until `ordo apply` on the host rewrites the record.",
+                  file=sys.stderr, flush=True)
+            return rendered
 
     def read_text(self) -> str:
         return self.path.read_text(encoding="utf-8")

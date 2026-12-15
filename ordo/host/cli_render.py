@@ -65,14 +65,10 @@ def cmd_render(args: argparse.Namespace) -> int:
         print(f"error: {e}")
         return 1
     # A value the rendered compose guards with `${NAME:?...}` (every host bind's BASE_PATH and
-    # DATA_PATH) that the source does not set: `docker compose` would refuse the whole file. Secret
-    # keys are left out: their values come from secrets.env, not from the render.
-    unset = [name for name in stack.unset_required_vars(rc.compose_dict(), rc.env)
-             if name not in rc.required_secrets]
+    # DATA_PATH) that the source does not set: `docker compose` would refuse the whole file.
+    unset = stack.unset_required_values(rc)
     if unset and not getattr(args, "allow_unset", False):
-        print(f"error: {args.source} does not set {', '.join(unset)}, which the rendered stack requires: "
-              f"`docker compose` would refuse it. Run `ordo init` (it records the host paths in "
-              f"{Path(args.out) / 'ordo.yaml'}), or set them under `site:` in the source. Nothing was written.")
+        print(f"error: {stack.unset_required_refusal(unset, source=args.source, out=args.out)}")
         return 1
     if unset:
         print(f"warning: {', '.join(unset)} not set: this render cannot start until they are (--allow-unset)",
@@ -122,6 +118,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     print(alerting_line)
     sso_ok, sso_line = doctor.sso_allowlist_check(rc)
     print(sso_line)
+    secrets_ok, secrets_line = doctor.secret_access_check(args.out)
+    print(secrets_line)
     cpu_fallback_rendered = doctor.CPU_FALLBACK_SERVICE in rc.compose_dict()["services"]
     cpu_fallback_ok, cpu_fallback_line = doctor.cpu_fallback_check(
         args.project, int(rc.env["LLAMACPP_CPU_THREADS"]) if cpu_fallback_rendered else None)
@@ -132,7 +130,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if args.bundle:
         doctor.write_bundle(bundle, args.bundle)
         print(f"support bundle -> {args.bundle} (secrets redacted)")
-    return 0 if substrate_ok and open_webui_ok and alerting_ok and cpu_fallback_ok and sso_ok and containers_ok else 1
+    checks_ok = (substrate_ok and open_webui_ok and alerting_ok and cpu_fallback_ok and sso_ok and secrets_ok
+                 and containers_ok)
+    return 0 if checks_ok else 1
 
 
 def cmd_native(args: argparse.Namespace) -> int:

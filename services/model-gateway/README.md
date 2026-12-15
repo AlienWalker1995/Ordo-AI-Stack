@@ -148,7 +148,10 @@ handshake; these are two separate OAuth round-trips against the same client.
 - `litellm_config.yaml` - the model list + per-model `model_info` documentation (no secrets;
   all `__*__` placeholders are entrypoint-substituted at runtime; the master key is read
   straight from the environment via `os.environ/LITELLM_MASTER_KEY`).
-- `entrypoint.sh` - refuses a missing or weak `LITELLM_MASTER_KEY` (shape `sk-<32+ chars>`),
+- `entrypoint.sh` - exports each secret from its file (the upstream credential of every MCP
+  server that declares `auth:` included: the render names them in `MCP_AUTH_SECRET_NAMES`, and
+  the MCP fragment reads each as `os.environ/<NAME>`), refuses a missing or weak
+  `LITELLM_MASTER_KEY` (shape `sk-<32+ chars>`),
   renders the template with the deployment metadata from `.env`, then merges the rendered
   MCP server fragment (`/config/mcp_servers.yaml`) into the config, then appends any
   render-selected callbacks (`LITELLM_EXTRA_CALLBACKS`).
