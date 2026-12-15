@@ -210,3 +210,19 @@ def test_hermes_manifest_consumes_only_live_core_services_and_gates_on_keys():
     assert hermes.depends_on["model-gateway-keys"] == "service_completed_successfully"
     assert "mcp-gateway" not in hermes.depends_on
     assert hermes.unknown_services() == []
+
+
+def test_hermes_summariser_window_follows_the_session_model():
+    """The summariser runs on the session's own model, and Hermes reuses that model's context window
+    unless auxiliary.compression.context_length pins one. The hook used to pin it to the local
+    model's window, so a session on a larger-window model had its compaction threshold lowered to
+    that value and compacted far more often (observed 2026-12-15: 436K lowered to 200K). The hook
+    never sets the key and removes it from the default home and every profile."""
+    hook = (ROOT / "services" / "hermes" / "ordo-init.sh").read_text(encoding="utf-8")
+    assert "config set auxiliary.compression.context_length" not in hook
+    assert "hermes_config auxiliary.compression.context_length" not in hook
+    loop = hook[hook.index('for COMPRESSION_HOME in "$HERMES_HOME" "$HERMES_HOME"/profiles/*; do'):]
+    loop = loop[: loop.index("\ndone\n")]
+    assert "config unset auxiliary.compression.context_length" in loop
+    # `config unset` fails on an absent key, which would stop the boot: unset only what is there
+    assert loop.index("config get auxiliary.compression.context_length") < loop.index("config unset")
