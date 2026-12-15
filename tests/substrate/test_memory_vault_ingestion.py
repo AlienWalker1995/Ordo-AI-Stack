@@ -87,6 +87,14 @@ def test_the_ingester_sizes_chunks_from_the_embed_servers_own_limit():
     assert _embed_token_limits({"RAG_EMBED_MAX_TOKENS": "4096"}) == ("4096", "4096", "4096")
 
 
+@pytest.mark.parametrize("value", ["16384", "lots"])
+def test_an_embed_limit_the_servers_context_cannot_hold_is_refused(value):
+    # The limit sizes the server's batch, and an input must also fit its context window: a larger
+    # value would have the ingester send chunks the server clamps or refuses.
+    with pytest.raises(ValueError, match="RAG_EMBED_MAX_TOKENS"):
+        _embed_token_limits({"RAG_EMBED_MAX_TOKENS": value})
+
+
 def test_rag_renders_on_cpu_with_vault_mount():
     c = render(_src(["rag"], hardware=P_CPU), CATALOG, REGISTRY).compose_dict()
     assert VAULT_MOUNT in c["services"]["rag-ingestion"]["volumes"]

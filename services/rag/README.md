@@ -29,8 +29,11 @@ with a leading dot, not by adding ingester config.
 A chunk is at most `CHUNK_SIZE` words and at most `MAX_CHUNK_CHARS` characters, whichever comes
 first (`_chunk`). The character budget is what keeps a chunk inside the embedding server's limit:
 a token covers at least one character, so the budget is 90% of `EMBED_MAX_INPUT_TOKENS`, less the
-document prefix. The manifest sets `EMBED_MAX_INPUT_TOKENS` and the server's `--batch-size` and
-`--ubatch-size` from one value, `RAG_EMBED_MAX_TOKENS` (default 2048). A "word" longer than the
+document prefix. The exception is a character the model has no token for, which costs a token per
+byte: a chunk full of those can pass the limit inside the budget, and `_embed_one` then retries it
+truncated. The manifest sets `EMBED_MAX_INPUT_TOKENS` and the server's `--batch-size` and
+`--ubatch-size` from one value, `RAG_EMBED_MAX_TOKENS` (default 2048), which the render refuses
+above the server's `--ctx-size`. A "word" longer than the
 budget (a CSV row, minified JSON or HTML) is cut into pieces, so a file with no whitespace becomes
 many chunks that fit, or is skipped as a data dump once it passes `MAX_CHUNKS_PER_FILE`.
 

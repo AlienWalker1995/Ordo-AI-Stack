@@ -38,6 +38,7 @@ from .llamacpp_backend import CPU as CPU_BACKEND
 from .llamacpp_backend import LlamaCppBackend
 from .llamacpp_backend import select as select_backend
 from .plugins import LOOPBACK, EdgeSite, Plugin, PluginRegistry
+from .stack import COMPOSE_VAR_RE, expand_env
 
 # Render data now lives co-located under services/<id>/ (plugin.yaml / agent.yaml / dashboard.yaml
 # / catalog.json); each registry globs its own manifest kind out of the shared services/ root.
@@ -877,6 +878,31 @@ def _check_immich_trusted_proxies(value: str) -> None:
                              f"ranges (for example 192.0.2.10 or 192.0.2.0/24), got {entry!r}") from None
 
 
+def _check_llamacpp_batches_fit_context(plugin_services: list[tuple[Plugin, Any]], env: dict[str, str]) -> None:
+    """Refuse a llama.cpp service whose `--batch-size` or `--ubatch-size` is larger than its
+    `--ctx-size`, as compose will resolve them from the rendered .env. An input must fit both, so the
+    server would clamp or refuse inputs a client sized to the batch believes fit (rag-ingestion
+    sizes its chunks from the embedding server's batch, `site: RAG_EMBED_MAX_TOKENS`)."""
+    for _plugin, service in plugin_services:
+        args = [str(arg) for arg in service.command]
+        if "--ctx-size" not in args[:-1]:
+            continue
+        ctx = expand_env(args[args.index("--ctx-size") + 1], env)
+        if not ctx.isdigit():
+            continue
+        for flag in ("--batch-size", "--ubatch-size"):
+            if flag not in args[:-1]:
+                continue
+            raw = args[args.index(flag) + 1]
+            size = expand_env(raw, env)
+            if size.isdigit() and int(size) <= int(ctx):
+                continue
+            keys = [match.group(1) for match in COMPOSE_VAR_RE.finditer(raw)]
+            source = f"site: {', '.join(keys)}" if keys else f"its manifest's {flag}"
+            raise ValueError(f"{service.name}: {flag} is {size!r} ({source}), which must be a whole number "
+                             f"of tokens no larger than its --ctx-size {ctx}")
+
+
 def _add_operator_mounts(plugin_services: list[tuple[Plugin, Any]],
                          env: dict[str, str]) -> tuple[list[tuple[Plugin, Any]], tuple[str, ...]]:
     """Resolve every service's `operator_mounts` against the site values in `env` and add the
@@ -1169,6 +1195,7 @@ def render(source: Source, catalog: Catalog,
     # site (a site DATA_PATH can't shadow a computed LLAMACPP_CTX_SIZE) — protects the drift gate.
     for k, v in (source.site or {}).items():
         env.setdefault(str(k), str(v))
+    _check_llamacpp_batches_fit_context(plugin_services, env)
 
     # Operator storage (a service's `operator_mounts:`): each named site value becomes a mount of a
     # host folder or of a Docker volume the operator created.

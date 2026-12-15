@@ -54,9 +54,9 @@ services:
       - "8192"
       # For embeddings each input must fit inside ONE physical batch: the upstream default
       # (n_ubatch=512) 500s on any chunk over 512 tokens ("input is too large to process"), which a
-      # 400-word markdown chunk routinely is. RAG_EMBED_MAX_TOKENS is that limit, well inside the
-      # 8192 ctx, and the one value rag-ingestion sizes its chunks from (EMBED_MAX_INPUT_TOKENS
-      # below), so no chunk it sends can be over it.
+      # 400-word markdown chunk routinely is. RAG_EMBED_MAX_TOKENS is that limit, and the one value
+      # rag-ingestion sizes its chunks from (EMBED_MAX_INPUT_TOKENS below). It must stay inside the
+      # --ctx-size above: the render refuses a larger value.
       - --batch-size
       - "${RAG_EMBED_MAX_TOKENS:-2048}"
       - --ubatch-size
