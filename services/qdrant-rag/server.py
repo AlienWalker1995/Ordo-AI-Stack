@@ -111,7 +111,10 @@ def qdrant_search(query: str, limit: int = 5, include_history: bool = False,
     """Semantic search over indexed documents in Qdrant.
 
     Use this to retrieve relevant indexed knowledge (docs, code, notes) instead
-    of pasting large context into the prompt. Returns the top matching chunks
+    of pasting large context into the prompt. It matches meaning, not words: use it
+    for a topic, a past decision, or a question worded differently from the note it
+    needs; for an exact name or phrase, a keyword search is as good and cheaper.
+    Read the source document before relying on a chunk. Returns the top matching chunks
     with their source file, similarity score and provenance:
       - authority "canonical": the operator's source-of-truth docs (the PRDs). When a canonical
         result and another result disagree, the canonical one wins.
