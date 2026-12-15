@@ -414,7 +414,7 @@ def test_only_hermes_and_immich_skip_the_sso_gate_and_their_own_logins_are_confi
 
 
 # The upstream commit HERMES_FILE_ROUTES was read from: the one services/hermes/Dockerfile pins.
-HERMES_FILE_ROUTES_READ_FROM = "2e0157dd930767521e3f9ed1a7f61a7b59a0576d"
+HERMES_FILE_ROUTES_READ_FROM = "3158e0779add50282a6fa69e16e4eb2a26a9a623"
 
 # Every route of the pinned agent image's Webapp that reads, lists or changes files at a path the
 # caller names. Read from upstream's source inside the pinned image (/opt/hermes/hermes_cli):
