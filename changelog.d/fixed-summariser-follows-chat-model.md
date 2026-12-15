@@ -1,0 +1,1 @@
+- **The Hermes summariser now runs on the chat's current model.** With `auxiliary.compression.provider: main`, a chat on a larger-window model had its compaction threshold lowered to the profile default model's window.
