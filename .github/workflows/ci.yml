@@ -303,6 +303,7 @@ jobs:
               - 'tests/test_secrets_isolation.py'
               - 'tests/test_hermes_docker_access.py'
               - 'tests/test_edge_log_redaction.py'
+              - 'tests/test_blender_mcp_image.py'
               - 'tests/test_slicer_mcp_image.py'
               - 'ordo.example.yaml'
               - 'requirements-dev.txt'
@@ -338,9 +339,11 @@ jobs:
         if: steps.filter.outputs.docker == 'true'
         run: bash scripts/ci/live-stack-up.sh
 
+      # tests/test_blender_mcp_image.py builds the blender-mcp image here (it downloads the pinned
+      # Blender release) and runs the real Blender.
       # tests/test_slicer_mcp_image.py builds the slicer-mcp image here (it downloads the pinned
       # slicer release) and slices with the real slicer.
-      - name: Live docker checks (secrets isolation, Hermes docker access, edge log redaction, slicer image)
+      - name: Live docker checks (secrets isolation, Hermes docker access, edge log redaction, Blender and slicer images)
         if: steps.filter.outputs.docker == 'true'
         run: python -m pytest tests -m docker --ignore=tests/substrate -q -rs
 

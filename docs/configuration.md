@@ -473,6 +473,14 @@ Enable or disable a server by editing `ordo.yaml`'s `plugins:` list (or through 
 LiteLLM reads config-file MCP servers at startup, and model-gateway's definition carries a digest of that config,
 so the render's changed set recreates it. After a hand edit, `ordo apply` does the same.
 
+The opt-in [`blender-mcp`](../services/blender-mcp/README.md) plugin (server `blender`, a
+first-party container) runs a pinned Blender release headless, one fresh session per call: it runs
+a Python script with a time limit, measures a model, converts a model to STL or 3MF and renders a
+preview picture. Its `run_script` tool is arbitrary code execution inside that container, which
+sits on the internal `ordo-mcp-net` like the other servers ([SECURITY.md](../SECURITY.md)). It
+needs no secret and no site key. It reads and writes one host folder, `<DATA_PATH>/bambu-printer`,
+which must exist and be writable by uid 1000.
+
 ## Service cards for services outside the stack
 
 The dashboard's service cards are data: each service declares its cards in

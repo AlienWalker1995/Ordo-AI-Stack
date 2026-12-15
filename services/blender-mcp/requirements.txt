@@ -1,0 +1,2 @@
+# MCP SDK (FastMCP + streamable-HTTP transport). Pinned exactly: "pin, don't float".
+mcp==1.30.0
