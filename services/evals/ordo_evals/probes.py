@@ -71,7 +71,7 @@ class LiveProbes:
 
     def qdrant_scratch_leak_sources(self) -> list[str]:
         """Every point currently in the RAG collection whose ingested `source` is rooted under
-        VAULT_EVAL_ROOT (E6 safety net). rag-ingestion's hidden-path rule should always keep these
+        VAULT_EVAL_ROOT (E6 safety net). rag-ingestion's excluded folders should always keep these
         out; a non-empty result means that exclusion did not hold for this run. A collection that
         does not exist yet (a fresh stack, or `rag` disabled) has no points and is not an error."""
         leaked: list[str] = []

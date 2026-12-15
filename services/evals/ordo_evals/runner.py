@@ -73,7 +73,7 @@ def _post_item_scores(sink: Any, run_id: str, item: dict[str, Any]) -> None:
 
 
 def _check_rag_leak(probes: Any, notes: list[str]) -> list[str]:
-    """E6 safety net: even with rag-ingestion's hidden-path exclusion of VAULT_EVAL_ROOT, confirm no
+    """E6 safety net: even with rag-ingestion's folder exclusion of VAULT_EVAL_ROOT, confirm no
     Qdrant point's `source` is actually rooted under it. Ground truth being unreadable (rag/qdrant
     not deployed, network hiccup) is recorded as a note, never as a run failure - only a CONFIRMED
     leak fails the run, so this can never turn "we could not check" into a false failure."""

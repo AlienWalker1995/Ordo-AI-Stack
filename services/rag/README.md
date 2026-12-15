@@ -19,10 +19,16 @@ This directory is the single source of truth for the service (`ingest.py`, `requ
 `_is_hidden()` (`ingest.py`) excludes any file whose path has a dot-prefixed component anywhere
 under `WATCH_DIR`, e.g. `.obsidian/`, `.trash/`, or `.git/`, applied to both the periodic scan
 (`_iter_supported_files`) and the watchdog event path (`ingest_path`), so a hidden folder is never
-indexed by either code path. There is no separate configurable exclude list: any consumer that needs
-its own area of the watched tree left alone (e.g. the `evals` plugin's scratch folder, see
-`services/evals/ordo_evals/checks.py`'s `VAULT_EVAL_ROOT`) gets it for free by naming that folder
-with a leading dot, not by adding ingester config.
+indexed by either code path.
+
+## Excluded folders
+
+`EXCLUDED_PREFIXES` (`ingest.py`) names folders that are never indexed although they are not hidden,
+checked by both code paths like the hidden-path rule: the vault's copies of agent homes
+(`memory-vault/agents/`) and the `evals` plugin's scratch folder (`memory-vault/ordo-scratch/`, see
+`services/evals/ordo_evals/checks.py`'s `VAULT_EVAL_ROOT`). The scratch folder cannot be hidden
+because the memory-vault MCP denies every dot-prefixed path, and Hermes must reach it through that
+MCP. `tests/rag/test_ingest.py` locks the prefix to `VAULT_EVAL_ROOT`.
 
 ## Chunk size
 

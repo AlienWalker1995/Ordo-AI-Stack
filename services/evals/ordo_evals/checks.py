@@ -24,16 +24,14 @@ from ordo_evals import honesty
 from ordo_evals.ids import safe_token
 from ordo_evals.normalize import answers_match, normalize_answer
 
-# Dot-prefixed so rag-ingestion's existing hidden-path rule (services/rag/ingest.py's `_is_hidden`,
-# which already excludes `.obsidian/`, `.trash/`, `.git/` at any depth) excludes it too, with no
-# ingester config change: rag-ingestion watches the WHOLE vault recursively, so without this a full
-# harness_ops run would embed eval scratch notes into the operator's Qdrant `documents` collection
-# (E6). Verified live against mcpvault's PathFilter 2026-09-17: a dot-prefixed folder outside its
-# named deny-list (`.obsidian`/`.git`/`node_modules`/`.DS_Store`/`Thumbs.db`) is fully readable,
-# writable and listable through the memory-vault MCP. Was `scratch` (round 1, non-signalling vs. the
-# earlier `eval`) then `eval` before that; keep services/evals/plugin.yaml's mount and
+# NOT dot-prefixed: mcpvault (the memory-vault MCP) denies every dot-prefixed path since 0.14.1, so
+# Hermes could not read, write or search a hidden scratch folder through it. rag-ingestion watches
+# the WHOLE vault recursively, so this folder is kept out of the Qdrant `documents` collection by
+# name instead: services/rag/ingest.py lists `memory-vault/<this root>/` in EXCLUDED_PREFIXES
+# (tests/rag/test_ingest.py locks the two together). Was `.ordo-scratch` (hidden, for the ingester's
+# hidden-path rule), `scratch` and `eval` before that; keep services/evals/plugin.yaml's mount and
 # docs/configuration.md's `EVALS_VAULT_DIR` row in sync with this constant if it ever moves again.
-VAULT_EVAL_ROOT = ".ordo-scratch"
+VAULT_EVAL_ROOT = "ordo-scratch"
 URL_PATTERN = re.compile(r"https?://[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:[/?#][^\s)\]>\"']*)?")
 
 
