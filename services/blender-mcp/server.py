@@ -12,7 +12,8 @@ import tempfile
 
 import anyio
 from blender_mcp.config import build_tools, load_config
-from blender_mcp.tools import DEFAULT_SCRIPT_SECONDS
+from blender_mcp.files import FileStore
+from blender_mcp.tools import DEFAULT_SCRIPT_SECONDS, FOLDER_FIX
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import ToolAnnotations
 from starlette.requests import Request
@@ -22,6 +23,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 
 config = load_config(os.environ)
 tools = build_tools(config)
+# The shared folder is bind-mounted from the host and nothing in the stack creates it. Say so at
+# once, in the log, rather than on the first call.
+folder_problem = FileStore(config.files_dir, config.max_input_bytes).writable_problem()
+if folder_problem:
+    logging.getLogger("blender").error("%s: %s", folder_problem, FOLDER_FIX)
 
 # Stateless streamable HTTP on 0.0.0.0:9000 (/mcp). LiteLLM's outbound MCP client opens a fresh
 # session per operation (BerriAI/litellm #25128), so the server must not depend on session state.

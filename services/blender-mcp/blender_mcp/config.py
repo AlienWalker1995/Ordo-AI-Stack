@@ -23,6 +23,7 @@ class Config:
     threads: int               # Blender's worker threads: the container is limited to one CPU
     tool_seconds: int          # one inspect, export or preview
     max_script_seconds: int    # the longest time limit run_script accepts
+    call_seconds: int          # one whole tool call, waiting for Blender included
     max_input_bytes: int       # one model file
 
 
@@ -35,6 +36,8 @@ def load_config(env: Mapping[str, str]) -> Config:
         threads=_positive(env, "BLENDER_THREADS", 1),
         tool_seconds=_positive(env, "BLENDER_TOOL_SECONDS", 300),
         max_script_seconds=_positive(env, "BLENDER_MAX_SCRIPT_SECONDS", 600),
+        # Inside the gateway's 900 second timeout for a call (plugin.yaml), with a minute to spare.
+        call_seconds=_positive(env, "BLENDER_CALL_SECONDS", 840),
         max_input_bytes=_positive(env, "BLENDER_MAX_INPUT_BYTES", 256 * 1024 * 1024),
     )
 
@@ -51,4 +54,4 @@ def _positive(env: Mapping[str, str], name: str, default: int) -> int:
 def build_tools(config: Config) -> BlenderTools:
     return BlenderTools(BlenderRunner(config.binary, config.user_resources, config.threads),
                         FileStore(config.files_dir, config.max_input_bytes), config.work_dir,
-                        config.tool_seconds, config.max_script_seconds)
+                        config.tool_seconds, config.max_script_seconds, call_seconds=config.call_seconds)

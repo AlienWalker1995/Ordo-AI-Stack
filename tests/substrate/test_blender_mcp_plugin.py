@@ -88,12 +88,14 @@ def test_enabled_it_is_registered_with_the_gateway_like_every_mcp_server():
     }
 
 
-def test_the_gateway_waits_longer_than_the_server_lets_blender_run():
-    # So the server's own error (not a gateway timeout) is what the agent reads.
+def test_the_gateway_waits_longer_than_the_server_lets_a_whole_call_run():
+    # One call (waiting for Blender and the Blender run included) ends inside the gateway's timeout,
+    # so the server's own error (not a gateway timeout) is what the agent reads.
     config = (SERVICE_DIR / "blender_mcp" / "config.py").read_text(encoding="utf-8")
     ceilings = [int(re.search(rf'"{name}", (\d+)\)', config).group(1))
                 for name in ("BLENDER_MAX_SCRIPT_SECONDS", "BLENDER_TOOL_SECONDS")]
-    assert max(ceilings) < REGISTRY.get(PLUGIN).mcp.timeout
+    call_budget = int(re.search(r'"BLENDER_CALL_SECONDS", (\d+)\)', config).group(1))
+    assert max(ceilings) <= call_budget < REGISTRY.get(PLUGIN).mcp.timeout
 
 
 # --- the image: pinned ------------------------------------------------------------------------------

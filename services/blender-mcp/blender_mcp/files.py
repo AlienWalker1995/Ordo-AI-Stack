@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 from pathlib import Path
 
 # What the import tools read (in_blender.py says how each format's unit is treated).
@@ -54,6 +55,15 @@ class FileStore:
             raise FileError(f"the output name must be a plain file name ending in {suffix} (letters, digits, "
                             "spaces and . _ ( ) + -, at most 120 characters, no folder)")
         return self.root / name
+
+    def writable_problem(self) -> str | None:
+        """Why a file cannot be written to the folder, or None when one can."""
+        try:
+            with tempfile.TemporaryFile(dir=self.root):
+                pass
+        except OSError as error:
+            return f"the shared files folder {self.root} is not writable ({error.strerror})"
+        return None
 
     def relative(self, path: Path) -> str:
         return path.resolve().relative_to(self.root.resolve()).as_posix()

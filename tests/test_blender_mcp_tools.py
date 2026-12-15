@@ -188,6 +188,87 @@ def test_the_health_endpoint_reports_a_stuck_job():
     assert "tools.stuck_seconds()" in healthz
 
 
+# --- one deadline for the whole call -------------------------------------------------------------------
+
+def _budget_tools(setup, monkeypatch, call_seconds: float) -> BlenderTools:
+    _, runner, files, work = setup
+    monkeypatch.setattr(tools_module, "MIN_RUN_SECONDS", 0.05)
+    return BlenderTools(runner, FileStore(files, max_input_bytes=1024 * 1024), work, tool_seconds=300,
+                        max_script_seconds=600, call_seconds=call_seconds)
+
+
+def test_a_run_gets_no_more_than_what_is_left_of_the_calls_budget(setup, monkeypatch):
+    # The gateway gives a whole tool call 900 seconds (plugin.yaml). A 600 second script that
+    # waited for another job must still end inside that.
+    _, runner, _, _ = setup
+    tools = _budget_tools(setup, monkeypatch, call_seconds=100)
+    tools.run_script("pass", timeout_seconds=600)
+    tools.inspect_model("cube.stl")
+    assert all(0 < limit <= 100 for limit in runner.time_limits), runner.time_limits
+
+
+def test_a_script_cut_short_by_the_calls_budget_says_so(setup, monkeypatch):
+    _, runner, _, _ = setup
+    tools = _budget_tools(setup, monkeypatch, call_seconds=50)
+    runner.answer = Run(exit_code=None, output="working\n", result=None)
+    with pytest.raises(ToolError, match="the script was stopped after 50 seconds .*call's 50 second budget"):
+        tools.run_script("while True: pass", timeout_seconds=600)
+
+
+def test_a_call_that_waits_behind_another_job_for_its_whole_budget_is_refused(setup, monkeypatch):
+    _, runner, _, _ = setup
+    tools = _budget_tools(setup, monkeypatch, call_seconds=0.5)
+    tools._one_job.acquire()
+    try:
+        started = time.monotonic()
+        with pytest.raises(ToolError, match="another job held Blender"):
+            tools.run_script("pass")
+        assert time.monotonic() - started < 5
+    finally:
+        tools._one_job.release()
+    assert runner.jobs == []
+
+
+def test_an_export_that_ends_after_the_calls_deadline_is_not_written(setup, monkeypatch):
+    _, runner, files, _ = setup
+    tools = _budget_tools(setup, monkeypatch, call_seconds=0.6)
+    run = runner.run
+    runner.run = lambda job, work_dir, timeout_seconds: (time.sleep(0.8), run(job, work_dir, timeout_seconds))[1]
+    with pytest.raises(ToolError, match="after this call's .* second budget"):
+        tools.export_model("cube.stl", "3mf")
+    assert sorted(path.name for path in files.iterdir()) == ["cube.stl"]
+
+
+def test_the_call_budget_ends_inside_the_gateways_timeout():
+    config = load_config({})
+    assert config.max_script_seconds <= config.call_seconds < 900
+    assert config.tool_seconds <= config.call_seconds
+
+
+# --- the shared folder must take writes ---------------------------------------------------------------
+
+def test_a_shared_folder_the_server_cannot_write_is_named_with_the_fix(setup, monkeypatch):
+    tools, runner, _, _ = setup
+    monkeypatch.setattr(tools._files, "writable_problem",
+                        lambda: "the shared files folder /files is not writable (Permission denied)")
+    for call in (lambda: tools.run_script("pass"), lambda: tools.export_model("cube.stl", "3mf")):
+        with pytest.raises(ToolError) as refused:
+            call()
+        assert "<DATA_PATH>/bambu-printer" in str(refused.value) and "chown 1000:1000" in str(refused.value)
+    assert runner.jobs == []
+
+
+def test_the_file_store_reports_a_folder_that_takes_no_writes(tmp_path):
+    assert FileStore(tmp_path, 1).writable_problem() is None
+    problem = FileStore(tmp_path / "missing", 1).writable_problem()
+    assert problem and "missing" in problem and "not writable" in problem
+
+
+def test_the_server_logs_the_folder_problem_at_start():
+    server = (SERVICE / "server.py").read_text(encoding="utf-8")
+    assert "writable_problem()" in server[:server.index("@mcp.tool")]
+
+
 # --- inspect_model ------------------------------------------------------------------------------------
 
 def test_inspect_reports_what_blender_measured(setup):

@@ -38,10 +38,13 @@ enough):
 mkdir -p "$DATA_PATH/bambu-printer" && sudo chown 1000:1000 "$DATA_PATH/bambu-printer"
 ```
 
-Until it is writable every tool fails. The server's `/healthz` answers 503 and names the problem
+Until it is writable, `run_script` and `export_model` refuse before starting Blender with a
+message that names the folder and this fix, and the server logs the same at start. Its `/healthz`
+answers 503 and names the problem
 (`docker exec <container> python3 -c "import urllib.request;
 print(urllib.request.urlopen('http://localhost:9000/healthz').read())"`); the container's own
-health probe is the default MCP probe, which checks only that the server answers.
+health probe is the default MCP probe, which checks only that the server answers (the stack
+gives a plugin no probe of its own).
 
 ## Tools
 
@@ -55,7 +58,10 @@ health probe is the default MCP probe, which checks only that the server answers
 The model tools read `.stl`, `.obj`, `.ply`, `.3mf`, `.glb` and `.gltf`.
 
 Every call starts its own Blender on factory settings, and that Blender ends with the call. No
-scene, setting or variable carries over; only files do. One Blender runs at a time.
+scene, setting or variable carries over; only files do. One Blender runs at a time. A whole call,
+waiting for another one included, gets 14 minutes (`BLENDER_CALL_SECONDS`, 840), inside the
+gateway's 15 minute timeout for the call: a run gets what it asked for or what is left of that,
+whichever is less, and an export that ends after the deadline is not written.
 
 ### Units
 
