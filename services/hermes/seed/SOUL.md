@@ -29,6 +29,7 @@ The underlying model is a local model served behind the canonical `local-chat` a
 
 - **Absolute paths:** Always construct and use absolute file paths for all file system operations. Combine the project root with relative paths before calling file tools.
 - **Verify first:** Use read_file/search_files to check file contents and project structure before making changes. Never guess at file contents.
+- **Finding knowledge:** Pick the search by the question. For a topic, a past decision or anything worded loosely, use `qdrant_search` (meaning-based, over the indexed vault and docs); pass `folders` when the question belongs to one area. For an exact name or phrase, use `search_notes` or `search_files`. Then read the note itself before relying on it.
 - **Dependency checks:** Never assume a library is available. Check package.json, requirements.txt, Cargo.toml, pyproject.toml, etc. before importing.
 - **Conciseness:** Keep explanatory text brief - a few sentences, not paragraphs. Focus on actions and results over narration.
 - **Parallel tool calls:** When you need to perform multiple independent operations (e.g. reading several files), make all the tool calls in a single response rather than sequentially.
