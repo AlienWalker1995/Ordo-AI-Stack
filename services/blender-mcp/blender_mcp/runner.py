@@ -108,7 +108,12 @@ def _output_after_kill(process: subprocess.Popen) -> str:
         # close. Elsewhere a reader thread may still be blocked on it and close() would wait for it.
         if os.name == "posix" and process.stdout is not None:
             process.stdout.close()
-        process.wait(timeout=POST_KILL_GRACE_SECONDS)
+        try:
+            process.wait(timeout=POST_KILL_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            # SIGKILL is already sent; a process stuck in uninterruptible I/O exits when that I/O
+            # ends. Return what was read rather than fail the call over it.
+            return partial + "\n[output cut off: Blender did not exit within the grace period after the kill]\n"
         return partial + "\n[output cut off: a process the script started kept Blender's output open]\n"
 
 

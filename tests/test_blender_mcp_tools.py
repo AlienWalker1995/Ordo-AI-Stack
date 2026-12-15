@@ -12,6 +12,7 @@ import ast
 import os
 import signal
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -512,6 +513,23 @@ def test_a_process_that_escapes_the_time_limit_holding_blenders_output_cannot_we
     assert run.timed_out and run.result is None
     assert elapsed < 1 + runner_module.POST_KILL_GRACE_SECONDS + 10, elapsed
     assert "started" in run.output
+
+
+def test_a_killed_blender_that_does_not_exit_in_the_grace_period_still_returns_its_output():
+    # A SIGKILLed process stuck in uninterruptible I/O can outlive the grace period. The runner
+    # must return what it read, not let the wait's timeout escape to the agent as a generic error.
+    class StuckProcess:
+        stdout = None
+
+        def communicate(self, timeout=None):
+            raise subprocess.TimeoutExpired("blender", timeout, output="partial output")
+
+        def wait(self, timeout=None):
+            raise subprocess.TimeoutExpired("blender", timeout)
+
+    output = runner_module._output_after_kill(StuckProcess())
+    assert output.startswith("partial output")
+    assert "output cut off" in output
 
 
 def _stop(pid: int) -> None:
