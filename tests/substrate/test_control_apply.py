@@ -287,7 +287,10 @@ def test_enabling_an_mcp_plugin_creates_its_server_and_recreates_the_gateway(lis
     # LiteLLM reads its MCP servers at startup: the gateway (and the key bootstrap reading the same
     # rendered directory) are in the changed set because their definition carries its digest.
     assert body["apply"]["recreated"] == ["mcp-searxng", "model-gateway", "model-gateway-keys"]
-    assert body["apply"]["restart_required_on_host"] == []
+    # The agent lists the gateway's MCP tools only when it connects, so its definition carries the
+    # MCP fragment's digest and changes too. The control plane cannot recreate the agent calling it:
+    # that restart is left to the host's `ordo apply`.
+    assert body["apply"]["restart_required_on_host"] == ["agent"]
 
 
 def test_disabling_an_mcp_plugin_stops_its_server_and_recreates_the_gateway(listed):
