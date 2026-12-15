@@ -93,29 +93,36 @@ hermes_config model.max_tokens "${HERMES_MAX_TOKENS:-65536}"
 hermes_config agent.max_turns "${HERMES_MAX_TURNS:-90}"
 hermes_config agent.gateway_timeout "${HERMES_GATEWAY_TIMEOUT:-3600}"
 hermes_config agent.api_max_retries "${HERMES_API_MAX_RETRIES:-10}"
-# The summariser is the session's own model (auxiliary.compression.provider main, below, with no
-# model named), and Hermes then reuses that model's resolved context window. A fixed
-# auxiliary.compression.context_length overrides that for every model: a session on a larger-window
-# model had its compaction threshold lowered to the fixed value, so it compacted far more often.
-# The key is removed from the default home and from every profile, which holds its own copy of the
-# config; a profile created later is picked up at the next boot.
-for COMPRESSION_HOME in "$HERMES_HOME" "$HERMES_HOME"/profiles/*; do
-    [ -f "$COMPRESSION_HOME/config.yaml" ] || continue
-    if as_hermes env HERMES_HOME="$COMPRESSION_HOME" "$HERMES_BIN" config get auxiliary.compression.context_length >/dev/null 2>&1; then
-        as_hermes env HERMES_HOME="$COMPRESSION_HOME" "$HERMES_BIN" config unset auxiliary.compression.context_length >/dev/null
-    fi
-done
-# Every auxiliary task (titles, compression, vision, ...) runs on the main model, the stack's local
-# gateway. Their default, `auto`, probes for a provider and can route an aux task to any other
-# provider the home is signed in to (a ChatGPT/Codex login, for one); `main` keeps them local.
-# (It does not merge the dashboard's Models-page cards: Hermes records an aux call under its
-# configured route label and a chat turn under its runtime provider id, so one model can show as
-# two cards. That is upstream behavior; no setting makes the two labels match.) The task list
-# comes from Hermes's own defaults, so a task added upstream is covered without editing this file.
+# Auxiliary side tasks (titles, vision, ...) run on `main`: the profile's main model, which Hermes
+# binds to the chat's live model during a chat turn, so a chat that switched to another provider
+# runs its side tasks there too. Outside a turn `main` is the profile's default model. (It does not
+# merge the dashboard's Models-page cards: Hermes records an aux call
+# under its configured route label and a chat turn under its runtime provider id, so one model can
+# show as two cards. That is upstream behavior; no setting makes the two labels match.) The task
+# list comes from Hermes's own defaults, so a task added upstream is covered without editing this
+# file.
 AUX_TASKS="$(as_hermes "$HERMES_PYTHON" -c 'from hermes_cli.config_defaults import DEFAULT_CONFIG
 print(" ".join(k for k, v in DEFAULT_CONFIG["auxiliary"].items() if isinstance(v, dict) and "provider" in v))')"
 for task in $AUX_TASKS; do
+    [ "$task" = compression ] && continue
     hermes_config "auxiliary.${task}.provider" main
+done
+# The summariser is the chat's current model, whichever model the chat has switched to:
+# auxiliary.compression.provider `auto` with no model named. Hermes measures the summariser's
+# window (which sets the compaction threshold) and makes the summary call on that same live model,
+# and measures again when a chat switches model. `main` does not do this: the summary call follows
+# the chat's model, but the window check runs outside the turn and falls back to the profile's
+# default model, so a chat on a larger-window model had its threshold lowered to the local model's
+# window. `auto` uses only the chat's own provider or a declared fallback, never another logged-in
+# account. A fixed auxiliary.compression.context_length would override the measured window for
+# every model, so it is removed. Each profile holds its own copy of the config; a profile created
+# later is picked up at the next boot.
+for COMPRESSION_HOME in "$HERMES_HOME" "$HERMES_HOME"/profiles/*; do
+    [ -f "$COMPRESSION_HOME/config.yaml" ] || continue
+    as_hermes env HERMES_HOME="$COMPRESSION_HOME" "$HERMES_BIN" config set auxiliary.compression.provider auto >/dev/null
+    if as_hermes env HERMES_HOME="$COMPRESSION_HOME" "$HERMES_BIN" config get auxiliary.compression.context_length >/dev/null 2>&1; then
+        as_hermes env HERMES_HOME="$COMPRESSION_HOME" "$HERMES_BIN" config unset auxiliary.compression.context_length >/dev/null
+    fi
 done
 # Compaction trigger as a fraction of the effective input budget; seeded only when the site sets
 # it. The consumed key is compression.threshold (a 0-1 fraction despite the env var's name).
