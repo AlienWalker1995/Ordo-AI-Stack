@@ -212,6 +212,22 @@ def test_hermes_manifest_consumes_only_live_core_services_and_gates_on_keys():
     assert hermes.unknown_services() == []
 
 
+def test_hermes_profiles_on_local_chat_get_the_rendered_window():
+    """Each profile holds its own copy of the config, copied when it was made, so setting the window
+    in the default home only left every profile on the previous model's 200,000 after the switch to
+    a 524,288-token model (2026-12-16). The hook sets it in every profile on local-chat, and only
+    there: a profile on another model keeps its own window."""
+    hook = (ROOT / "services" / "hermes" / "ordo-init.sh").read_text(encoding="utf-8")
+    loop = hook[hook.index('for PROFILE_HOME in "$HERMES_HOME"/profiles/*; do'):]
+    loop = loop[: loop.index("\ndone\n")]
+    assert "config get model.default" in loop
+    assert '[ "$PROFILE_MODEL" = local-chat ] || continue' in loop
+    assert 'config set model.context_length "$CONTEXT_WINDOW"' in loop
+    assert loop.index("= local-chat ] || continue") < loop.index("config set model.context_length")
+    # the window is the one rendered for the default home, read before the loop
+    assert hook.index('CONTEXT_WINDOW="${LLAMACPP_CTX_SIZE:?') < hook.index('for PROFILE_HOME in')
+
+
 def test_hermes_summariser_follows_the_chat_model():
     """The summariser is the chat's current model: auxiliary.compression.provider `auto`. With `main`
     the summary call followed the chat's model but Hermes measured the summariser's window outside
