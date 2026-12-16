@@ -86,6 +86,16 @@ hermes_config_unset model.base_url
 hermes_config_unset model.api_key
 hermes_config model.default local-chat
 hermes_config model.context_length "$CONTEXT_WINDOW"
+# Each profile holds its own copy of the config, copied from the default home when the profile was
+# made, so a profile on local-chat kept the window it was made with: after the switch to a
+# 524,288-token model every profile still had the previous model's 200,000 (2026-12-16). Set the
+# window in every profile on local-chat; a profile on another model keeps its own.
+for PROFILE_HOME in "$HERMES_HOME"/profiles/*; do
+    [ -f "$PROFILE_HOME/config.yaml" ] || continue
+    PROFILE_MODEL="$(as_hermes env HERMES_HOME="$PROFILE_HOME" "$HERMES_BIN" config get model.default 2>/dev/null || true)"
+    [ "$PROFILE_MODEL" = local-chat ] || continue
+    as_hermes env HERMES_HOME="$PROFILE_HOME" "$HERMES_BIN" config set model.context_length "$CONTEXT_WINDOW" >/dev/null
+done
 # Per-turn budgets, monitorable from .env. model.max_tokens: output cap per call (match
 # LLAMACPP_N_PREDICT); agent.max_turns: tool-loop ceiling; agent.gateway_timeout: wall-clock cap
 # on one turn (distinct from the stream-stale detector, providers.custom.stale_timeout_seconds below).
