@@ -351,6 +351,26 @@ def test_an_mcp_toggle_changes_the_gateway_definition_so_the_changed_set_recreat
     assert _gateway_config_labels(["searxng-web", "searxng"]) == with_mcp      # deterministic
 
 
+def _agent_gateway_mcp_label(plugins):
+    services = render(_src(hardware=P_5090, plugins=plugins), CATALOG, REGISTRY).compose_dict()["services"]
+    return (services["agent"].get("labels") or {}).get(compose.GATEWAY_MCP_LABEL)
+
+
+def test_an_mcp_toggle_changes_the_agent_definition_so_it_reconnects_to_the_new_tool_set(tmp_path):
+    # The agent lists the gateway's MCP tools once, when it connects, and the gateway does not tell
+    # it that its servers changed. Observed 2026-12-15: enabling three MCP plugins recreated the
+    # gateway only, and the agent kept the old tool list until a restart. The agent's definition
+    # carries the digest of the MCP fragment, so the same toggle recreates it.
+    without = _agent_gateway_mcp_label(["searxng-web"])
+    with_mcp = _agent_gateway_mcp_label(["searxng-web", "searxng"])
+    assert without and with_mcp and without != with_mcp
+    assert _agent_gateway_mcp_label(["searxng-web", "searxng"]) == with_mcp      # deterministic
+    rc = render(_src(hardware=P_5090, plugins=["searxng-web", "searxng"]), CATALOG, REGISTRY)
+    rc.write(tmp_path)
+    fragment = (tmp_path / "model-gateway" / "mcp_servers.yaml").read_text(encoding="utf-8")
+    assert with_mcp == compose.rendered_config_digest({"mcp_servers.yaml": fragment})
+
+
 def test_the_gateway_config_digest_is_the_digest_of_what_write_puts_in_its_config_dir(tmp_path):
     rc = render(_src(hardware=P_5090), CATALOG, REGISTRY)
     rc.write(tmp_path)

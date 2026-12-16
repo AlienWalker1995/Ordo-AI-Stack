@@ -432,6 +432,14 @@ _MODEL_GATEWAY_CONFIG_BIND = "${BASE_PATH:?BASE_PATH must be set}/out/model-gate
 # them, from the host's `ordo apply` and from ops-controller's post-render step alike.
 RENDERED_CONFIG_LABEL = "ordo.rendered-config"
 
+# The agent lists the gateway's MCP tools once, when it connects, and keeps that list: the gateway
+# does not tell a connected client that its servers changed. So the agent carries the digest of the
+# gateway's MCP fragment (out/model-gateway/mcp_servers.yaml) as a label, and a render that adds,
+# removes or changes an MCP server recreates the agent with the gateway, and the agent reconnects to
+# the new tool set. Without it, a newly enabled server's tools stayed invisible to the agent until
+# its next restart.
+GATEWAY_MCP_LABEL = "ordo.gateway-mcp"
+
 # Every service's container log, rotated: at most 5 files of 20 MB. Without it Docker's json-file
 # log grows without bound (one container's reached 378 MB, on a disk at 87%), and damage never ages
 # out: an unclean power-off (2026-11-07) left a run of NUL bytes in every running container's log,
@@ -917,6 +925,7 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
                    available_env: frozenset[str] | None = None,
                    edge_ports: list[int] | None = None,
                    model_gateway_config_digest: str | None = None,
+                   gateway_mcp_digest: str | None = None,
                    operator_volumes: tuple[str, ...] = ()) -> dict[str, Any]:
     """`available_env` is the set of keys in the rendered .env (RenderedConfig.env): a declared
     derived key renders only when the render produced it. None emits every declared key.
@@ -926,6 +935,9 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
 
     `model_gateway_config_digest` (`rendered_config_digest` of out/model-gateway/) is stamped on
     MODEL_GATEWAY_CONFIG_READERS; None leaves the label off.
+
+    `gateway_mcp_digest` (`rendered_config_digest` of the gateway's MCP fragment) is stamped on the
+    agent as GATEWAY_MCP_LABEL; None leaves the label off.
 
     `operator_volumes` are the Docker volumes the operator created and named in `site:`
     (ordo/render/operator_mounts.py). Each is declared `external`: compose uses the volume of exactly
@@ -1086,6 +1098,8 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
     if model_gateway_config_digest:
         for reader in MODEL_GATEWAY_CONFIG_READERS:
             svcs[reader].setdefault("labels", {})[RENDERED_CONFIG_LABEL] = model_gateway_config_digest
+    if gateway_mcp_digest:
+        svcs["agent"].setdefault("labels", {})[GATEWAY_MCP_LABEL] = gateway_mcp_digest
 
     # Last, so every service (core, plugin, gate and MCP) gets it. A copy each: yaml would otherwise
     # write one shared dict as an anchor and aliases.

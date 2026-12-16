@@ -613,6 +613,8 @@ class RenderedConfig:
             # `${KEY?}` reference only when the render produced it.
             available_env=frozenset(self.env),
             model_gateway_config_digest=compose.rendered_config_digest(self.model_gateway_config_files()),
+            gateway_mcp_digest=compose.rendered_config_digest(
+                {"mcp_servers.yaml": self.model_gateway_config_files()["mcp_servers.yaml"]}),
             operator_volumes=self.operator_volumes)
         pin_first_party(doc["services"], self.first_party_images, image_tags or {})
         if "dashboard" in doc["services"]:

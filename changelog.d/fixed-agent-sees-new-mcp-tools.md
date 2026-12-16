@@ -1,0 +1,1 @@
+- **Enabling or changing an MCP plugin now restarts the agent with the gateway.** The agent lists the gateway's MCP tools only when it connects, so a newly enabled server's tools stayed invisible to it until its next restart.

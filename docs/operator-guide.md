@@ -222,7 +222,10 @@ starts inference-engine-gpu on the edited script, and the next `ordo apply` recr
 record the new digest. `POST /apply`
 (`{"dry_run": true}` for the plan, else `{"confirm": true}`) applies whatever `out/` holds now. model-gateway and model-gateway-keys carry a digest of the
 `out/model-gateway/` files they read at startup (`ordo.rendered-config`), so an MCP toggle changes
-their config hash and is in the changed set.
+their config hash and is in the changed set. The agent carries `ordo.gateway-mcp` (the digest of
+`mcp_servers.yaml`) as well, so an MCP toggle puts it in the changed set too; ops-controller
+cannot recreate the agent calling it, so the apply reports the agent in `restart_required_on_host`
+and the host's `ordo apply` restarts it.
 
 Rolling back is `ordo apply` on older code. Check out the older commit and run it: its tags are
 still in the local image cache, so the build step records them without rebuilding, the render points
