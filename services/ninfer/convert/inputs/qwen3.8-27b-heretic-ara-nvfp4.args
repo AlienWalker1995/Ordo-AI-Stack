@@ -24,7 +24,5 @@ preprocessor_config.json=/work/frontend/preprocessor_config.json
 video_preprocessor_config.json=/work/frontend/video_preprocessor_config.json
 --name
 qwen3.8-27b-heretic-ara
---device
-cpu
 --out
 /out/qwen3_8_27b_heretic_ara_nvfp4.ninfer

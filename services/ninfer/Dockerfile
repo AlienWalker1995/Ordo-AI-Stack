@@ -30,12 +30,12 @@ RUN apt-get update \
         pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
-# Pinned to an exact upstream commit (2026-11-07, "fix(runtime): recover preempted requests without
-# stalling"). Since the previous pin (d44ab584, 2026-09-29) upstream added native Prometheus /metrics,
-# DFlash2 and unified startup configuration. Never float on a branch: bump the sha deliberately and
-# re-run the eval. Third-party code is vendored in the repo (third_party/), so the build fetches
-# nothing else.
-ARG NINFER_COMMIT=77c2e5e273b53843f0564fb53b7bad249e7c85c0
+# Pinned to an exact upstream commit (2026-12-14, "fix(tools): decode bare null as JSON null for
+# nullable string parameters"). Since the previous pin (77c2e5e2, 2026-11-07) upstream added the
+# Qwen4 (qwen4exp) adapter and engine, its converter recipe, and the 2026-12-14 tool-call fixes
+# (#477, #478) and PLE prefetch fix. Never float on a branch: bump the sha deliberately and re-run
+# the eval. Third-party code is vendored in the repo (third_party/), so the build fetches nothing else.
+ARG NINFER_COMMIT=10fed7e83b7c219f5c94af41de441cf2ad24c608
 WORKDIR /src
 RUN git init -q \
     && git remote add origin https://github.com/Neroued/ninfer \

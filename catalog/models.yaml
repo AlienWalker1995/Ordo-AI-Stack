@@ -392,6 +392,45 @@ models:
     auto: false
     tier: ultra
 
+  - id: qwen4-35b-a3b-openuncensored-ninfer
+    name: Qwen4 35B-A3B OpenUncensored on NInfer (NVFP4 experts, DFlash2)
+    # OpenUncensored/Qwen4-35B-A3B-Uncensored (revision 0b86787a, Apache-2.0: a directional-ablation edit
+    # of Qwen/Qwen4-35B-A3B, 2/100 refusals, MMLU unchanged) with Qwen's 2026-12-07 MTP head, converted by
+    # upstream's own converter at the engine commit services/ninfer serves: the official Qwen4-35B-A3B
+    # allocation (NVFP4 routed experts, row FP8 projections, NF4 n-gram table, mixed-precision Vision) and
+    # RadixArk's DFlash2 drafter, the revision the official artifact embeds. Its experts run W4A16: the
+    # official artifact's W4A4 activation calibration is made by a tool upstream does not publish.
+    # Inputs and arguments: services/ninfer/convert/inputs/qwen4-35b-a3b-openuncensored.*.
+    backend: ninfer
+    backend_image: ordo/ninfer
+    file: qwen4_35b_a3b_openuncensored.ninfer
+    # Built locally, never downloaded: the pin is the converted file itself.
+    build: qwen4-35b-a3b-openuncensored
+    sha256: 0468d24c7729ad4015dfa4f3ad9f522bb64a0537572311790fa6904409fb0852
+    size_bytes: 34205634564
+    # Measured on the 5090 (2026-12-16, engine 10fed7e8, vision on, fp8 KV, DFlash2): the 10.7GiB n-gram
+    # table sits in host RAM (ple_placement auto), and the engine's `auto` context pool fills the card to
+    # 30.8GiB, holding about 779,700 tokens of KV in 8.25GiB: 11.1KiB per token. vram_gb is that footprint
+    # less the window's KV, so the rendered resident is the measured 30.8GiB. ram_gb: the n-gram table plus
+    # 8.6GiB of pinned host context.
+    requires: { vram_gb: 25.2, ram_gb: 24, cpu_ok: false, min_compute_cap: "12.0" }
+    vram_reserve_gb: 1.0
+    kv_kb_per_token: 11.1
+    # Half the model's native 1,048,576 window: upstream's 5090 example allows 524,288, and the pool holds
+    # one such request with room to spare. The CPU fallback (same Qwen4 weights in GGUF) serves the same window.
+    ctx_default: 524288
+    # The same serving flags as the other NInfer entries (one request at a time, upstream issue #339;
+    # waiting requests queue on the GPU instead of failing over to the CPU), with upstream's recommended
+    # speculation for this model: DFlash2, seven draft tokens, verified by the full FP8 head. Sampling is
+    # the model's own (thinking preset 1.0 / 0.95 / 20). Smoke test at 524,288 with vision: 643 tok/s on
+    # code (56% of drafts accepted), 304 on prose (27%); chat, tool calls, vision and refusals all correct.
+    extra_args: "--max-concurrency 1 --max-pending-requests 64 --pending-timeout 1200000 --kv-dtype fp8 --spec dflash2 --draft-tokens 7 --proposal-head full --preserve-thinking"
+    vision: { enabled: true, max_context: 524288 }
+    # NInfer answers a `strict: true` tool with 400 strict_tools_not_supported; Hermes sends them.
+    gateway: { drop_tool_strict: true }
+    auto: false
+    tier: ultra
+
   - id: qwen3.8-27b-uncensored-q6
     name: Qwen3.8 27B Uncensored (Q6_K)
     backend: llama.cpp

@@ -1,0 +1,65 @@
+# Inputs of the qwen4-35b-a3b-openuncensored conversion, each pinned by repository revision and sha256.
+# Columns: sha256, local path (under the work volume), source. fetch.sh fetches every line in order and
+# refuses to convert unless all of them match.
+#
+# Weights and model config: OpenUncensored/Qwen4-35B-A3B-Uncensored (Apache-2.0), a directional-ablation
+# edit of Qwen/Qwen4-35B-A3B: 78 residual-writer tensors of layers 8 to 33 changed, everything else
+# byte-identical to Qwen's files of 2026-12-04. Text, Vision and MTP weights in BF16. The config, index,
+# processor configs and tokenizer are byte-identical to Qwen's at the revision below.
+14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba model/config.json https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/config.json
+0e83dee470bca51ebfd44394ac57cd7136e3ce497660af7c47c171348242e947 model/model.safetensors.index.json https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model.safetensors.index.json
+fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc model/generation_config.json https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/generation_config.json
+87f21cf5bc2c54d3932ae6f9c1a7a7bae4fa08f622a78b92242ff291f1aaad3b model/preprocessor_config.json https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/preprocessor_config.json
+c84e9c5e79d3d05b7cdd19362a03d9b41cc1cc1af4c41b7ddabe399c1628a85a model/video_preprocessor_config.json https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/video_preprocessor_config.json
+acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e model/tokenizer-compat/tokenizer.json https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/tokenizer-compat/tokenizer.json
+316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9 model/tokenizer-compat/tokenizer_config.json https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/tokenizer-compat/tokenizer_config.json
+8c92922add67a7155277f19a690a2c55714d8076cacfee9d773be4a81c1d8980 model/model-00001-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00001-of-00033.safetensors
+d2a8ff40a2b7c3b35748dea244a2ccd6e39a8cb7a9fffa27d5bf7e1afd40fefb model/model-00002-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00002-of-00033.safetensors
+cfd22a6460b68b546f030d45ec2b3aadb8533ec7bf892ec7465f5fb17eaebe71 model/model-00003-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00003-of-00033.safetensors
+04315039a4bf4e8db8015ea58252997982064e70ff1c05de0f8b012d99e3b1be model/model-00004-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00004-of-00033.safetensors
+41d12065433d708ff932f6afab0023fdf7a11cb739ed48cafd683614f583a044 model/model-00005-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00005-of-00033.safetensors
+d1ed925b6c04a25805199b398ddc6b36c13a65fe533a1d5760b98c3e6918fdce model/model-00006-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00006-of-00033.safetensors
+0bd48269eebf069e28e7ae44f1b63313e10a69c2bcfa1319d2240d3a2d892751 model/model-00007-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00007-of-00033.safetensors
+c1db7c60efe11de5d13915f2fb76cbaff5377fc10ec1888aaf800c36cb893779 model/model-00008-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00008-of-00033.safetensors
+e46d2f21ee3bacce976e531a09bc08b37609e9ed4c4929cf9b973592b9efe640 model/model-00009-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00009-of-00033.safetensors
+5351b09ce9de1f430a3c50b90a1b6b6c17eef3b3299d8468ffc378b0908a5017 model/model-00010-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00010-of-00033.safetensors
+fffcdb3f48d07ba205a2c268e33de09fdbe8e6f84134a84f61c2f24bba984e81 model/model-00011-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00011-of-00033.safetensors
+40d540e2978e05d088f83514012da5d0af293fc93bfb6805922915eddc41bbfd model/model-00012-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00012-of-00033.safetensors
+9f0e53b093e383e5094d78776288912ddd6f22cb455ae11911167e207d6f6561 model/model-00013-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00013-of-00033.safetensors
+b90ae5dfa42b65d406537bf7325bf66e2458e535271c8988b259ee7705d56cb0 model/model-00014-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00014-of-00033.safetensors
+9566191d4a7d6e6700759bbaa5a00cbc03edac84e739e59adedbeda3a6b7af11 model/model-00015-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00015-of-00033.safetensors
+a404cf6b3ce35c1385d7af5765847d1d7c365a4bfcb2c55941d36b266e02f500 model/model-00016-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00016-of-00033.safetensors
+6e82b870d7ee2a843f3351ca8d125651d031f239c4181a033001b1b0fbe58883 model/model-00017-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00017-of-00033.safetensors
+21c317ece05adda13762824f9cc9a50a04738e787de7791853cf7fe6e05714db model/model-00018-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00018-of-00033.safetensors
+14550da697bc2a8c70f94d78f5fa6cfa01aeabd8cd0cafcaeed9318f38837776 model/model-00019-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00019-of-00033.safetensors
+4e2b9ee47db7070da7beea9caef746bff80d90135a708198bf03ae04c3313a42 model/model-00020-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00020-of-00033.safetensors
+a51b867719ae1baedf9e1dd35d7e06e7bffa546bbf0c32e24c3e12fc7cd14ec5 model/model-00021-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00021-of-00033.safetensors
+052c72ec501f71f5498cce84b4a19b3bdd5870aab4041f25347c7f6f022f7087 model/model-00022-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00022-of-00033.safetensors
+539d99e83f7772e58ff28037fd91db1bab8786790795808ebb3a532ea73baab0 model/model-00023-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00023-of-00033.safetensors
+0a9c202b799f4034960deb4d6bbae216de3919a6e78922f27c8657e8ac1fa01a model/model-00024-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00024-of-00033.safetensors
+effa8b573e7096897895cdf2d35d5b02d2436d5e1df695537fc3909a0394a505 model/model-00025-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00025-of-00033.safetensors
+ddf5f2c01951de6340957186b2d796a7f5460bf305674839745c6bd43b567433 model/model-00026-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00026-of-00033.safetensors
+d25f422008ff55d43681b330bf7b1c88c348f96cb956c7d3e6663b816bda8209 model/model-00027-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00027-of-00033.safetensors
+716b138de5c62f4d86d5459d30f715fa6aaabd2777c3d14b30ef5c827bf8d82d model/model-00028-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00028-of-00033.safetensors
+52b574aedde474bc0628d10f5ba200cc7940ae6827ca9925ec438ef0fc058e4c model/model-00029-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00029-of-00033.safetensors
+e740b7b0c20952d7b1469da82fe041473f8e5527b93f71781b4c894050ffc865 model/model-00030-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00030-of-00033.safetensors
+#
+# The three shards that hold the MTP module. Qwen replaced the MTP weights on 2026-12-07 ("to improve
+# generation speed; the main model weights remain unchanged"), after OpenUncensored published, and the
+# official NInfer artifact is converted from that revision. Each of these shards also holds edited Main
+# tensors, so neither repository's copy is the right file: OpenUncensored's shard (ou/) gets its 31 mtp.*
+# tensors replaced by Qwen's (qwen-1207/) byte for byte. The two copies have identical headers, so the
+# tensor offsets match; patch_tensors.py checks that and every tensor of the result.
+7f446c1488baf9709b9ad3497a053d26efc446663c13d19176a58c3940734901 ou/model-00031-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00031-of-00033.safetensors
+2edb99538e9b454e573db1b3f8307bafd441f80f718450912b2147fda2452371 ou/model-00032-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00032-of-00033.safetensors
+42f70927ee4ffd4121de3bfb13c675e447d70237801df10e19b6f25f449fdacc ou/model-00033-of-00033.safetensors https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored/resolve/0b86787a3396095bc19ab2746ac58040ee53cc01/model-00033-of-00033.safetensors
+666d902ca53b8fe0be9053cb79a30337ded64a500432c16094e75c77c9e0f0b3 qwen-1207/model-00031-of-00033.safetensors https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/e45bb9529f2e6c3f4c2c91984926a3e1619f296d/model-00031-of-00033.safetensors
+38bdaf8a27f15e6d82ae29932db913535edf8cff958e08f18d55a12726930a24 qwen-1207/model-00032-of-00033.safetensors https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/e45bb9529f2e6c3f4c2c91984926a3e1619f296d/model-00032-of-00033.safetensors
+2d1211f241b8887c6b9cd19a67b52e0ddb8d5d23dc33d9fbb9e6dd9e09c1de6e qwen-1207/model-00033-of-00033.safetensors https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/e45bb9529f2e6c3f4c2c91984926a3e1619f296d/model-00033-of-00033.safetensors
+96e3ffdade2361dc5b9d6afb1aa73ea0808e7e483c504942566a49ecedc9c516 model/model-00031-of-00033.safetensors patch:ou/model-00031-of-00033.safetensors,qwen-1207/model-00031-of-00033.safetensors,mtp.
+f56c1e418eae0abc9bd3e703cc01a5b7812a717c9eb7996fb620154d49160c1e model/model-00032-of-00033.safetensors patch:ou/model-00032-of-00033.safetensors,qwen-1207/model-00032-of-00033.safetensors,mtp.
+49c23c141b459c50664e663bc940a52bbf4fc86ca2d96091c077d913b37db3d8 model/model-00033-of-00033.safetensors patch:ou/model-00033-of-00033.safetensors,qwen-1207/model-00033-of-00033.safetensors,mtp.
+# DFlash2 drafter: RadixArk/Qwen4-35B-A3B-Dflash2 (Apache-2.0 since e2d57346), the revision the official
+# artifact embeds; the later commits change only the license and model card.
+62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f dflash2/config.json https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7/config.json
+50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d dflash2/model.safetensors https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7/model.safetensors

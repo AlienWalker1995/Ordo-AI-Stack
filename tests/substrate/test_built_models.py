@@ -27,6 +27,7 @@ CONVERT = ROOT / "services" / "ninfer" / "convert"
 HERETIC = "qwen3.8-27b-heretic-ara-ninfer"
 HERETIC_NVFP4 = "qwen3.8-27b-heretic-ara-nvfp4-ninfer"
 HUIHUI_NVFP4 = "qwen3.8-27b-huihui-abliterated-nvfp4-ninfer"
+QWEN4 = "qwen4-35b-a3b-openuncensored-ninfer"
 
 DATA = b"converted weights"
 DATA_SHA = hashlib.sha256(DATA).hexdigest()
@@ -93,7 +94,7 @@ def test_a_recipe_name_cannot_leave_the_recipe_directory():
 
 def test_every_built_catalog_entry_has_a_complete_pinned_recipe():
     built = [m for m in CATALOG.models if m.build]
-    assert [m.id for m in built] == [HERETIC, HERETIC_NVFP4, HUIHUI_NVFP4]
+    assert [m.id for m in built] == [HERETIC, HERETIC_NVFP4, HUIHUI_NVFP4, QWEN4]
     for model in built:
         sources = CONVERT / "inputs" / f"{model.build}.sources"
         args = CONVERT / "inputs" / f"{model.build}.args"
@@ -103,13 +104,23 @@ def test_every_built_catalog_entry_has_a_complete_pinned_recipe():
         lines = [line.split() for line in sources.read_text().splitlines()
                  if line.strip() and not line.startswith("#")]
         assert lines, model.id
+        earlier: set[str] = set()
         for sha, path, url in lines:
             assert re.fullmatch(r"[0-9a-f]{64}", sha), path
+            assert sha != "0" * 64, f"{model.id}: {path} has a placeholder pin"
             if url.startswith("inputs:"):
                 # a file tracked beside the recipe: it must exist and hash to its pin
                 tracked = CONVERT / "inputs" / url.removeprefix("inputs:")
                 assert hashlib.sha256(tracked.read_bytes()).hexdigest() == sha, url
+                earlier.add(path)
                 continue
+            if url.startswith("patch:"):
+                # derived from two inputs listed before it (fetch.sh fetches in order)
+                base, donor, prefix = url.removeprefix("patch:").split(",")
+                assert base in earlier and donor in earlier and prefix, url
+                earlier.add(path)
+                continue
+            earlier.add(path)
             # pinned by revision: a full commit sha in the URL, never a branch
             assert url.startswith("https://") and re.search(r"/resolve/[0-9a-f]{40}/", url), url
         if upgrade.is_file():
@@ -121,7 +132,8 @@ def test_every_built_catalog_entry_has_a_complete_pinned_recipe():
             continue
         argv = [line for line in args.read_text().splitlines() if line and not line.startswith("#")]
         assert Path(argv[argv.index("--out") + 1]).name == model.file
-        assert argv[argv.index("--device") + 1] == "cpu"          # never the GPU
+        # run.sh picks the device (CONVERT_DEVICE: a GPU only under a lease), never the recipe
+        assert "--device" not in argv
 
 
 def test_the_converter_runs_the_engine_commit_that_serves_the_artifact():

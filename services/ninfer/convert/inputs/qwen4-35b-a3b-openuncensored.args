@@ -1,0 +1,30 @@
+# Converter arguments for qwen4-35b-a3b-openuncensored (python -m tools.convert, one argument per line).
+# The official Qwen4-35B-A3B recipe in its A16Only form: the same encodings as the official artifact
+# (NVFP4 routed experts, row-scaled FP8 linear/shared/vocabulary, NF4 n-gram table, mixed-precision
+# Vision), quantized from the BF16 source alone. The official artifact additionally attaches offline
+# W4A4 activation-calibration objects, made with a tool upstream does not publish, so this artifact runs
+# its experts W4A16. Text, Vision, MTP and RadixArk's DFlash2 drafter (the same revision the official
+# artifact embeds; it was trained against the unedited model, and the engine verifies every draft
+# with the Main model, so the edit can only lower its acceptance, never change the output), plus the full-vocabulary Q4 proposal head. The tokenizer
+# comes from the model's tokenizer-compat/ files and the chat template is the engine's own qwen4.jinja
+# (the adapter's defaults).
+--model
+/work/model
+--recipe
+qwen4_35b_a3b_a16
+--components
+text,vision,mtp,dflash2
+--source
+dflash2=/work/dflash2
+--proposal
+--name
+qwen4-35b-a3b-openuncensored
+# The converter defaults to one CPU worker thread; match run.sh's CONVERT_CPUS budget.
+--cpu-threads
+12
+# One file, as the catalog installs one file per model: the default 32 GB cap splits this artifact
+# (about 34 GB, like the official one) into an entry file and a .part-0001 file.
+--max-file-bytes
+64000000000
+--out
+/out/qwen4_35b_a3b_openuncensored.ninfer
