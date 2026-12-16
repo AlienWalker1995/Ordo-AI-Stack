@@ -1,1 +1,1 @@
-Add verified PNG publication and exact note readback to Memory Vault, with an optional dedicated staging volume for large frames.
+- **Memory Vault supports verified PNG attachments.** The gateway verifies attachment digests, supports a dedicated volume for staged imports, and conditionally updates Markdown notes with exact readback.
