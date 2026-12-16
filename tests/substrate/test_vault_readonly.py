@@ -209,3 +209,39 @@ def test_the_rendered_compose_still_parses_as_yaml_with_the_new_mounts(tmp_path)
     _render({KEY: "notes/Canonical"}).write(tmp_path)
     compose = yaml.safe_load((tmp_path / "docker-compose.yml").read_text(encoding="utf-8"))
     assert any(v.endswith(":/vault/notes/Canonical:ro") for v in compose["services"]["mcp-memory-vault"]["volumes"])
+
+
+def test_attachment_stage_is_opt_in_and_read_only_in_the_vault_gateway():
+    readonly = {KEY: "notes/Canonical"}
+    base_config = _render(readonly)
+    baseline = base_config.compose_dict()
+    rendered = _render({**readonly, "MEMORY_VAULT_STAGE_VOLUME": "vault-attachment-handoff"})
+    configured = rendered.compose_dict()
+    small_tools = {"write_attachment", "read_attachment", "read_note_exact", "change_note_if_equal"}
+    for config, enabled in ((base_config, False), (rendered, True)):
+        vault = next(server for server in config.mcp_servers if server["plugin_id"] == "memory-vault")
+        assert small_tools <= set(vault["tools"])
+        assert ("write_staged_attachment" in vault["tools"]) is enabled
+    agent = configured["services"]["agent"]
+    gateway = configured["services"]["mcp-memory-vault"]
+    for name, service, options in (("agent", agent, "nocopy"),
+                                  ("mcp-memory-vault", gateway, "ro,nocopy")):
+        original = baseline["services"][name]
+        assert "MCP_VAULT_STAGE_ROOT" not in original.get("environment", {})
+        assert service["environment"] == {
+            **original.get("environment", {}), "MCP_VAULT_STAGE_ROOT": "/vault-handoff",
+        }
+        stage = f"vault-attachment-handoff:/vault-handoff:{options}"
+        assert [mount for mount in service["volumes"] if mount != stage] == original["volumes"]
+        assert service["volumes"].count(stage) == 1
+        assert service["networks"] == original["networks"]
+    assert "vault-attachment-handoff" not in baseline["volumes"]
+    assert configured["volumes"]["vault-attachment-handoff"] == {
+        "name": "vault-attachment-handoff", "external": True,
+    }
+    assert rendered.backup["vault-attachment-handoff"] == "skip"
+
+
+def test_attachment_stage_uses_a_dedicated_docker_volume():
+    with pytest.raises(ValueError, match="MEMORY_VAULT_STAGE_VOLUME must name a dedicated Docker volume"):
+        _render({"MEMORY_VAULT_STAGE_VOLUME": "/srv/vault"})

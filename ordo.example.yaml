@@ -63,6 +63,10 @@ site:
   # Host path of the shared markdown vault the memory-vault MCP mounts read-write (required:
   # its compose volume fails loud rather than mounting an empty dir over the vault).
   MEMORY_VAULT_PATH: /srv/ordo/data/memory-vault
+  # MEMORY_VAULT_STAGE_VOLUME: vault-attachment-handoff
+  #   Optional dedicated Docker volume for staged PNG publication. Create the volume before applying
+  #   the configuration and make it writable by the agent's service user and readable by the vault
+  #   service user. The renderer mounts it read-only in the vault gateway.
   # MEMORY_VAULT_READONLY_DIRS: notes/Canonical   # vault folders (relative, comma-separated) the agent and the
   #                                   # memory-vault MCP get read-only: a write there fails. Each must exist.
   # NOTES_DRIFT_CHECK_INTERVAL_HOURS: 6   # notes sync: hours between drift checks (`ordo notes-drift`)

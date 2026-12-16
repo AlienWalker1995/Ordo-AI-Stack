@@ -1,0 +1,7 @@
+{
+  "name": "mcpvault-attach",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ordo extension point: serves PNG attachment import/readback and exact-note compare-and-swap tools around the pinned @bitbonsai/mcpvault stdio server.",
+  "type": "module"
+}

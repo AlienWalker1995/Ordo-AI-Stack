@@ -1202,6 +1202,8 @@ def render(source: Source, catalog: Catalog,
     # Operator storage (a service's `operator_mounts:`): each named site value becomes a mount of a
     # host folder or of a Docker volume the operator created.
     plugin_services, operator_volumes = _add_operator_mounts(plugin_services, env)
+    stage_volumes = _mount_vault_attachment_stage(env, hermes, mcp_servers)
+    operator_volumes = tuple(sorted(set(operator_volumes + stage_volumes)))
 
     # The vault's read-only folders (site: MEMORY_VAULT_READONLY_DIRS), mounted over the read-write
     # vault binds of the MCP server and the agent. Unset: nothing is added.
@@ -1339,6 +1341,30 @@ def _mount_vault_readonly_dirs(env: dict[str, str], hermes: dict[str, Any],
     mounts, warnings = vault_readonly.agent_mounts(folders, vault_path, hermes["agent_volumes"], env)
     hermes["agent_volumes"].extend(mounts)
     return warnings + vault_readonly.case_bypass_warning(vault_path)
+
+
+def _mount_vault_attachment_stage(env: dict[str, str], hermes: dict[str, Any],
+                                  mcp_servers: list[dict[str, Any]]) -> tuple[str, ...]:
+    """Give the agent a writer mount and the vault gateway a reader mount."""
+    gateway = next((server for server in mcp_servers
+                    if server["plugin_id"] == vault_readonly.MCP_PLUGIN_ID
+                    and not server["hosted"]), None)
+    if gateway is None:
+        return ()
+    declaration = operator_mounts.OperatorMount(
+        key="MEMORY_VAULT_STAGE_VOLUME", target="/vault-handoff")
+    mounts = declaration.volumes(env)
+    if not mounts:
+        gateway["tools"] = [tool for tool in gateway["tools"] if tool != "write_staged_attachment"]
+        return ()
+    mount = mounts[0]
+    if not mount.is_volume:
+        raise ValueError(f"site: {declaration.key} must name a dedicated Docker volume")
+    hermes["agent_volumes"].append(mount.compose())
+    gateway["volumes"].append(dataclasses.replace(mount, read_only=True).compose())
+    for environment in (hermes["agent_environment"], gateway["env"]):
+        environment["MCP_VAULT_STAGE_ROOT"] = mount.target
+    return (mount.source,)
 
 
 def _is_project_image(image: str, project: str = "ordo") -> bool:

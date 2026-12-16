@@ -38,6 +38,23 @@ RUN apt-get update \
  && /opt/mcp-proxy/bin/pip install --no-cache-dir "mcp-proxy==${MCP_PROXY_VERSION}" "mcp==1.30.0" \
  && ln -s /opt/mcp-proxy/bin/mcp-proxy /usr/local/bin/mcp-proxy
 
+# ── Ordo extension point (attachment import/readback + exact note CAS) ────────────────────
+# The pinned mcpvault stdio server above speaks Markdown only. attach/attach-server.js wraps
+# THAT SAME installed server (byte-pristine dist; nothing upstream is edited) and serves five
+# more tools over the identical stdio channel this bridge already speaks:
+#   write_attachment          verified PNG import into notes/resources/attachments/<name>.png
+#                             (stage + fsync, atomic no-replace install, identical retry, collision refusal)
+#   write_staged_attachment   bounded route for frames beyond the bridge's 4 MiB request-body
+#                             envelope: a content-addressed <sha256>.png package read from an
+#                             operator-approved READ-ONLY handoff dir named by MCP_VAULT_STAGE_ROOT
+#                             (optional env; tool hidden when unset), re-hashed against the pin before install
+#   read_attachment           byte-exact readback with a server-computed SHA-256 (payload optional)
+#   read_note_exact           verbatim stored note text (frontmatter and line endings preserved)
+#   change_note_if_equal      whole-note compare-and-swap under the shared writer lock
+# Installed as a sibling npm package so its relative lookup of the pinned tree keeps working;
+# the launcher asserts the upstream files exist before serving anything.
+COPY attach/package.json attach/attach-server.js /usr/local/lib/node_modules/mcpvault-attach/
+
 # Run as the base image's non-root `node` user (uid 1000) so vault writes are owned by 1000, the
 # same uid DATA_PATH uses, keeping the shared vault permission-clean.
 USER node
@@ -45,4 +62,4 @@ USER node
 # The vault is bind-mounted RW at /vault by compose (services/memory-vault/plugin.yaml).
 EXPOSE 9000
 # --pass-environment: mcp-proxy 0.12.0 otherwise starts the child with an EMPTY env (only HOME/PATH), so image/compose env would never reach it.
-CMD ["mcp-proxy", "--host", "0.0.0.0", "--port", "9000", "--stateless", "--pass-environment", "--", "mcpvault", "/vault"]
+CMD ["mcp-proxy", "--host", "0.0.0.0", "--port", "9000", "--stateless", "--pass-environment", "--", "node", "/usr/local/lib/node_modules/mcpvault-attach/attach-server.js", "/vault"]

@@ -4,6 +4,12 @@
 # markdown memory vault (the SAME host dir native Obsidian browses) via mcpvault:
 # read_note/write_note/patch_note/search_notes/frontmatter/tags/... - the durable memory substrate
 # lives as plain markdown, not a hidden store.
+#
+# The image adds PNG import and exact vault readback on the existing stdio channel.
+# Frames land in notes/resources/attachments/<name>.png with atomic no-replace installation.
+# To enable write_staged_attachment, set site.MEMORY_VAULT_STAGE_VOLUME to a dedicated Docker
+# volume. Ordo mounts that volume read-write in the agent and read-only in this gateway.
+# The gateway exposes the other attachment and exact note operations without that volume.
 id: memory-vault
 name: Memory Vault (MCP tools)
 description: Read/write the shared markdown memory vault (Obsidian) via MCP, for durable agent memory.
@@ -26,4 +32,4 @@ mcp:
     # The shared Obsidian vault (host path from site.MEMORY_VAULT_PATH), READ-WRITE so
     # write_note/patch_note/delete_note persist. Target matches the image CMD `mcpvault /vault`.
     - ${MEMORY_VAULT_PATH:?MEMORY_VAULT_PATH must be set in ordo.yaml site}:/vault
-  tools: [read_note, write_note, patch_note, list_directory, delete_note, search_notes, move_note, move_file, read_multiple_notes, update_frontmatter, get_notes_info, get_frontmatter, manage_tags, get_vault_stats, list_all_tags, wiki_link, get_note_outline, read_note_lines]
+  tools: [read_note, write_note, patch_note, list_directory, delete_note, search_notes, move_note, move_file, read_multiple_notes, update_frontmatter, get_notes_info, get_frontmatter, manage_tags, get_vault_stats, list_all_tags, wiki_link, get_note_outline, read_note_lines, write_attachment, write_staged_attachment, read_attachment, read_note_exact, change_note_if_equal]
