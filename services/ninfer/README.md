@@ -6,10 +6,10 @@ OpenAI-compatible `ninfer-serve` server, at `/usr/local/bin`. A catalog model th
 names it untagged as its `backend_image`, and render fills in the tag `ordo build` recorded.
 
 ## Pins
-- **Engine:** upstream commit `77c2e5e273b53843f0564fb53b7bad249e7c85c0` (2026-11-07), fetched by
+- **Engine:** upstream commit `10fed7e83b7c219f5c94af41de441cf2ad24c608` (2026-12-14), fetched by
   sha inside the build (`NINFER_COMMIT`); the build checks that the fetched commit is exactly this
-  sha. The weight converter (`convert/`) pins the same commit. The previous pin was `d44ab584`
-  (2026-09-29); artifacts are v3 under both.
+  sha. The weight converter (`convert/`) pins the same commit. The previous pins were `77c2e5e2`
+  (2026-11-07) and `d44ab584` (2026-09-29); artifacts are v3 under all three.
 - **Base images:** `nvidia/cuda:13.0.2-devel-ubuntu24.04` and `-runtime-ubuntu24.04`, each pinned by
   its index digest.
 - **GPU:** sm_120a only (RTX 50 series). Upstream's CMakeLists refuses any other architecture.
@@ -36,19 +36,34 @@ Docker lacks. Never `docker build` it by hand: a hand tag is invisible to the st
 
 ## Converting weights
 `convert/` converts a source checkpoint into a `.ninfer` artifact with upstream's own converter, or (a `<name>.upgrade` recipe) upgrades a published v2 artifact to v3 with upstream's offline upgrade tool,
-(`python -m tools.convert`, [docs/weight-conversion.md](https://github.com/Neroued/ninfer/blob/77c2e5e273b53843f0564fb53b7bad249e7c85c0/docs/weight-conversion.md))
-at the same engine commit this image serves, on the CPU only. Each artifact is two files in
+(`python -m tools.convert`, [docs/weight-conversion.md](https://github.com/Neroued/ninfer/blob/10fed7e83b7c219f5c94af41de441cf2ad24c608/docs/weight-conversion.md))
+at the same engine commit this image serves, on the CPU or on a leased GPU. Each artifact is two files in
 `convert/inputs/`:
-- `<name>.sources`: every input file with its sha256 and its source URL at a pinned revision;
+- `<name>.sources`: every input file with its sha256 and its source: a URL at a pinned revision, a
+  file tracked beside the recipe (`inputs:<file>`), or a shard derived from two earlier inputs by
+  swapping named tensors byte for byte (`patch:<base>,<donor>,<prefix>`, `convert/patch_tensors.py`);
 - `<name>.args`: the converter arguments, one per line.
 
 ```
-services/ninfer/convert/run.sh <name> <work dir> <out dir>
+services/ninfer/convert/run.sh <name> <work volume> <out dir>
 ```
-`run.sh` downloads the inputs into `<work dir>` on the host (resumable; nothing is converted unless
-every file matches its sha256), builds `ordo/ninfer-convert:<engine sha12>` (Python 3.11, CPU
-PyTorch, every package pinned in `convert/requirements.txt`) and runs the converter with no GPU and
-at most `CONVERT_CPUS` (12) CPUs. The artifact and its `.sha256` land in `<out dir>`.
+`run.sh` builds `ordo/ninfer-convert:<engine sha12>` (Python 3.11, CUDA 13.0 PyTorch and the CUDA
+13.0 toolkit for the converter's JIT-compiled encoders, every package pinned in
+`convert/requirements.txt`), fetches the inputs into the Docker volume `<work volume>` inside that
+image (`convert/fetch.sh`: resumable, and nothing is converted unless every file matches its sha256),
+then runs the converter over the volume, read-only, with at most `CONVERT_CPUS` (12) CPUs.
+
+`CONVERT_DEVICE` picks where it quantizes. `cpu` (the default) attaches no GPU. `cuda` is upstream's
+default and hours faster: the CPU grouped-integer encoder is a single-threaded Python loop, and
+Qwen4-35B-A3B had not finished after 10 hours on the CPU; on the 5090 it converted in 11.4 minutes. Both give the same codes
+(upstream: exact FP64 error and deterministic ties on both paths). A CUDA conversion always runs
+under an ops-controller lease taken inside the container by `assets/lease-exec.py` (the whole card;
+the resident chat model is evicted and restored after, as for any lease), so it needs the running
+stack, `CONVERT_GPU` (the leased card), `OPS_CONTROLLER_TOKEN_FILE` (the token file under
+`out/secrets/`) and `CONVERT_NETWORK` (default `ordo-net`).
+The artifact and its `.sha256` land in `<out dir>`. The inputs live in a volume, not a host folder,
+because a BF16 source is 56-125 GB: on Docker's own disk a container reads it at full speed. Remove
+the volume (`docker volume rm <work volume>`) once the artifact is installed.
 
 Install the result into the models volume, which checks it against the catalog pin:
 ```
@@ -66,6 +81,7 @@ size_bytes in the catalog before installing it.
 | `qwen3.8-27b-heretic-ara` | `heretic-org/Qwen3.8-27B-heretic-ara` | `qwen3_8_27b` (groupwise-int) | Text, Vision, MTP and the proposal head; official `Qwen/Qwen3.8-27B` frontend. |
 | `qwen3.8-27b-heretic-ara-nvfp4` | `catplusplus/Qwen3.8-27B-heretic-ara-NVFP4-MTP` (base and `quantized`) | `qwen3_8_27b_nvfp4` | Same components and frontend; its MTP head is unsloth's, byte-identical to heretic-org's.
 | `qwen3.8-27b-huihui-abliterated-nvfp4` | `lyf/Qwen3.8-27B-Huihui-Abliterated-NInfer-NVFP4` (a published v2 `.ninfer`) | `.upgrade`: upstream `tools/upgrade_ninfer_v2_to_v3.py` | Huihui's abliteration in the official FP8 + NVFP4 allocation with its own vision and MTP tensors; weight bytes unchanged by the upgrade. | A tensor index generated from the two pinned headers is tracked in `inputs/`. |
+| `qwen4-35b-a3b-openuncensored` | `OpenUncensored/Qwen4-35B-A3B-Uncensored`, its MTP tensors swapped for Qwen's 2026-12-07 ones (`patch:`), and `RadixArk/Qwen4-35B-A3B-Dflash2` | `qwen4_35b_a3b_a16` | Text, Vision, MTP, DFlash2 and the proposal head in the official Qwen4 allocation; W4A16 experts, as the official W4A4 calibration tool is unpublished. One file (`--max-file-bytes`): the default cap would split it. |
 
 Why the first Heretic build was groupwise-int: upstream's NVFP4 recipe imports
 pre-quantized NVFP4/FP8 weights (`--source quantized`, compressed-tensors in the mixed layout of

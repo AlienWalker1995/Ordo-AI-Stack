@@ -198,6 +198,28 @@ def test_the_huihui_nvfp4_entry_serves_with_vision_on_the_ninfer_service():
     assert rc.env["GATEWAY_DROP_TOOL_STRICT"] == "true"
 
 
+QWEN4 = "qwen4-35b-a3b-openuncensored-ninfer"
+
+
+def test_the_qwen4_entry_serves_vision_and_half_the_native_window_with_dflash2():
+    rc = _render(QWEN4)
+    svc = rc.compose_dict()["services"]["inference-engine-gpu"]
+    assert svc["entrypoint"] == ["/bin/sh", "/llamacpp-scripts/run-ninfer-serve.sh"]
+    assert rc.env["LLAMACPP_MODEL"] == "qwen4_35b_a3b_openuncensored.ninfer"
+    assert rc.env["LLAMACPP_VISION"] == "1"
+    # The engine's auto pool holds ~779,700 tokens; one 524,288-token request fits with vision loaded
+    assert rc.ctx_size == 524288 and rc.env["LLAMACPP_CTX_SIZE"] == "524288"
+    assert "--spec dflash2 --draft-tokens 7 --proposal-head full" in rc.env["LLAMACPP_EXTRA_ARGS"]
+    assert rc.env["GATEWAY_DROP_TOOL_STRICT"] == "true"
+
+
+def test_the_qwen4_footprint_is_its_measured_size():
+    rc = _render(QWEN4)
+    # measured: 30.8GiB on the card (auto pool, vision, fp8 KV, DFlash2)
+    assert rc.resident_vram_gb() == pytest.approx(30.75, abs=0.05)
+    assert rc.resident_vram_gb() + 1.0 <= PROFILE_5090["gpus"][0]["vram_gb"]
+
+
 def test_every_ninfer_entry_queues_on_the_gpu_instead_of_failing_over_to_the_cpu():
     """Chat runs one request at a time, first come first served. With a small or short pending queue a
     waiting request failed with "queue is full" (429) or "expired" (503) and the gateway moved it to the CPU

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Inside the converter image: run the official converter on the CPU over inputs run.sh already
+# Inside the converter image: run the official converter (CPU or leased GPU) over inputs run.sh already
 # downloaded and checked into /work, write the artifact into /out and record its sha256.
 # Usage: convert.sh <artifact name>, reading /inputs/<name>.args (one converter argument per line),
 # or /inputs/<name>.upgrade for a published v2 artifact: upstream's offline upgrade tool
@@ -38,5 +38,21 @@ while IFS= read -r line; do
 done < "$args_file"
 
 cd /ninfer
-python3 -m tools.convert "$@"
+# CONVERT_DEVICE (run.sh sets it): cpu, or cuda under an ops-controller GPU lease. The lease wrapper
+# (assets/lease-exec.py, mounted by run.sh) waits for the card, heartbeats while the conversion runs
+# and releases it on exit; it refuses to start the conversion at all without a lease.
+case "${CONVERT_DEVICE:-cpu}" in
+    cpu)
+        python3 -m tools.convert "$@" --device cpu
+        ;;
+    cuda)
+        OPS_CONTROLLER_TOKEN="$(cat /run/secrets/ops_controller_token)"
+        export OPS_CONTROLLER_TOKEN
+        python3 /ordo/lease-exec.py -m tools.convert "$@" --device cuda
+        ;;
+    *)
+        echo "CONVERT_DEVICE must be cpu or cuda, not ${CONVERT_DEVICE}" >&2
+        exit 2
+        ;;
+esac
 sha256sum "$out" | tee "$out.sha256"
