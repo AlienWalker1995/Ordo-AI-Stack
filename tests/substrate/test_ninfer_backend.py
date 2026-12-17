@@ -210,6 +210,8 @@ def test_the_qwen4_entry_serves_vision_and_half_the_native_window_with_dflash2()
     # The engine's auto pool holds ~779,700 tokens; one 524,288-token request fits with vision loaded
     assert rc.ctx_size == 524288 and rc.env["LLAMACPP_CTX_SIZE"] == "524288"
     assert "--spec dflash2 --draft-tokens 7 --proposal-head full" in rc.env["LLAMACPP_EXTRA_ARGS"]
+    # Without it the model's reasoning loops on long agent calls (see the entry's catalog note).
+    assert "--presence-penalty 1.0" in rc.env["LLAMACPP_EXTRA_ARGS"]
     assert rc.env["GATEWAY_DROP_TOOL_STRICT"] == "true"
 
 
