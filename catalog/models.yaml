@@ -428,9 +428,10 @@ models:
     # guard cut 53 of 3,897 calls over 100k tokens in the first day, against 0 of 5,482 on the model
     # before; the cut requests' drafts were accepted at a 73% median against 40% for normal ones, so the
     # loops are the model's, not the guard misreading. The card's thinking preset sets 0.0 but says to
-    # adjust it between 0 and 2 "to reduce endless repetition", warning of language mixing at high values. Judged on the dashboard's "Agent replies"
-    # row (cuts per hour against requests): keep it if cuts fall and agents' tool calls stay correct,
-    # else revert. A client that sends its own presence_penalty still overrides this.
+    # adjust it between 0 and 2 "to reduce endless repetition", warning of language mixing at high
+    # values. Judged on the dashboard's "Agent replies" row (cuts per hour against requests): keep it
+    # if cuts fall and agents' tool calls stay correct, else revert. A client that sends its own
+    # presence_penalty still overrides this.
     extra_args: "--max-concurrency 1 --max-pending-requests 64 --pending-timeout 1200000 --kv-dtype fp8 --spec dflash2 --draft-tokens 7 --proposal-head full --preserve-thinking --presence-penalty 1.0"
     vision: { enabled: true, max_context: 524288 }
     # NInfer answers a `strict: true` tool with 400 strict_tools_not_supported; Hermes sends them.
