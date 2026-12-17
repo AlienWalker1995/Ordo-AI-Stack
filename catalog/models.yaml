@@ -427,8 +427,8 @@ models:
     # presence_penalty 1.0, against reasoning loops. On the preset alone (penalty 0) the agents' repetition
     # guard cut 53 of 3,897 calls over 100k tokens in the first day, against 0 of 5,482 on the model
     # before; the cut requests' drafts were accepted at a 73% median against 40% for normal ones, so the
-    # loops are the model's, not the guard misreading. The card prescribes 0-2 "to reduce endless
-    # repetition" and warns of language mixing at high values. Judged on the dashboard's "Agent replies"
+    # loops are the model's, not the guard misreading. The card's thinking preset sets 0.0 but says to
+    # adjust it between 0 and 2 "to reduce endless repetition", warning of language mixing at high values. Judged on the dashboard's "Agent replies"
     # row (cuts per hour against requests): keep it if cuts fall and agents' tool calls stay correct,
     # else revert. A client that sends its own presence_penalty still overrides this.
     extra_args: "--max-concurrency 1 --max-pending-requests 64 --pending-timeout 1200000 --kv-dtype fp8 --spec dflash2 --draft-tokens 7 --proposal-head full --preserve-thinking --presence-penalty 1.0"
