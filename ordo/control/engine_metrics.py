@@ -11,6 +11,10 @@ engine, a CPU engine and any engine a plugin adds with the same definitions:
   output_seconds           time spent generating
   queue_seconds            time requests waited for the engine (only where the engine reports it)
   requests_running / requests_waiting   gauges, as of the last reading
+  requests     requests the engine finished, by why it stopped (`stop`: "stop token", "tool calls",
+               "output limit", "cancelled"; only engines that report it). A climb in "cancelled" with
+               no change in traffic is a client giving up mid-answer, which is how an agent's
+               repetition guard ends a looping reply.
 
 Readers:
   llamacpp     the llama.cpp server's own /metrics (`--metrics`).
@@ -72,6 +76,8 @@ class EngineSample:
     up: bool
     counters: dict[str, float] = dataclasses.field(default_factory=dict)
     gauges: dict[str, float] = dataclasses.field(default_factory=dict)
+    # finished requests by stop reason, for the engines that report one
+    requests: dict[str, float] = dataclasses.field(default_factory=dict)
 
 
 def parse_llamacpp(text: str) -> tuple[dict[str, float], dict[str, float]]:
@@ -123,12 +129,19 @@ def _stop_reason(text: str) -> str:
     return parts[2].strip() if len(parts) > 2 else ""
 
 
+def _stop_label(reason: str) -> str:
+    """The stop reason without its count ("tool calls 2" -> "tool calls"), so the label has a few
+    fixed values instead of one per count."""
+    return reason.rstrip("0123456789").strip() or "unknown"
+
+
 class NinferLogReader:
     """Running totals over NInfer's request log, fed the lines since the last read."""
 
     def __init__(self, started_at: float) -> None:
         self.counters = dict.fromkeys(COUNTERS, 0.0)
         self.gauges: dict[str, float] = {}
+        self.requests: dict[str, float] = {}
         # Where the next read starts: a Unix time first, then the last line's RFC 3339 timestamp.
         # `docker logs --since` is inclusive, so lines at exactly that instant are matched against
         # the ones already counted.
@@ -171,6 +184,8 @@ class NinferLogReader:
         except (KeyError, ValueError) as e:
             logger.warning("engine metrics: unreadable NInfer request line (%s): %s", e, text[:200])
             return
+        stop = _stop_label(_stop_reason(text))
+        self.requests[stop] = self.requests.get(stop, 0.0) + 1
         self.counters["queue_seconds"] += queue
         # NInfer omits the prefill rate whenever the request computed no prompt tokens: a request
         # cancelled before prefill (its prompt size and durations then describe a wait, not work),
@@ -249,4 +264,5 @@ class EngineCollector:
             return EngineSample(labels, up=False)
         reader = self._log_readers.setdefault(service, NinferLogReader(self._clock()))
         reader.consume(self._read_logs(service, reader.since, NINFER_LOG_TAIL))
-        return EngineSample(labels, up=True, counters=dict(reader.counters), gauges=dict(reader.gauges))
+        return EngineSample(labels, up=True, counters=dict(reader.counters), gauges=dict(reader.gauges),
+                            requests=dict(reader.requests))

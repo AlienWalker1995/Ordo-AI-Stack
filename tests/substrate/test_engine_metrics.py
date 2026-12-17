@@ -162,6 +162,16 @@ def test_an_unreadable_request_line_is_skipped_not_fatal():
     assert reader.counters["output_tokens"] == 0
 
 
+def test_ninfer_requests_are_counted_by_why_they_stopped():
+    """Every finished request counts once under its stop reason, with the tool-call count dropped so
+    the label keeps a few fixed values. A request cancelled before prefill did no work but did
+    finish: an agent that gives up on a looping reply shows here as "cancelled"."""
+    reader = NinferLogReader(started_at=0)
+    reader.consume([("t1", DONE), ("t2", DONE_CACHED), ("t3", NO_QUEUE), ("t4", CANCELLED_BEFORE_PREFILL),
+                    ("t5", CANCELLED_FULLY_CACHED), ("t6", "req#9 done | openai-chat | prompt lots")])
+    assert reader.requests == {"output limit": 1, "tool calls": 2, "cancelled": 2}
+
+
 # --- the collector ------------------------------------------------------------------------------
 
 def _record(service, model, fmt, device="gpu", port=8080):
@@ -251,13 +261,16 @@ def test_a_plugin_engine_is_measured_with_no_code_change():
 def test_the_metrics_text_carries_one_family_for_every_engine():
     gpu = EngineSample({"engine": "inference-engine-gpu", "model": "local-chat", "device": "gpu", "kind": "chat"},
                        up=True, counters={"output_tokens": 3000, "queue_seconds": 39.1},
-                       gauges={"requests_waiting": 7})
+                       gauges={"requests_waiting": 7}, requests={"cancelled": 2, "tool calls": 5})
     cpu = EngineSample({"engine": "inference-engine-cpu", "model": "local-chat-cpu", "device": "cpu", "kind": "chat"},
                        up=False)
     text = metrics.render(metrics.Inputs(engines=[gpu, cpu]))
     assert ('ordo_engine_output_tokens_total{engine="inference-engine-gpu",model="local-chat",device="gpu",'
             'kind="chat"} 3000') in text
     assert 'ordo_engine_requests_waiting{engine="inference-engine-gpu"' in text
+    assert ('ordo_engine_requests_total{engine="inference-engine-gpu",model="local-chat",device="gpu",'
+            'kind="chat",stop="cancelled"} 2') in text
+    assert 'stop="tool calls"} 5' in text
     assert 'ordo_engine_up{engine="inference-engine-cpu",model="local-chat-cpu",device="cpu",kind="chat"} 0' in text
     assert 'engine="inference-engine-cpu"' not in text.split("ordo_engine_up")[-1].split("\n", 1)[1]
     assert 'ordo_metrics_collector_ok{collector="engines"} 1' in text
