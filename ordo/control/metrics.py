@@ -299,6 +299,10 @@ def _engines(w: _Writer, samples: Iterable[EngineSample]) -> None:
         for name in ENGINE_GAUGES:
             if name in sample.gauges:
                 w.add(f"ordo_engine_{name}", "gauge", _ENGINE_GAUGE_HELP[name], sample.labels, sample.gauges[name])
+        for stop in sorted(sample.requests):
+            w.add("ordo_engine_requests_total", "counter",
+                  "Requests the engine finished, by why it stopped (only engines that report it).",
+                  {**sample.labels, "stop": stop}, sample.requests[stop])
 
 
 def _probes(w: _Writer, probes: Mapping[str, bool]) -> None:

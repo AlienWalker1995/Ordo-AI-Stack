@@ -719,6 +719,106 @@
         }
       ],
       "description": "Power draw per GPU."
+    },
+    {
+      "id": 103,
+      "type": "row",
+      "title": "Agent replies (is the model answering well, not just fast)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 60
+      },
+      "panels": []
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Replies cut for repetition per hour",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 61
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "fillOpacity": 10,
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "refId": "A",
+          "queryType": "range",
+          "expr": "sum(count_over_time({service=\"agent\"} |= \"turned into a runaway repetition loop\" [1h]))",
+          "legendFormat": "cut for repetition"
+        }
+      ],
+      "description": "Hermes replies its repetition guard stopped mid-stream because the model's reasoning or answer fell into a loop. The turn is discarded and the user or cron job sees an error. Compare against the requests panel beside it: the same count on less traffic is a worse model or setting."
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Requests finished per hour, by why they stopped",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 61
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "fillOpacity": 10,
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (engine, stop) (increase(ordo_engine_requests_total{engine=~\"$engine\"}[1h]))",
+          "legendFormat": "{{engine}}: {{stop}}",
+          "refId": "A"
+        }
+      ],
+      "description": "Requests each engine finished, by stop reason, for engines that report one. \"cancelled\" includes replies an agent cut for repetition (left) and clients that gave up; \"output limit\" is a reply that ran out of tokens."
     }
   ]
 }

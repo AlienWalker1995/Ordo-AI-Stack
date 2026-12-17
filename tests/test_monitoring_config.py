@@ -105,3 +105,13 @@ def test_panels_do_not_overlap():
 def test_the_embed_uid_is_stable():
     """The Ordo dashboard embeds /grafana/d/ordo-llm-gpu; renaming the uid breaks its Performance page."""
     assert DASH["uid"] == "ordo-llm-gpu"
+
+
+def test_the_dashboard_shows_replies_cut_for_repetition():
+    """A model can be fast and still loop: on 2026-12-16 a new local-chat model cut 53 of 3,897 long
+    agent calls for repetition where the one before it cut none, and no panel showed it. The cut is
+    Hermes's (its repetition guard logs it); the engine only sees a cancelled request."""
+    cuts = [t for p in _panels() for t in p.get("targets", [])
+            if "turned into a runaway repetition loop" in t.get("expr", "")]
+    assert cuts and all(t["datasource"]["uid"] == "loki" for t in cuts)
+    assert any("ordo_engine_requests_total" in e and "stop" in e for e in _engine_exprs())
