@@ -60,7 +60,8 @@ The gateway effort tiers built earlier on this branch are removed.
   - other GPU work comes first: when ops-controller queues another job while the smart model holds
     the card (checked every 5 s on `GET /status`), the switch stops admitting smart requests, lets the
     running ones finish and releases the lease at once, without the minimum hold. Resident requests
-    then fail over to the CPU model while that work runs, and smart requests wait behind it;
+    then fail over to the CPU model at once while that work runs (the switch does not wait for the
+    resident engine while other GPU work is queued or admitted), and smart requests wait behind it;
   - reads (`GET`, such as `/v1/models`) never move the GPU;
   - while the scheduler has queued the smart lease behind other work (a render, which has evicted the
     resident), resident requests get an immediate 503 so the gateway's CPU failover serves them, as

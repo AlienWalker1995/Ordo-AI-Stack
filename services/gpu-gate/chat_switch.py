@@ -234,7 +234,7 @@ class Switch:
                 and now - self.last_queue_check >= self.cfg.queue_poll_seconds):
             self.last_queue_check = now
             # Unreadable (None): keep the GPU rather than guess, and check again at the next poll.
-            queued = await self._other_gpu_work_queued()
+            queued = await self._other_gpu_work(include_running=False)
             if queued:
                 self.stats["yielded_to_gpu_work"] += 1
                 await self._start_drain(f"other GPU work is queued ({', '.join(queued)})")
@@ -364,15 +364,18 @@ class Switch:
             await self.lease.heartbeat()
             self.lease._last_heartbeat = time.monotonic()
 
-    async def _other_gpu_work_queued(self) -> list[str] | None:
-        """The ids of the jobs ops-controller has queued, other than the smart lease; None when the queue
-        cannot be read."""
+    async def _other_gpu_work(self, *, include_running: bool) -> list[str] | None:
+        """The ids of the jobs ops-controller has queued (and, with include_running, admitted), other than the
+        smart lease; None when the scheduler state cannot be read."""
         try:
             status = self.lease._gpu(await self.lease._ops("GET", "/status"))
         except (TimeoutError, aiohttp.ClientError, OSError, ValueError) as e:
-            LOG.warning("could not read the scheduler queue: %s", e)
+            LOG.warning("could not read the scheduler state: %s", e)
             return None
-        return [job.get("id", "?") for job in status.get("queued") or [] if job.get("id") != self.cfg.job_id]
+        jobs = list(status.get("queued") or [])
+        if include_running:
+            jobs += list(status.get("running") or [])
+        return [job.get("id", "?") for job in jobs if job.get("id") != self.cfg.job_id]
 
     async def _wait_ready(self, model: str) -> bool:
         deadline = time.monotonic() + self.cfg.ready_timeout_seconds
@@ -381,12 +384,14 @@ class Switch:
             # The lease is renewed while the smart engine loads, whatever the two timeouts are.
             await self._heartbeat_if_due()
             if model == RESIDENT:
-                queued = await self._other_gpu_work_queued()
-                if queued is None or queued:
-                    # ops-controller restores the resident engine only once its queue is empty, and not at all
-                    # while it is unreachable: forward now, so resident requests fail over to the CPU model.
+                # Other GPU work queued or already admitted (a render that took the card the switch just gave
+                # back): ops-controller restores the resident engine only once that work is done and the queue
+                # is empty, and not at all while it is unreachable. Forward now, so resident requests fail
+                # over to the CPU model meanwhile.
+                other = await self._other_gpu_work(include_running=True)
+                if other is None or other:
                     LOG.info("the resident engine returns only after %s: forwarding its requests now",
-                             "other GPU work" if queued else "ops-controller is reachable again")
+                             ", ".join(other) if other else "ops-controller is reachable again")
                     return False
             try:
                 async with self.session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as r:
