@@ -20,7 +20,8 @@ fails) and retries. The refusal names no deployment, so it never puts the CPU mo
 This hook runs on the fallback hop and logs the lease state for observability.
 
 The lease state is read from ops-controller's unauthenticated GET /lease, a JSON answer served
-from memory in milliseconds: {"evicted_residents": [...], "gpu_chat_up": true|false|null}.
+from memory in milliseconds: {"evicted_residents": [...], "gpu_chat_up": true|false|null,
+"running_jobs": [...]}; this gate reads the first two (running_jobs is the smart chat engine's).
 "inference-engine-gpu" in evicted_residents means a render has evicted the GPU chat model, and
 gpu_chat_up false means the chat engine is down. (It does not read /metrics: that scrape runs docker
 and probes the engine, and took longer than the gate's timeout exactly during lease transitions.)
@@ -80,21 +81,26 @@ def fallback_allowed(lease: Any) -> bool:
     return False
 
 
+# The model groups that fail over to the CPU model (litellm_config.yaml router_settings.fallbacks):
+# local-chat and local-chat-fast, both served by the one GPU chat queue.
+FAILOVER_GROUPS = ("local-chat", "local-chat-fast")
+
+
 def _is_fallback_hop(model: str, request_kwargs: dict[str, Any] | None) -> bool:
-    """True only on a fallback hop out of local-chat.
+    """True only on a fallback hop out of a FAILOVER_GROUPS group.
 
     The router records the group the caller asked for as original_model_group in the
     request metadata; a hop is that marker present while the deployment being filtered
-    is not local-chat itself. Direct calls (local-chat, or the CPU model by name) pass
+    is not the group itself. Direct calls (local-chat, or the CPU model by name) pass
     through untouched.
     """
-    if not model or model == "local-chat":
+    if not model or model in FAILOVER_GROUPS:
         return False
     if not isinstance(request_kwargs, dict):
         return False
     for key in ("metadata", "litellm_metadata"):
         meta = request_kwargs.get(key)
-        if isinstance(meta, dict) and meta.get("original_model_group") == "local-chat":
+        if isinstance(meta, dict) and meta.get("original_model_group") in FAILOVER_GROUPS:
             return True
     return False
 

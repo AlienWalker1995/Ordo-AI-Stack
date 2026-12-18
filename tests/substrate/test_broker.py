@@ -239,3 +239,45 @@ def test_nothing_is_stopped_when_no_resident_is_evicted():
     b.scheduler.cache_idle("inference-engine-gpu", 25)
     assert b.enforce_evictions() == []
     assert b.backend.stopped == []
+
+
+# --- on-demand services: brought up by their own lease, never by the stack -----------------------------
+
+SMART = "inference-engine-smart"
+
+
+def _broker_with_on_demand_engine():
+    doc = {"services": {
+        "inference-engine-gpu": {"image": "ordo/ninfer"},
+        SMART: {"image": "ordo/ninfer-all", "restart": "no", "profiles": ["smart-chat"],
+                "labels": {"ordo.on-demand": "true"}},
+    }}
+    backend = MockBackend(doc)
+    # The real stack never creates it: no `up` starts a profiled, restart-"no" service.
+    backend.project_containers.pop(SMART)
+    scheduler = Scheduler(31.8)
+    scheduler.cache_idle("inference-engine-gpu", 30.8)
+    return Broker(scheduler, backend)
+
+
+def test_an_on_demand_service_is_brought_up_when_its_lease_is_admitted():
+    b = _broker_with_on_demand_engine()
+    b.request(Job(SMART, 31.8, "chat"))
+    assert "inference-engine-gpu" in b.backend.stopped         # the resident gives up the card first
+    assert b.backend.compose_up_calls == [SMART]              # created through compose: it had no container
+    assert SMART in b.backend.project_containers
+
+
+def test_an_on_demand_service_is_stopped_and_the_resident_restored_when_its_lease_ends():
+    b = _broker_with_on_demand_engine()
+    b.request(Job(SMART, 31.8, "chat"))
+    b.backend.started.clear()
+    b.complete(SMART)
+    assert SMART in b.backend.stopped
+    assert b.backend.started == ["inference-engine-gpu"]
+
+
+def test_a_plain_job_is_still_started_not_brought_up():
+    b = _broker_with_on_demand_engine()
+    b.request(Job("render", 31.8, "media"))
+    assert b.backend.compose_up_calls == [] and "render" in b.backend.started

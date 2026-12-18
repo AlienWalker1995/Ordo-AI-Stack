@@ -81,6 +81,61 @@ def test_ninfer_renders_the_same_gpu_chat_service_with_its_own_launcher():
     assert svc["environment"]["CUDA_VISIBLE_DEVICES"] == "GPU-aaaa"
 
 
+NEMOCHONK = "nemochonk-nano-95b-a7b-uncensored-ninfer-all"
+
+
+def test_ninfer_all_renders_the_same_gpu_chat_service_with_the_forks_launcher():
+    rc = _render(NEMOCHONK)
+    svc = rc.compose_dict()["services"]["inference-engine-gpu"]
+    assert svc["entrypoint"] == ["/bin/sh", "/llamacpp-scripts/run-ninfer-all-serve.sh"]
+    assert "command" not in svc
+    assert svc["image"].startswith("ordo/ninfer-all")
+    assert svc["healthcheck"]["test"][:2] == ["CMD", "bash"]  # the image has bash and no curl
+    assert svc["environment"]["CUDA_VISIBLE_DEVICES"] == "GPU-aaaa"
+    assert rc.env["LLAMACPP_VISION"] == "1"
+
+
+def test_nemochonk_registers_its_measured_footprint_with_room_for_the_embedder():
+    rc = _render(NEMOCHONK)
+    # measured 2026-12-18: 29.3GiB on the card at 524,288 tokens, expert cache capped at 10,240MiB
+    assert rc.resident_vram_gb() == pytest.approx(29.3, abs=0.05)
+    assert rc.resident_vram_gb() + 1.0 <= PROFILE_5090["gpus"][0]["vram_gb"]
+    # uncapped, the expert cache fills the card and the embedder has no room
+    assert "--expert-cache-mib 10240" in CATALOG.get(NEMOCHONK).extra_args
+
+
+def test_a_ninfer_all_model_must_name_its_engine_image():
+    with pytest.raises(ValueError, match="backend_image"):
+        Model.from_dict(_entry(backend="ninfer-all", backend_image=None))
+
+
+def test_the_ninfer_all_launcher_speaks_the_forks_option_names(tmp_path):
+    """The fork's ninfer-serve refuses upstream's --max-tokens, --thinking-budget and --pending-timeout
+    ("unknown argument", the first 2026-12-18 start). Run the real launcher with a stub engine and check
+    the argv it builds."""
+    import shutil
+    import subprocess
+
+    sh = shutil.which("sh") or shutil.which("bash")
+    if not sh:
+        pytest.skip("POSIX sh not available on PATH")
+    script = (ROOT / "scripts" / "llamacpp" / "run-ninfer-all-serve.sh").read_text(encoding="utf-8")
+    script = script.replace("exec /usr/local/bin/ninfer-serve", "printf '%s\\n'")
+    env = {"PATH": "/usr/bin:/bin", "LLAMACPP_MODEL": "m.ninfer", "LLAMACPP_CTX_SIZE": "524288",
+           "LLAMACPP_N_PREDICT": "65536", "LLAMACPP_REASONING_BUDGET": "32768", "LLAMACPP_VISION": "1",
+           "LLAMACPP_EXTRA_ARGS": CATALOG.get(NEMOCHONK).extra_args}
+    result = subprocess.run([sh], input=script, env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    argv = result.stdout.splitlines()[1:]  # the first line is the launcher's own log line
+    assert argv[:4] == ["/models/m.ninfer", "--host", "0.0.0.0", "--port"]
+    for upstream_only in ("--max-tokens", "--thinking-budget", "--pending-timeout"):
+        assert upstream_only not in argv, upstream_only
+    for pair in (("--default-max-tokens", "65536"), ("--default-thinking-budget", "32768"),
+                 ("--pending-timeout-ms", "1200000"), ("--max-context", "524288")):
+        assert argv[argv.index(pair[0]) + 1] == pair[1], pair
+    assert "--vision" in argv
+
+
 def test_ninfer_sizes_the_full_262144_window():
     # The CPU fallback's window against this one is owned by the context-coupling change, not here.
     rc = _render(NINFER)
@@ -235,12 +290,14 @@ def test_every_ninfer_entry_queues_on_the_gpu_instead_of_failing_over_to_the_cpu
     gateway = yaml.safe_load((ROOT / "services" / "model-gateway" / "litellm_config.yaml").read_text(encoding="utf-8"))
     gpu = next(m for m in gateway["model_list"] if m["model_name"] == "local-chat")
     gateway_timeout_ms = int(gpu["litellm_params"]["stream_timeout"]) * 1000
-    entries = [m for m in CATALOG.models if m.backend == "ninfer"]
-    assert entries
+    entries = [m for m in CATALOG.models if m.backend in ("ninfer", "ninfer-all")]
+    assert {m.backend for m in entries} == {"ninfer", "ninfer-all"}
+    # The NInfer-all fork names the same millisecond option --pending-timeout-ms.
+    timeout_flag = {"ninfer": "--pending-timeout", "ninfer-all": "--pending-timeout-ms"}
     for model in entries:
         assert "--max-concurrency 1" in model.extra_args, model.id
         pending = re.search(r"--max-pending-requests (\d+)", model.extra_args)
-        timeout = re.search(r"--pending-timeout (\d+)\b", model.extra_args)
+        timeout = re.search(rf"{timeout_flag[model.backend]} (\d+)\b", model.extra_args)
         assert pending and int(pending.group(1)) >= 64, model.id
         assert timeout and 1200000 <= int(timeout.group(1)) < gateway_timeout_ms, model.id
 

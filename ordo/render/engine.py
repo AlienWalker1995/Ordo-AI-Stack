@@ -29,7 +29,7 @@ from . import (
     vault_readonly,
 )
 from .agents import AgentRegistry
-from .catalog import DEFAULT_VRAM_RESERVE_GB, LOAD_MODES, Catalog, Model
+from .catalog import DEFAULT_VRAM_RESERVE_GB, LOAD_MODES, NINFER_BACKENDS, Catalog, Model
 from .config import Source
 from .dashboards import DashboardRegistry
 from .hardware import HardwareProfile, detect
@@ -375,6 +375,68 @@ RETIRED_OUTPUTS = (
 )
 
 
+@dataclasses.dataclass(frozen=True)
+class SmartChat:
+    """The smart chat model as rendered: what inference-engine-smart serves and what its lease costs."""
+    model: Model
+    ctx_size: int
+    # weights + KV at ctx_size, as resident_vram_gb measures the resident model: the lease's footprint
+    resident_vram_gb: float
+
+
+def resolve_smart_chat(source: Source, catalog: Catalog, resident: Model, hw: HardwareProfile) -> SmartChat | None:
+    """The `smart_model:` of the source, validated, or None when it is unset. It must be a NInfer catalog
+    model other than the resident one, on an NVIDIA primary GPU it fits by itself with its reserve: it
+    never shares the card with the resident model (chat-switch swaps them)."""
+    if not source.smart_model:
+        return None
+    model = catalog.get(source.smart_model)
+    if model is None:
+        raise ValueError(f"smart_model: '{source.smart_model}' is not a chat model in the catalog")
+    if model.backend not in NINFER_BACKENDS:
+        raise ValueError(f"smart_model: '{model.id}' is a {model.backend} model; the smart chat engine runs "
+                         f"{' or '.join(NINFER_BACKENDS)} models")
+    if model.id == resident.id:
+        raise ValueError(f"smart_model: '{model.id}' is already the GPU chat model (`model:`)")
+    gpu = hw.primary_gpu
+    if gpu is None or not hw.primary_is_nvidia:
+        raise ValueError("smart_model: needs an NVIDIA primary GPU")
+    ctx = model.ctx_default
+    if model.vision and model.vision_max_context:
+        ctx = min(ctx, model.vision_max_context)
+    kv_gb = ctx * (model.kv_kb_per_token or 0.0) / (1024.0 * 1024.0)
+    resident_gb = round(model.vram_gb + kv_gb, 2)
+    reserve = model.vram_reserve_gb if model.vram_reserve_gb is not None else DEFAULT_VRAM_RESERVE_GB
+    if resident_gb + reserve > gpu.vram_gb:
+        raise ValueError(f"smart_model: '{model.id}' needs {resident_gb:.1f}GB plus a {reserve:.1f}GB reserve at "
+                         f"{ctx} tokens, more than the {gpu.vram_gb:.1f}GB primary GPU")
+    return SmartChat(model=model, ctx_size=ctx, resident_vram_gb=resident_gb)
+
+
+def smart_chat_env(smart: SmartChat, resident_env: dict[str, str]) -> dict[str, str]:
+    """The .env keys inference-engine-smart reads (compose.SMART_CHAT_ENV) and model-gateway's list of the
+    efforts the smart model accepts. The output limit and thinking budget are the stack's, the resident
+    model's values."""
+    values = {
+        "LLAMACPP_MODEL": smart.model.file,
+        "LLAMACPP_CTX_SIZE": str(smart.ctx_size),
+        "LLAMACPP_N_PREDICT": resident_env["LLAMACPP_N_PREDICT"],
+        "LLAMACPP_REASONING_BUDGET": resident_env["LLAMACPP_REASONING_BUDGET"],
+        "LLAMACPP_EXTRA_ARGS": smart.model.extra_args,
+        "LLAMACPP_VISION": "1" if smart.model.vision else "0",
+    }
+    env = {compose.SMART_CHAT_ENV[name]: value for name, value in values.items()}
+    # model-gateway sends both chat models' requests through chat-switch, which swaps the GPU between them.
+    env["GATEWAY_CHAT_SWITCH_URL"] = compose.CHAT_SWITCH_URL
+    # The smart model's `gateway:` options, as the resident model's (GATEWAY_DROP_TOOL_STRICT and
+    # GATEWAY_GPU_REASONING_EFFORTS) for local-chat-smart.
+    if smart.model.gateway_drop_tool_strict:
+        env["GATEWAY_SMART_DROP_TOOL_STRICT"] = "true"
+    if smart.model.gateway_reasoning_efforts:
+        env["GATEWAY_SMART_REASONING_EFFORTS"] = ",".join(smart.model.gateway_reasoning_efforts)
+    return env
+
+
 @dataclasses.dataclass
 class RenderedConfig:
     hardware: HardwareProfile
@@ -415,6 +477,8 @@ class RenderedConfig:
     # The first-party images (`ordo/<name>`, untagged) whose tag render fills in from the
     # out/images.json record `ordo build` writes. See ordo/render/image_tags.py.
     first_party_images: tuple[str, ...] = ()
+    # The smart chat model (`smart_model:`), served on demand by inference-engine-smart; None when unset.
+    smart: SmartChat | None = None
     # The edge sites of every ENABLED UI, keyed by owner (core services, the selected dashboard,
     # the enabled plugins). compose publishes their ports on the edge listener.
     edge_sites: dict[str, EdgeSite] = dataclasses.field(default_factory=dict)
@@ -595,6 +659,9 @@ class RenderedConfig:
             llamacpp_backend=self.llamacpp_backend,
             inference_engine_gpu_image=self.env["LLAMACPP_IMAGE"],
             chat_backend=self.model.backend,
+            smart_chat=({"image": self.smart.model.backend_image or "", "backend": self.smart.model.backend,
+                         "vram_gb": str(self.smart.resident_vram_gb)}
+                        if self.smart else None),
             plugin_services=self.plugin_services,
             primary_gpu_uuid=(pri.uuid if pri else None),
             secondary_gpu_uuid=(sec.uuid if sec else None),
@@ -743,7 +810,7 @@ def _refuse_shared_edge_ports(sites: dict[str, EdgeSite]) -> None:
 
 
 # How the dashboard names each chat engine a catalog `backend:` can select.
-_GPU_ENGINE_LABELS = {"llama.cpp": "llama.cpp", "ninfer": "NInfer"}
+_GPU_ENGINE_LABELS = {"llama.cpp": "llama.cpp", "ninfer": "NInfer", "ninfer-all": "NInfer-all"}
 # The core card for the GPU chat service, whichever engine serves it.
 GPU_CHAT_CARD = "inference-engine-gpu"
 
@@ -1034,8 +1101,8 @@ def render(source: Source, catalog: Catalog,
     derived = _apply_overrides(derived, source.overrides)
     lc = derived["inference-engine-gpu"]
     vision = bool(lc["vision"])
-    if vision and model.backend != "ninfer":
-        raise ValueError(f"overrides.inference-engine-gpu.vision applies to a ninfer model; '{model.id}' is a llama.cpp "
+    if vision and model.backend not in NINFER_BACKENDS:
+        raise ValueError(f"overrides.inference-engine-gpu.vision applies to a NInfer model; '{model.id}' is a llama.cpp "
                          "model, whose vision is its catalog mmproj")
     if vision and model.vision_max_context and int(lc["ctx_size"]) > model.vision_max_context:
         # The vision encoder takes VRAM the KV pool would otherwise have: the measured window shrinks.
@@ -1094,6 +1161,13 @@ def render(source: Source, catalog: Catalog,
     # LiteLLM's additional_drop_params on the GPU chat entries (local-chat and its pin alias).
     if model.gateway_drop_tool_strict:
         env["GATEWAY_DROP_TOOL_STRICT"] = "true"
+    # The reasoning_effort values model-gateway passes through to the GPU chat model (the rest it drops),
+    # from the same `gateway:` mapping; absent, every client effort is dropped.
+    if model.gateway_reasoning_efforts:
+        env["GATEWAY_GPU_REASONING_EFFORTS"] = ",".join(model.gateway_reasoning_efforts)
+    smart = resolve_smart_chat(source, catalog, model, hw)
+    if smart is not None:
+        env.update(smart_chat_env(smart, env))
     # Electricity-derived per-token cost for every local model (local-chat, the GPU/CPU pins,
     # local-embed): see local_token_costs. Empty `cost:` -> "0"/"0" (unchanged $0 default).
     input_cost_per_token, output_cost_per_token = local_token_costs(source.cost)
@@ -1306,6 +1380,7 @@ def render(source: Source, catalog: Catalog,
             operator_mounts.backup_declaration(operator_volumes),
         ]),
         operator_volumes=operator_volumes,
+        smart=smart,
     )
     if extra_service_catalogs:
         # Refuse a card whose id is a stack card's or a stack service's here, so every caller of

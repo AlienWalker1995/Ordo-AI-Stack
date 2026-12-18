@@ -392,14 +392,18 @@ class Residency:
                     self.cfg.upstream_service)
         return True
 
-    async def release(self, *, reason: str) -> None:
+    async def release(self, *, reason: str) -> bool:
+        """Give the lease back. False when the arbiter could not be told (its TTL sweep is then the
+        backstop); True otherwise, including when nothing was held."""
+        told = True
         async with self._lock:
             if not self.held:
-                return
+                return True
             try:
                 await self._ops("POST", "/jobs/complete", {"id": self.cfg.job_id})
                 LOG.info("residency RELEASED — %s", reason)
             except (aiohttp.ClientError, OSError, ValueError) as e:
+                told = False
                 # Do not retry forever and do not keep `held` True: if the arbiter cannot be
                 # told, its TTL sweep will reclaim the lease. Pretending we still hold it would
                 # stop us ever asking again.
@@ -410,6 +414,7 @@ class Residency:
             self._wedge_restarted = None
             self.stats["released"] += 1
             self.stats["held_since"] = None
+        return told
 
     async def heartbeat(self) -> None:
         """Renew residency. A 404 means the arbiter forgot the lease (e.g. it restarted); re-file

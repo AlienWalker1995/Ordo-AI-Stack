@@ -26,7 +26,7 @@ import copy
 import hashlib
 from typing import TYPE_CHECKING, Any
 
-from . import bind_configs, engines, gpu
+from . import bind_configs, engines, gpu, stack
 from .secret_files import SecretFileRef
 from .secret_files import add_to_service as _add_secret_files
 
@@ -64,7 +64,7 @@ CORE_BACKUP: dict[str, str] = {
 
 # Build contexts for the SUBSTRATE images: the project images with NO manifest (`_model_gateway`,
 # `_ops_controller`, the gpu-gate, and the engine builds a model's catalog `backend_image` names: the
-# patched llama.cpp build and NInfer). Manifest services (plugins/agents/dashboards) declare their own context via `build:` in
+# patched llama.cpp build, NInfer and the NInfer-all fork). Manifest services (plugins/agents/dashboards) declare their own context via `build:` in
 # the manifest; only these need to be declared here. `buildspec.py` reads this to give preflight +
 # the substrate test a single image→context resolver, so a rename/typo fails CI, not deploy. Keyed
 # by the image name under the project namespace. This is build METADATA, never rendered into compose.
@@ -73,6 +73,8 @@ SUBSTRATE_BUILD_CONTEXTS: dict[str, str] = {
     "ops-controller": "services/ops-controller",
     "llamacpp-patched": "services/llamacpp-patched",
     "ninfer": "services/ninfer",
+    # The NInfer-all fork: the model families (Mistral 5) upstream NInfer does not serve.
+    "ninfer-all": "services/ninfer-all",
     # The generic GPU admission gate. Rendered as a companion service for any manifest service
     # declaring `gpu_arbitration.enforcement: gate` (see _gpu_gate below) — derived from the
     # declaration rather than declared per-plugin, so a second gated service needs no new image
@@ -80,9 +82,11 @@ SUBSTRATE_BUILD_CONTEXTS: dict[str, str] = {
     "gpu-gate": "services/gpu-gate",
 }
 # The substrate images `ordo build` builds and render tags. Each is declared UNTAGGED (by compose.py,
-# or for llamacpp-patched and ninfer by a model's catalog `backend_image`): render fills in the tag
-# `ordo build` recorded (ordo/render/image_tags.py).
-SUBSTRATE_IMAGES: tuple[str, ...] = ("model-gateway", "ops-controller", "gpu-gate", "llamacpp-patched", "ninfer")
+# or for llamacpp-patched, ninfer and ninfer-all by a model's catalog `backend_image`): render fills in
+# the tag `ordo build` recorded (ordo/render/image_tags.py).
+SUBSTRATE_IMAGES: tuple[str, ...] = (
+    "model-gateway", "ops-controller", "gpu-gate", "llamacpp-patched", "ninfer", "ninfer-all",
+)
 
 # --metrics turns on llama-server's native Prometheus endpoint at /metrics:8080 (token rates,
 # queue depth). Always-on — it's cheap, and the monitoring plugin's prometheus scrapes it.
@@ -101,8 +105,46 @@ _NINFER_HEALTH_PROBE = [
 ]
 
 
+# The GPU chat service's launcher per catalog `backend:` (scripts/llamacpp/): each turns the rendered
+# LLAMACPP_* env into its engine's own command line.
+GPU_CHAT_LAUNCHERS = {
+    "llama.cpp": "run-llama-server.sh",
+    "ninfer": "run-ninfer-serve.sh",
+    "ninfer-all": "run-ninfer-all-serve.sh",
+}
+
+
+# The smart chat engine (`smart_model:`): its service and the GPU lease job id it is started by (ordo/control/broker.py): the
+# same name, so admitting the lease brings the service up.
+SMART_CHAT_SERVICE = "inference-engine-smart"
+# The rendered .env keys inference-engine-smart reads (as the LLAMACPP_* names its launcher expects).
+SMART_CHAT_ENV = {
+    "LLAMACPP_MODEL": "SMART_LLAMACPP_MODEL",
+    "LLAMACPP_CTX_SIZE": "SMART_LLAMACPP_CTX_SIZE",
+    "LLAMACPP_N_PREDICT": "SMART_LLAMACPP_N_PREDICT",
+    "LLAMACPP_REASONING_BUDGET": "SMART_LLAMACPP_REASONING_BUDGET",
+    "LLAMACPP_EXTRA_ARGS": "SMART_LLAMACPP_EXTRA_ARGS",
+    "LLAMACPP_VISION": "SMART_LLAMACPP_VISION",
+}
+
+
+# Its compose profile: no profile-less `up` starts it. It is also `restart: "no"` and ON_DEMAND_LABEL'd
+# (ordo/render/stack.py), and its launcher refuses to load without its lease (run-on-demand.sh).
+SMART_CHAT_PROFILE = "smart-chat"
+# The proxy in front of both GPU chat engines that swaps the GPU between them (services/gpu-gate/chat_switch.py).
+CHAT_SWITCH_SERVICE = "chat-switch"
+CHAT_SWITCH_PORT = 8080
+CHAT_SWITCH_URL = f"http://{CHAT_SWITCH_SERVICE}:{CHAT_SWITCH_PORT}"
+# Where every chat engine reads its model and launcher: the models volume, and the launchers.
+CHAT_ENGINE_VOLUMES = (
+    "models-gguf:/models:ro",
+    "${BASE_PATH:?BASE_PATH must be set (non-empty)}/scripts/llamacpp:/llamacpp-scripts:ro",
+)
+
+
 def gpu_chat_healthcheck(chat_backend: str) -> dict[str, Any]:
-    probe = _NINFER_HEALTH_PROBE if chat_backend == "ninfer" else _LLAMACPP_HEALTH_PROBE
+    # Both NInfer images have bash and no curl.
+    probe = _NINFER_HEALTH_PROBE if chat_backend in ("ninfer", "ninfer-all") else _LLAMACPP_HEALTH_PROBE
     return {"test": list(probe), "start_period": "240s", "interval": "20s", "timeout": "10s", "retries": 3}
 
 
@@ -253,12 +295,18 @@ LLAMACPP_DERIVED_ENV: tuple[str, ...] = (
 # model-gateway: services/model-gateway/entrypoint.sh, which writes these into the LiteLLM config's
 # model_info (context window, max output, weights names, vision, per-token cost). The CPU and embed
 # model names are `site:` knobs, present only when the operator sets them. GATEWAY_DROP_TOOL_STRICT is
-# the chat model's catalog `gateway: {drop_tool_strict: true}`, present only for such a model.
+# the chat model's catalog `gateway: {drop_tool_strict: true}`, present only for such a model;
+# GATEWAY_GPU_REASONING_EFFORTS its `gateway: {reasoning_efforts: [...]}`, likewise.
 MODEL_GATEWAY_DERIVED_ENV: tuple[str, ...] = (
     "LLAMACPP_CTX_SIZE", "LLAMACPP_N_PREDICT", "LLAMACPP_CPU_CTX", "LLAMACPP_MODEL",
     "LLAMACPP_CPU_MODEL", "LLAMACPP_EMBED_MODEL", "LLAMACPP_IMAGE", "LLAMACPP_MMPROJ",
     "LOCAL_INPUT_COST_PER_TOKEN", "LOCAL_OUTPUT_COST_PER_TOKEN", "GATEWAY_DROP_TOOL_STRICT",
+    "GATEWAY_GPU_REASONING_EFFORTS",
     "LLAMACPP_VISION",  # a ninfer model's vision encoder, absent unless on
+    # The smart chat model (`smart_model:`), absent unless set: local-chat-smart's entry, and the chat-switch
+    # URL both chat models' entries then point at.
+    "GATEWAY_CHAT_SWITCH_URL", "SMART_LLAMACPP_MODEL", "SMART_LLAMACPP_CTX_SIZE", "SMART_LLAMACPP_N_PREDICT",
+    "SMART_LLAMACPP_VISION", "GATEWAY_SMART_DROP_TOOL_STRICT", "GATEWAY_SMART_REASONING_EFFORTS",
 )
 
 
@@ -895,6 +943,77 @@ def _gpu_gate(ps: PluginService, plugin: Plugin, claim: Any, *, net: str, upstre
     return name, s
 
 
+def _smart_chat_engine(*, image: str, backend: str, net: str, primary_gpu_uuid: str,
+                       available_env) -> dict[str, Any]:
+    """inference-engine-smart: the smart chat model's engine, which only the GPU scheduler starts.
+
+    Built like inference-engine-gpu (same models volume, launchers, health probe and GPU pin), but
+    dormant: SMART_CHAT_PROFILE, `restart: "no"` (`ordo apply` treats it as a one-shot job it never
+    starts) and stack.ON_DEMAND_LABEL (ops-controller brings it up when it admits the lease named after
+    it, and stops it when the lease ends). Its entrypoint, run-on-demand.sh, loads the model only while
+    that lease is admitted, so no other start can put it on the card beside the resident model."""
+    environment: dict[str, str] = {
+        name: f"${{{key}?{key} is missing from the rendered .env}}" for name, key in SMART_CHAT_ENV.items()
+        if available_env is None or key in available_env
+    }
+    environment.update({
+        "ORDO_ON_DEMAND_JOB_ID": SMART_CHAT_SERVICE,
+        "ORDO_LEASE_HOST": "ops-controller",
+        "ORDO_LEASE_PORT": "9000",
+        **_pin_env(primary_gpu_uuid),
+    })
+    svc: dict[str, Any] = {
+        "image": image,
+        "restart": "no",
+        "profiles": [SMART_CHAT_PROFILE],
+        "networks": [net],
+        "labels": {stack.ON_DEMAND_LABEL: "true"},
+        "environment": environment,
+        "entrypoint": ["/bin/bash", "/llamacpp-scripts/run-on-demand.sh", GPU_CHAT_LAUNCHERS[backend]],
+        "volumes": list(CHAT_ENGINE_VOLUMES),
+        "healthcheck": gpu_chat_healthcheck(backend),
+        **_gpu_pinned_reservation(primary_gpu_uuid),
+    }
+    # Its launchers are read at start: an edit recreates it (ordo/render/bind_configs.py).
+    bind_configs.add_labels(SMART_CHAT_SERVICE, svc, ["/llamacpp-scripts"])
+    return svc
+
+
+def _chat_switch(*, project: str, net: str, smart_vram_gb: str) -> dict[str, Any]:
+    """chat-switch: model-gateway's way to both GPU chat engines, which swaps the GPU between them.
+
+    Built from the gpu-gate image (the same lease client), it holds the smart engine's lease: taking it
+    evicts the resident engine and starts the smart one (ordo/control/broker.py), releasing it restores
+    the resident one. It reserves no GPU and starts or stops no container itself."""
+    s: dict[str, Any] = {
+        "image": f"{project}/gpu-gate",
+        "restart": "unless-stopped",
+        "networks": [net],
+        "entrypoint": ["python", "/app/chat_switch.py"],
+        "environment": {
+            "SWITCH_RESIDENT_URL": "http://inference-engine-gpu:8080",
+            "SWITCH_SMART_URL": f"http://{SMART_CHAT_SERVICE}:8080",
+            "SWITCH_LISTEN_PORT": str(CHAT_SWITCH_PORT),
+            "OPS_CONTROLLER_URL": "http://ops-controller:9000",
+            # The lease contract (assets/lease-exec.py's vocabulary): the job id is the engine's service,
+            # which is what makes the broker bring it up on admission.
+            "ORDO_LEASE_JOB_ID": SMART_CHAT_SERVICE,
+            "ORDO_LEASE_VRAM_GB": smart_vram_gb,
+            "ORDO_LEASE_KIND": "chat",
+        },
+        "healthcheck": {
+            "test": ["CMD", "python", "-c",
+                     "import urllib.request,sys;"
+                     f"sys.exit(0 if urllib.request.urlopen('http://localhost:{CHAT_SWITCH_PORT}"
+                     "/_chat_switch/health', timeout=5).status == 200 else 1)"],
+            "interval": "30s", "timeout": "10s", "retries": 3, "start_period": "20s",
+        },
+    }
+    # It takes GPU leases from ops-controller; chat_switch.py reads the token with secret_env.read_secret.
+    _add_secret_files(s, [SecretFileRef("OPS_CONTROLLER_TOKEN", "OPS_CONTROLLER_TOKEN_FILE")])
+    return s
+
+
 def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
                    compose_profiles: list[str], agent: str = "hermes",
                    project: str = "ordo",
@@ -914,6 +1033,7 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
                    dashboard: dict[str, Any] | None = None,
                    inference_engine_gpu_image: str | None = None,
                    chat_backend: str = "llama.cpp",
+                   smart_chat: dict[str, str] | None = None,
                    plugin_services: list[tuple[Plugin, PluginService]] | None = None,
                    primary_gpu_uuid: str | None = None,
                    secondary_gpu_uuid: str | None = None,
@@ -979,8 +1099,7 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
     # boots in model-less "router mode" (0 models, no VRAM). GGUF weights + the wrapper are
     # shared-by-path from the V1 tree via ${BASE_PATH} (already rendered into .env), so no copy.
     # The model's catalog `backend` picks the launcher: one GPU chat service, whichever engine runs it.
-    launcher = "run-ninfer-serve.sh" if chat_backend == "ninfer" else "run-llama-server.sh"
-    gpu_chat_svc["entrypoint"] = ["/bin/sh", f"/llamacpp-scripts/{launcher}"]
+    gpu_chat_svc["entrypoint"] = ["/bin/sh", f"/llamacpp-scripts/{GPU_CHAT_LAUNCHERS[chat_backend]}"]
     gpu_chat_svc["volumes"] = [
         # models-gguf NAMED VOLUME, not the old ${BASE_PATH}/models/gguf 9p bind: on
         # 2026-08-07 the 9p mount began wedging GGUF reads deterministically
@@ -989,8 +1108,7 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
         # brain (#143) and comfyui-storage (#156). `ordo fetch` (and `ordo up`, for any
         # file missing) downloads straight into this volume through a helper container
         # (ordo/host/fetch.py); models/gguf is retired from every hot path.
-        "models-gguf:/models:ro",
-        "${BASE_PATH:?BASE_PATH must be set (non-empty)}/scripts/llamacpp:/llamacpp-scripts:ro",
+        *CHAT_ENGINE_VOLUMES,
     ]
     # Its entrypoint script is read at start: an edit recreates it (ordo/render/bind_configs.py).
     bind_configs.add_labels("inference-engine-gpu", gpu_chat_svc, ["/llamacpp-scripts"])
@@ -1043,6 +1161,16 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
         depends_on=agent_depends_on, healthcheck=agent_healthcheck)
     _add_secrets(svcs["agent"], agent_secrets or ())  # after the manifest env, which would replace it
     _add_derived_env(svcs["agent"], agent_derived_env or (), available_env)
+    # The smart chat model's engine (`smart_model:`), started only by its GPU lease, and chat-switch, which
+    # takes that lease. `smart_chat` is {"image", "backend", "vram_gb"}: the catalog model's engine image
+    # and backend, and its footprint on the card.
+    if smart_chat:
+        if not primary_gpu_uuid:
+            raise ValueError("smart_model: the smart chat engine needs the primary GPU's uuid to pin it")
+        svcs[SMART_CHAT_SERVICE] = _smart_chat_engine(
+            image=smart_chat["image"], backend=smart_chat["backend"], net=net,
+            primary_gpu_uuid=primary_gpu_uuid, available_env=available_env)
+        svcs[CHAT_SWITCH_SERVICE] = _chat_switch(project=project, net=net, smart_vram_gb=smart_chat["vram_gb"])
     # optional plugin services, built from the resolved manifests (no hardcoded if-blocks).
     # render() only passes services whose plugin is enabled, so profile-gating already happened;
     # the per-service `profiles:` keeps them dormant until `--profile <p>` is used too.

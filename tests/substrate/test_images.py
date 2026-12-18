@@ -245,7 +245,7 @@ def test_dry_run_builds_and_records_nothing(tmp_path):
 def test_first_party_set_covers_the_substrate_and_manifest_builds():
     for ident in ("ordo/ops-controller", "ordo/model-gateway", "ordo/gpu-gate", "ordo/dashboard",
                   "ordo/agent-hermes", "ordo/rag-ingestion", "ordo/llamacpp-patched",
-                  "ordo/ninfer"):
+                  "ordo/ninfer", "ordo/ninfer-all"):
         assert ident in FIRST_PARTY, ident
 
 
@@ -667,6 +667,56 @@ def test_ninfer_compile_is_capped_and_targets_sm120a():
     assert re.search(r"^ARG NINFER_BUILD_JOBS=\d+$", NINFER_DOCKERFILE, re.M)
     assert '--parallel "${NINFER_BUILD_JOBS}"' in NINFER_DOCKERFILE
     assert "-DCMAKE_CUDA_ARCHITECTURES=120a" in NINFER_DOCKERFILE
+
+
+# --- the NInfer-all engine build (services/ninfer-all) ---
+
+NINFER_ALL_DOCKERFILE = (ROOT / "services" / "ninfer-all" / "Dockerfile").read_text(encoding="utf-8")
+
+
+def test_ordo_build_ninfer_all_names_its_own_context():
+    assert images.select_images(COMPOSE, FIRST_PARTY, ["ninfer-all"]) == ["ordo/ninfer-all"]
+    target = images.build_target("ordo/ninfer-all", FIRST_PARTY["ordo/ninfer-all"], ROOT)
+    assert (target.context, target.dockerfile, target.inputs) == (
+        "services/ninfer-all", "services/ninfer-all/Dockerfile", ("services/ninfer-all", ".gitattributes"))
+
+
+def test_ninfer_all_is_fetched_by_its_full_commit_and_verified():
+    commit = re.search(r"^ARG NINFER_ALL_COMMIT=(\S+)$", NINFER_ALL_DOCKERFILE, re.M).group(1)
+    assert re.fullmatch(r"[0-9a-f]{40}", commit), commit
+    assert 'git fetch -q --depth 1 origin "${NINFER_ALL_COMMIT}"' in NINFER_ALL_DOCKERFILE
+    assert 'test "$(git rev-parse HEAD)" = "${NINFER_ALL_COMMIT}"' in NINFER_ALL_DOCKERFILE
+    assert "COPY . ." not in NINFER_ALL_DOCKERFILE
+
+
+def test_ninfer_all_runs_on_the_host_driver_through_minor_version_compatibility():
+    """The fork refuses to build sm_120a below CUDA 13.1, and the host driver runs CUDA 13.0 at most. The
+    binary then runs only through minor-version compatibility, which a CUDA runtime base image would defeat:
+    its NVIDIA_REQUIRE_CUDA names the newer toolkit and the container refuses to start. So the runtime stage
+    is plain Ubuntu and asks for no more than the driver's 13.0."""
+    bases = [ref.split("@", 1)[0] for ref in _base_images(NINFER_ALL_DOCKERFILE)]
+    assert bases[0].startswith("nvidia/cuda:13.") and "-devel-" in bases[0]
+    assert bases[-1].startswith("ubuntu:")
+    assert 'NVIDIA_REQUIRE_CUDA="cuda>=13.0"' in NINFER_ALL_DOCKERFILE
+
+
+def test_ninfer_all_compile_is_capped_and_targets_sm120a_only():
+    assert re.search(r"^ARG NINFER_BUILD_JOBS=\d+$", NINFER_ALL_DOCKERFILE, re.M)
+    assert 'NINFER_JOBS="${NINFER_BUILD_JOBS}"' in NINFER_ALL_DOCKERFILE
+    assert "NINFER_CUDA_ARCH=120a " in NINFER_ALL_DOCKERFILE
+
+
+def test_ninfer_all_installs_the_cuda_libraries_it_linked_at_their_exact_versions():
+    """NVIDIA's apt repository moves; the runtime must get the cuBLAS the binary was built against."""
+    assert "dpkg-query -W -f '${Version}'" in NINFER_ALL_DOCKERFILE
+    assert "< /tmp/packages.pinned" in NINFER_ALL_DOCKERFILE
+
+
+def test_ninfer_all_puts_the_engine_where_the_launcher_runs_it():
+    """scripts/llamacpp/run-ninfer-all-serve.sh execs /usr/local/bin/ninfer-serve."""
+    launcher = (ROOT / "scripts" / "llamacpp" / "run-ninfer-all-serve.sh").read_text(encoding="utf-8")
+    assert "exec /usr/local/bin/ninfer-serve" in launcher
+    assert "/usr/local/bin/ninfer-serve" in NINFER_ALL_DOCKERFILE
 
 
 def test_a_transient_tag_failure_is_retried(monkeypatch):

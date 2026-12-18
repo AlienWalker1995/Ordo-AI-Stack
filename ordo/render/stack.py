@@ -125,6 +125,22 @@ def profiles_in(doc: dict) -> list[str]:
     return sorted(found)
 
 
+# The label on a service that only the GPU scheduler starts: when ops-controller admits a lease whose job id
+# is the service's name it brings the service up, and when the lease ends it stops it (ordo/control/broker.py).
+# Such a service is also `restart: "no"`, so `ordo apply` treats it as a one-shot job it never starts.
+ON_DEMAND_LABEL = "ordo.on-demand"
+
+
+def on_demand_services(doc: dict) -> set[str]:
+    """The services the rendered compose marks ON_DEMAND_LABEL."""
+    found = set()
+    for name, service in services_of(doc).items():
+        labels = (service or {}).get("labels") or {}
+        if isinstance(labels, dict) and str(labels.get(ON_DEMAND_LABEL, "")).lower() == "true":
+            found.add(name)
+    return found
+
+
 def services_of(doc: dict) -> dict:
     """The rendered compose's `services:` map ({} when it has none)."""
     return doc.get("services") or {}

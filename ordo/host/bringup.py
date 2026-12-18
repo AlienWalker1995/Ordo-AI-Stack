@@ -29,6 +29,7 @@ from ..render.stack import (
     compose_argv,
     is_transient_docker_error,
     load_compose,
+    on_demand_services,
     plan_named,
     profiles_in,
     services_of,
@@ -221,7 +222,15 @@ def bring_up(out_dir: str, project: str, services: Sequence[str], *, whole_stack
         print(f"no such service in the rendered stack: {', '.join(unknown)}", file=sys.stderr)
         return 1
 
-    if whole_stack:
+    # An on-demand service (the smart chat engine) is started only by its GPU lease, never by a
+    # bring-up: a whole-stack up names every other service instead of starting them all.
+    on_demand = on_demand_services(doc)
+    if whole_stack and on_demand:
+        # Named services start even when profiled, so a --core up leaves the profiled ones out here.
+        starts = {name for name, spec in services_of(doc).items()
+                  if name not in on_demand and (with_profiles or not (spec or {}).get("profiles"))}
+        args = ["up", "-d", *sorted(starts)]
+    elif whole_stack:
         args, starts = ["up", "-d"], set(services_of(doc))
     else:
         args, starts = plan_named(doc, services, force_recreate=force_recreate)
@@ -244,6 +253,9 @@ def bring_up(out_dir: str, project: str, services: Sequence[str], *, whole_stack
     # and model files are not needed yet.
     needed = starts if with_profiles or not whole_stack else {
         name for name in starts if not (services_of(doc)[name] or {}).get("profiles")}
+    # An on-demand service's image and model file are made ready by every bring-up, though none starts
+    # it: when its lease is admitted there is nothing left to build or download.
+    needed = set(needed) | on_demand
     if build:
         # Read by module attribute at call time, so tests can replace the build step.
         code = images.ensure_images(compose_dir, doc, sorted(needed), project=project, dry_run=dry_run)

@@ -145,6 +145,10 @@ class Source:
     hardware: Any = "auto"          # "auto" or an explicit hardware spec dict
     tier: str = "auto"
     model: str = "auto"
+    # The smart chat model: a second GPU chat model, served on demand as `local-chat-smart` by
+    # inference-engine-smart and swapped with the resident one by chat-switch (one holds the GPU at a
+    # time). A catalog id of a NInfer model; empty (the default) means none.
+    smart_model: str = ""
     agent: str = "hermes"
     # Control-plane UI (pluggable, like the agent): any `services/<id>/dashboard.yaml`.
     dashboard: str = "dashboard"
@@ -185,6 +189,7 @@ class Source:
             hardware=data.get("hardware", "auto"),
             tier=str(data.get("tier", "auto")),
             model=str(data.get("model", "auto")),
+            smart_model=str(data.get("smart_model") or ""),
             agent=str(data.get("agent", "hermes")),
             dashboard=str(data.get("dashboard", "dashboard")),
             plugins=data.get("plugins", "auto"),

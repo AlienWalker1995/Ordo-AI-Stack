@@ -172,7 +172,16 @@ def test_declared_derived_keys_are_real(rendered):
                                              "plugins": PLUGINS, "site": SITE,
                                              "overrides": {"inference-engine-gpu": {"vision": True}}}),
                            CATALOG, REGISTRY)
-    known = set(rc.env) | set(ninfer_vision.env)
+    # GATEWAY_GPU_REASONING_EFFORTS renders only for a model whose catalog lists its efforts (the Qwen4
+    # entry), and the SMART_* / GATEWAY_SMART_* / GATEWAY_CHAT_SWITCH_URL keys only with a `smart_model:`.
+    with_smart = render(Source.from_dict({"hardware": NINFER_HW, "model": "qwen4-35b-a3b-openuncensored-ninfer",
+                                          "smart_model": "nemochonk-nano-95b-a7b-uncensored-ninfer-all",
+                                          "plugins": PLUGINS, "site": SITE}), CATALOG, REGISTRY)
+    # GATEWAY_SMART_DROP_TOOL_STRICT: a smart model whose catalog entry drops strict tools (Qwen4).
+    strict_smart = render(Source.from_dict({"hardware": NINFER_HW, "model": "nemochonk-nano-95b-a7b-uncensored-ninfer-all",
+                                            "smart_model": "qwen4-35b-a3b-openuncensored-ninfer",
+                                            "plugins": PLUGINS, "site": SITE}), CATALOG, REGISTRY)
+    known = set(rc.env) | set(ninfer_vision.env) | set(with_smart.env) | set(strict_smart.env)
     for where, names in declared.items():
         assert names <= known, f"{where} declares unknown derived keys {sorted(names - known)}"
 

@@ -36,8 +36,11 @@ litellm_key:
   # Hermes on local-chat-gpu with local-chat-cpu as its announced first fallback (brain config)
   # was superseded by the revert of the GPU pin's 503 hook: clients use local-chat and the
   # gateway routes. Without the grants the key returns 403 and the only way onto those models
-  # is an involuntary failover.
-  models: [local-chat, local-chat-gpu, local-embed, local-chat-cpu]
+  # is an involuntary failover. local-chat-fast is local-chat by name (same GPU queue, same CPU
+  # failover); reasoning effort is set by the profile or task, not by the alias. local-chat-smart is
+  # the smart chat model (ordo.yaml `smart_model:`), for tasks routed to it deliberately: it takes the
+  # GPU from the fast model on demand, so a request may wait minutes, and it has no CPU failover.
+  models: [local-chat, local-chat-fast, local-chat-gpu, local-chat-smart, local-embed, local-chat-cpu]
   mcp_servers: all
 
 # ── Runtime wiring (data, mirroring V1's hermes-gateway — see the phase-5.5 parity audit) ──

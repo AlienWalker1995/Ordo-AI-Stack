@@ -7,8 +7,9 @@ Wired in `litellm_config.yaml` as:
 Why: Claude Code (and other Anthropic-API clients) send a `thinking` budget on
 /v1/messages. For a non-Claude target model LiteLLM's Anthropic adapter translates
 that budget into an OpenAI-style `reasoning_effort` ("high"/"medium"/"low"/
-"minimal"). The GPU model's Qwen3.8 chat template on NInfer (re-checked 2026-11-09) only accepts none/low/medium/xhigh, so "high"
-(and "minimal") raise a Jinja `raise_exception` and 400 the whole request.
+"minimal"). A GPU chat template accepts only some of those (each model's catalog
+`gateway: {reasoning_efforts: [...]}` lists them; Qwen4 none/low/medium/high), and any
+other value raises a Jinja `raise_exception` and 400s the whole request.
 
 `additional_drop_params: [reasoning_effort]` does NOT fix it: that filter runs in
 the OpenAI provider's get_optional_params, but the adapter re-injects
@@ -25,6 +26,7 @@ clients (which send no `thinking` param) are unaffected.
 from __future__ import annotations
 
 import logging
+import os
 
 from litellm.integrations.custom_logger import CustomLogger
 
@@ -67,6 +69,53 @@ class ReasoningEffortGate(CustomLogger):
             if len(kept) != len(tools):
                 kwargs["tools"] = kept
         return kwargs
+
+    async def async_pre_call_hook(self, user_api_key_dict, cache, data: dict, call_type):
+        """Every proxy route: keep a client's reasoning_effort for a GPU chat alias only when that alias's
+        model's template accepts it (EFFORT_LISTS). The caller owns the effort; a value the template
+        refuses would 400 the request, so it is dropped and the model's default applies. The CPU fallback
+        entries drop reasoning_effort on their own."""
+        if isinstance(data, dict):
+            accepted = accepted_efforts(str(data.get("model", "")))
+            if accepted is not None:
+                filter_reasoning_effort(data, accepted)
+        return data
+
+
+# The GPU chat aliases (litellm_config.yaml) and the rendered list of the efforts each one's model accepts
+# (the catalog's `gateway: {reasoning_efforts: [...]}`, comma-separated): the resident GPU chat model's,
+# and the smart chat model's (`smart_model:`).
+EFFORT_LISTS = {
+    "local-chat": "GATEWAY_GPU_REASONING_EFFORTS",
+    "local-chat-fast": "GATEWAY_GPU_REASONING_EFFORTS",
+    "local-chat-gpu": "GATEWAY_GPU_REASONING_EFFORTS",
+    "local-chat-smart": "GATEWAY_SMART_REASONING_EFFORTS",
+}
+
+
+def accepted_efforts(model: str) -> frozenset[str] | None:
+    """The reasoning_effort values `model`'s chat template accepts, or None when `model` is not a GPU chat
+    alias. Empty when the model lists none: then entrypoint.sh drops reasoning_effort for it outright. The
+    resident GPU deployment's pin name (entrypoint.sh exports it as GPU_MODEL_NAME, derived from the weights
+    file) is that deployment too, so it reads the GPU list."""
+    variable = EFFORT_LISTS.get(model)
+    if variable is None and model and model == os.environ.get("GPU_MODEL_NAME"):
+        variable = "GATEWAY_GPU_REASONING_EFFORTS"
+    if variable is None:
+        return None
+    raw = os.environ.get(variable, "")
+    return frozenset(value.strip() for value in raw.split(",") if value.strip())
+
+
+def filter_reasoning_effort(data: dict, accepted: frozenset[str]) -> None:
+    """Drop data's reasoning_effort when its value is outside `accepted`."""
+    if "reasoning_effort" not in data:
+        return
+    effort = data["reasoning_effort"]
+    if effort not in accepted:
+        logger.info("dropping reasoning_effort %r for %s: the model accepts %s",
+                    effort, data.get("model"), sorted(accepted) or "none")
+        del data["reasoning_effort"]
 
 
 # Module-level singleton, referenced from litellm_config.yaml (litellm_settings.callbacks).
