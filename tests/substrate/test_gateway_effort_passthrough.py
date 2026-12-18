@@ -111,7 +111,7 @@ def _sh() -> str:
     return path
 
 
-def _run_substitution(tmp_path: Path, extra_env: dict[str, str]) -> subprocess.CompletedProcess:
+def _run_substitution(tmp_path: Path, extra_env: dict[str, str], append: str = "") -> subprocess.CompletedProcess:
     out_path = tmp_path / "config.yaml"
     script = ENTRYPOINT.read_text(encoding="utf-8")
     script = script.replace("/app/config.template.yaml", TEMPLATE.resolve().as_posix())
@@ -123,7 +123,7 @@ def _run_substitution(tmp_path: Path, extra_env: dict[str, str]) -> subprocess.C
     env = {k: v for k, v in os.environ.items() if not k.startswith(("LITELLM_", "GATEWAY_"))}
     env.update({"LITELLM_MASTER_KEY": MASTER_KEY, "LLAMACPP_CTX_SIZE": "131072", "LLAMACPP_CPU_CTX": "131072",
                 "LLAMACPP_MODEL": "NInfer-Test.ninfer", **extra_env})
-    return subprocess.run([_sh()], input=script, env=env, capture_output=True, text=True, timeout=10)
+    return subprocess.run([_sh()], input=script + append, env=env, capture_output=True, text=True, timeout=10)
 
 
 def _gpu_drops(tmp_path: Path, extra_env: dict[str, str]) -> dict[str, list]:
@@ -168,6 +168,16 @@ def test_a_malformed_effort_list_refuses_to_start(tmp_path):
 def test_the_entrypoints_allowlist_is_the_catalogs():
     from ordo.render.catalog import REASONING_EFFORTS
     assert f"    {'|'.join(REASONING_EFFORTS)}) ;;" in ENTRYPOINT.read_text(encoding="utf-8")
+
+
+def test_the_entrypoint_exports_the_pin_name_for_the_gate(tmp_path):
+    """The pin entry carries the GPU entries' allowed_openai_params, so reasoning_effort_gate must filter
+    its requests too - and it reads the rendered pin name from the environment, which the entrypoint has
+    to EXPORT for the callback process: the probe runs a child shell, which sees the exported environment
+    and nothing else."""
+    result = _run_substitution(tmp_path, {}, append="\nsh -c 'echo \"PIN=${GPU_MODEL_NAME}\"'\n")
+    assert result.returncode == 0, result.stderr
+    assert "PIN=ninfer-test" in result.stdout   # LLAMACPP_MODEL=NInfer-Test.ninfer, .ninfer stripped
 
 
 # --- the hook, without litellm ---------------------------------------------------------------------------
@@ -381,6 +391,14 @@ def test_the_callers_accepted_effort_reaches_the_server(gateway, model):
 def test_an_effort_the_model_refuses_never_reaches_the_server(gateway):
     proxy, stub = gateway
     assert "reasoning_effort" not in _received(stub, _send(proxy, "local-chat", client_effort="max"))
+
+
+@pytest.mark.docker
+def test_the_pin_name_gets_the_same_filtering_as_the_aliases(gateway):
+    """A caller using the deployment-derived pin name directly (its entry carries allowed_openai_params
+    too) gets the same per-model filtering: the refused effort never reaches the engine."""
+    proxy, stub = gateway
+    assert "reasoning_effort" not in _received(stub, _send(proxy, "ninfer-test", client_effort="max"))
 
 
 @pytest.mark.docker

@@ -36,6 +36,8 @@ class StubEngine:
 
     def __init__(self, name: str, up: bool):
         self.name, self.up = name, up
+        # When set past now, /health answers 503 until then: an engine still loading its model.
+        self.loading_until = 0.0
         self.answered: list[str] = []
         self.started: list[float] = []
         self.seconds = 0.0
@@ -44,7 +46,8 @@ class StubEngine:
         app = web.Application()
 
         async def health(_request):
-            return web.json_response({"ok": self.up}, status=200 if self.up else 503)
+            ok = self.up and time.monotonic() >= self.loading_until
+            return web.json_response({"ok": ok}, status=200 if ok else 503)
 
         async def chat(request):
             if not self.up:
@@ -81,6 +84,7 @@ class StubOps:
         self.down = False   # ops-controller stopped or being recreated: every call fails
         self.filed: list[float] = []
         self.released: list[float] = []   # completions that ended an admitted lease (not startup cleanup)
+        self.beats: list[float] = []      # heartbeats, so a test can prove the lease is renewed
         self.running = False
 
     def _admit(self):
@@ -128,6 +132,7 @@ class StubOps:
             return web.json_response({"running": [], "rejected": []})
 
         async def heartbeat(_request):
+            self.beats.append(time.monotonic())
             return web.json_response(self._sched())
 
         async def status(_request):
@@ -384,6 +389,19 @@ async def test_an_ops_controller_outage_does_not_hold_resident_requests(harness)
         await _until(lambda: ops.released)              # the release was retried
         await _until(lambda: resident.up)
         assert await _chat(s, url, "resident", "r2") == (200, {"model": "resident", "id": "r2"})
+
+
+@pytest.mark.asyncio
+async def test_the_lease_is_heartbeated_while_the_engine_loads(harness):
+    """The step loop parks for the whole swap (_step returns early while swapping), so a slow engine
+    load inside the readiness wait must renew the held lease itself: heartbeats land while the engine
+    loads, instead of the lease running out unattended."""
+    url, app, _, smart, ops = await harness(ORDO_LEASE_HEARTBEAT_S="0.2")
+    smart.loading_until = time.monotonic() + 3.0   # /health answers 503 until then (the load runs long)
+    async with aiohttp.ClientSession() as s:
+        assert await _chat(s, url, "smart", "s1") == (200, {"model": "smart", "id": "s1"})
+    assert ops.beats, "the lease was never renewed while the engine loaded"
+    assert ops.beats[0] < smart.loading_until      # ... and not only after the engine answered
 
 
 def test_config_refuses_to_start_incomplete(monkeypatch):
