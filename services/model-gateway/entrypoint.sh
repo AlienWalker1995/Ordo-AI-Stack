@@ -53,6 +53,8 @@ LOCAL_OUTPUT_COST_PER_TOKEN="${LOCAL_OUTPUT_COST_PER_TOKEN:-0}"
 # hardcodes a model generation. `local-chat`/`local-embed` stay stable by contract.
 # The pin alias is the weights file without its extension: a GGUF, or a NInfer .ninfer artifact.
 GPU_MODEL_NAME="$(basename "${GPU_WEIGHTS}" | sed -e 's/\.gguf$//' -e 's/\.ninfer$//' | tr '[:upper:]' '[:lower:]')"
+# reasoning_effort_gate filters the pin name like local-chat: it reads the name from the environment.
+export GPU_MODEL_NAME
 CPU_MODEL_NAME="$(basename "${CPU_WEIGHTS}" .gguf | tr '[:upper:]' '[:lower:]')-cpu"
 
 # Vision support is a fact about the deployment (is an mmproj loaded?), not the template.

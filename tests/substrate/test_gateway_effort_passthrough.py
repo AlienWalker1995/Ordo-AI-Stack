@@ -233,6 +233,18 @@ def test_each_alias_reads_its_own_models_list(gate, monkeypatch, model, variable
     assert ("reasoning_effort" in data) == (variable == "GATEWAY_SMART_REASONING_EFFORTS")
 
 
+def test_the_resident_pin_name_reads_the_gpu_list(gate, monkeypatch):
+    """The deployment-derived pin (entrypoint.sh GPU_MODEL_NAME, e.g. the weights file's name) is the same
+    GPU deployment as local-chat, so it is filtered the same way."""
+    monkeypatch.setenv("GATEWAY_GPU_REASONING_EFFORTS", "none,low,medium,high")
+    monkeypatch.setenv("GPU_MODEL_NAME", "qwen4_35b_a3b_openuncensored")
+    assert gate.accepted_efforts("qwen4_35b_a3b_openuncensored") == frozenset({"none", "low", "medium", "high"})
+    hook = gate.ReasoningEffortGate()
+    data = asyncio.run(hook.async_pre_call_hook(
+        None, None, {"model": "qwen4_35b_a3b_openuncensored", "reasoning_effort": "max"}, "acompletion"))
+    assert "reasoning_effort" not in data
+
+
 def test_the_hook_reads_the_rendered_list(gate, monkeypatch):
     monkeypatch.setenv("GATEWAY_GPU_REASONING_EFFORTS", "none, low")
     hook = gate.ReasoningEffortGate()

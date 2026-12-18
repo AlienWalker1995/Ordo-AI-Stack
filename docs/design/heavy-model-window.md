@@ -65,6 +65,10 @@ The gateway effort tiers built earlier on this branch are removed.
   - while the scheduler has queued the smart lease behind other work (a render, which has evicted the
     resident), resident requests get an immediate 503 so the gateway's CPU failover serves them, as
     during any render. An immediate admission (the usual case) does not trigger this;
+  - ops-controller unreachable while the smart model holds the card (stopped or being recreated):
+    a resident request is forwarded at once and fails over to the CPU model, as no chat request may
+    need ops-controller to complete; the release is retried until it lands, then the resident returns.
+    The lease is heartbeated while an engine loads, too;
   - when something else evicted the resident engine, resident requests are forwarded, fail fast
     against the stopped engine, and fail over to the CPU model, as without the switch.
 - **Lease client:** the switch imports the gpu-gate's `Residency` (acquire with withdraw-on-timeout,

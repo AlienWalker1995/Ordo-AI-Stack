@@ -114,6 +114,24 @@ class SmartLease(Residency):
     resident model; requests that were in flight died with the previous process)."""
 
     queued = False   # the scheduler's last answer to this acquire: filed, not admitted (other work first)
+    # A release ops-controller was not told about (it was unreachable): the switch retries it, so the smart
+    # engine does not sit idle on the card until the lease's TTL.
+    unreleased = False
+
+    async def release(self, *, reason: str) -> bool:
+        told = await super().release(reason=reason)
+        if not told:
+            self.unreleased = True
+        return told
+
+    async def retry_release(self) -> None:
+        try:
+            await self._ops("POST", "/jobs/complete", {"id": self.cfg.job_id})
+        except (TimeoutError, aiohttp.ClientError, OSError, ValueError) as e:
+            LOG.warning("release retry failed: %s", e)
+            return
+        self.unreleased = False
+        LOG.info("residency RELEASED on retry")
 
     async def upstream_busy(self) -> bool | None:
         return False
@@ -208,12 +226,14 @@ class Switch:
             return
         now = time.monotonic()
         other = _other(self.active)
-        if self.lease.held and now - self.lease._last_heartbeat >= self.cfg.heartbeat_seconds:
-            await self.lease.heartbeat()
-            self.lease._last_heartbeat = now
+        await self._heartbeat_if_due()
+        if self.lease.unreleased and not self.lease.held and now - self.last_queue_check >= self.cfg.queue_poll_seconds:
+            self.last_queue_check = now
+            await self.lease.retry_release()
         if (self.active == SMART and self.lease.held and not self.draining
                 and now - self.last_queue_check >= self.cfg.queue_poll_seconds):
             self.last_queue_check = now
+            # Unreadable (None): keep the GPU rather than guess, and check again at the next poll.
             queued = await self._other_gpu_work_queued()
             if queued:
                 self.stats["yielded_to_gpu_work"] += 1
@@ -294,7 +314,15 @@ class Switch:
         return False
 
     async def _bring_back_resident(self) -> bool:
-        await self.lease.release(reason="requests waiting for the resident model, or the smart model idle")
+        told = await self.lease.release(reason="requests waiting for the resident model, or the smart model idle")
+        if not told:
+            # ops-controller is unreachable, so the resident engine will not be restored until it returns:
+            # forward at once (requests fail over to the CPU model) and retry the release from the loop.
+            async with self.changed:
+                self.active = RESIDENT
+                self.changed.notify_all()
+            await self._set_ready()
+            return False
         return await self._resume_resident()
 
     async def _resume_resident(self) -> bool:
@@ -331,25 +359,35 @@ class Switch:
                 self.failed[model] = reason
             self.changed.notify_all()
 
-    async def _other_gpu_work_queued(self) -> list[str]:
-        """The ids of the jobs ops-controller has queued, other than the smart lease. Empty when it cannot be
-        read: the switch keeps the GPU rather than guess, and checks again at the next poll."""
+    async def _heartbeat_if_due(self) -> None:
+        if self.lease.held and time.monotonic() - self.lease._last_heartbeat >= self.cfg.heartbeat_seconds:
+            await self.lease.heartbeat()
+            self.lease._last_heartbeat = time.monotonic()
+
+    async def _other_gpu_work_queued(self) -> list[str] | None:
+        """The ids of the jobs ops-controller has queued, other than the smart lease; None when the queue
+        cannot be read."""
         try:
             status = self.lease._gpu(await self.lease._ops("GET", "/status"))
         except (TimeoutError, aiohttp.ClientError, OSError, ValueError) as e:
             LOG.warning("could not read the scheduler queue: %s", e)
-            return []
+            return None
         return [job.get("id", "?") for job in status.get("queued") or [] if job.get("id") != self.cfg.job_id]
 
     async def _wait_ready(self, model: str) -> bool:
         deadline = time.monotonic() + self.cfg.ready_timeout_seconds
         url = self.cfg.urls[model] + "/health"
         while time.monotonic() < deadline:
-            if model == RESIDENT and await self._other_gpu_work_queued():
-                # ops-controller restores the resident engine only once its queue is empty: forward now, so
-                # resident requests fail over to the CPU model while that work runs.
-                LOG.info("other GPU work holds the card: the resident engine returns after it")
-                return False
+            # The lease is renewed while the smart engine loads, whatever the two timeouts are.
+            await self._heartbeat_if_due()
+            if model == RESIDENT:
+                queued = await self._other_gpu_work_queued()
+                if queued is None or queued:
+                    # ops-controller restores the resident engine only once its queue is empty, and not at all
+                    # while it is unreachable: forward now, so resident requests fail over to the CPU model.
+                    LOG.info("the resident engine returns only after %s: forwarding its requests now",
+                             "other GPU work" if queued else "ops-controller is reachable again")
+                    return False
             try:
                 async with self.session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as r:
                     if r.status == 200:

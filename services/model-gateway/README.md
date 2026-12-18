@@ -10,6 +10,10 @@ entrypoint that templates the config placeholders at startup.
 | id | mode | backend | notes |
 |----|------|---------|-------|
 | `local-chat` | chat | `inference-engine-gpu` (GPU) | Canonical auto-routing alias; fails over to the CPU pin on GPU eviction. |
+| `local-chat-fast` | chat | `inference-engine-gpu` (GPU) | The GPU chat model by name: exactly `local-chat`, with the same CPU failover. |
+| `local-chat-gpu` | chat | `inference-engine-gpu` (GPU) | Stable pin of the GPU deployment: no CPU failover. |
+| `local-chat-smart` | chat | `inference-engine-smart` (GPU, through `chat-switch`) | The smart chat model (`ordo.yaml` `smart_model:`), served only when one is rendered. It takes the GPU from the resident model on demand; no CPU failover. |
+| `local-chat-cpu` | chat | `inference-engine-cpu` | Stable pin of the CPU deployment. |
 | *\<gpu model\>* | chat | `inference-engine-gpu` (GPU) | Explicit pin of the GPU deployment - no failover. Name derived from `LLAMACPP_MODEL` (basename, lowercased; e.g. `qwen3.8-27b-q6_k`). |
 | *\<cpu model\>*`-cpu` | chat | `inference-engine-cpu` | Load-on-demand CPU fallback (unloads its model after 10 idle minutes; opt-in `cpu-fallback` profile). Name derived from `LLAMACPP_CPU_MODEL`. |
 | `local-embed` | embedding | `inference-engine-embed` | EmbeddingGemma 2, 768-dim, ctx 8192. |
@@ -23,8 +27,10 @@ as before this existed.
 
 The two pin-alias names are **derived at startup from the deployed GGUF filenames** - a
 model swap renames them automatically, so nothing version-named is hardcoded in the config.
-Only `local-chat` and `local-embed` are stable ids; anything that must survive a model swap
-should use those.
+The aliases (`local-chat`, `local-chat-fast`, `local-chat-gpu`, `local-chat-smart`,
+`local-chat-cpu`, `local-embed`) are stable ids; anything that must survive a model swap should
+use those. With `smart_model:` set, every GPU chat entry calls `chat-switch` (`/resident/...` or
+`/smart/...`) instead of the engine, and the switch swaps the GPU between the two models.
 
 Every entry carries a fully populated `model_info` block (mode, context window, output cap,
 capability flags, description, backing GGUF) - that block IS the gateway's model

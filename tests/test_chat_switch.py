@@ -78,6 +78,7 @@ class StubOps:
         # Another job (a render) queued: the scheduler admits nothing else and restores no resident until
         # the test clears it.
         self.other_queued = False
+        self.down = False   # ops-controller stopped or being recreated: every call fails
         self.filed: list[float] = []
         self.released: list[float] = []   # completions that ended an admitted lease (not startup cleanup)
         self.running = False
@@ -101,6 +102,8 @@ class StubOps:
     def app(self):
         @web.middleware
         async def require_token(request, handler):
+            if self.down:
+                return web.json_response({"error": "ops-controller down"}, status=503)
             if request.headers.get("Authorization") != f"Bearer {OPS_TOKEN}":
                 return web.json_response({"error": "bad token"}, status=401)
             return await handler(request)
@@ -360,6 +363,27 @@ async def test_queued_gpu_work_takes_the_card_after_the_smart_answer_in_progress
         ops.other_queued = False                                   # the render ends
         assert await later == (200, {"model": "smart", "id": "s2"})
     assert len(ops.filed) == 2
+
+
+@pytest.mark.asyncio
+async def test_an_ops_controller_outage_does_not_hold_resident_requests(harness):
+    """Canonically no chat request needs ops-controller to complete. With the smart model on the card and
+    ops-controller down, a resident request is forwarded at once (it fails over to the CPU model, as with the
+    engine stopped) instead of waiting out the ready timeout; the release is retried until it lands, and
+    the resident model then serves again."""
+    url, app, resident, smart, ops = await harness()
+    async with aiohttp.ClientSession() as s:
+        await _chat(s, url, "smart", "s0")
+        ops.down = True
+        started = time.monotonic()
+        status, _ = await _chat(s, url, "resident", "r1")
+        assert status in (502, 503)                    # the stopped engine: the gateway fails over
+        assert time.monotonic() - started < 2.0         # not the 5 s ready timeout
+        assert ops.released == []
+        ops.down = False
+        await _until(lambda: ops.released)              # the release was retried
+        await _until(lambda: resident.up)
+        assert await _chat(s, url, "resident", "r2") == (200, {"model": "resident", "id": "r2"})
 
 
 def test_config_refuses_to_start_incomplete(monkeypatch):

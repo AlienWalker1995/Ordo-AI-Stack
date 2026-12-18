@@ -7,8 +7,9 @@ Wired in `litellm_config.yaml` as:
 Why: Claude Code (and other Anthropic-API clients) send a `thinking` budget on
 /v1/messages. For a non-Claude target model LiteLLM's Anthropic adapter translates
 that budget into an OpenAI-style `reasoning_effort` ("high"/"medium"/"low"/
-"minimal"). The GPU model's Qwen3.8 chat template on NInfer (re-checked 2026-11-09) only accepts none/low/medium/xhigh, so "high"
-(and "minimal") raise a Jinja `raise_exception` and 400 the whole request.
+"minimal"). A GPU chat template accepts only some of those (each model's catalog
+`gateway: {reasoning_efforts: [...]}` lists them; Qwen4 none/low/medium/high), and any
+other value raises a Jinja `raise_exception` and 400s the whole request.
 
 `additional_drop_params: [reasoning_effort]` does NOT fix it: that filter runs in
 the OpenAI provider's get_optional_params, but the adapter re-injects
@@ -94,8 +95,12 @@ EFFORT_LISTS = {
 
 def accepted_efforts(model: str) -> frozenset[str] | None:
     """The reasoning_effort values `model`'s chat template accepts, or None when `model` is not a GPU chat
-    alias. Empty when the model lists none: then entrypoint.sh drops reasoning_effort for it outright."""
+    alias. Empty when the model lists none: then entrypoint.sh drops reasoning_effort for it outright. The
+    resident GPU deployment's pin name (entrypoint.sh exports it as GPU_MODEL_NAME, derived from the weights
+    file) is that deployment too, so it reads the GPU list."""
     variable = EFFORT_LISTS.get(model)
+    if variable is None and model and model == os.environ.get("GPU_MODEL_NAME"):
+        variable = "GATEWAY_GPU_REASONING_EFFORTS"
     if variable is None:
         return None
     raw = os.environ.get(variable, "")
