@@ -20,7 +20,9 @@ model_list:
       # when `model` equals its id (scripts/llamacpp/run-ninfer-serve.sh sets it to the file), and
       # llama.cpp ignores the field, so one value routes either engine.
       model: "openai/__GPU_WEIGHTS__"
-      api_base: "http://inference-engine-gpu:8080/v1"
+      # inference-engine-gpu, or chat-switch's /resident path when a smart chat model shares the GPU
+      # (entrypoint.sh): the switch then decides when each model holds the card.
+      api_base: "__GPU_API_BASE__"
       api_key: "local"
       timeout: 1800
       stream_timeout: 1800
@@ -31,6 +33,7 @@ model_list:
       # refuses strict tools (gateway.drop_tool_strict), else []. LiteLLM applies nested paths in
       # get_optional_params (litellm/utils.py, litellm_core_utils/dot_notation_indexing.py).
       additional_drop_params: __GPU_ADDITIONAL_DROP_PARAMS__
+      allowed_openai_params: __GPU_ALLOWED_OPENAI_PARAMS__
     model_info:
       # Health probes are not traffic: keep them out of the logging callbacks (Langfuse). Only the
       # health-check path merges health_check_params into the probe request
@@ -69,7 +72,7 @@ model_list:
   - model_name: "__GPU_MODEL_NAME__"
     litellm_params:
       model: "openai/__GPU_WEIGHTS__"
-      api_base: "http://inference-engine-gpu:8080/v1"
+      api_base: "__GPU_API_BASE__"
       api_key: "local"
       timeout: 1800
       stream_timeout: 1800
@@ -77,6 +80,7 @@ model_list:
       output_cost_per_token: __LOCAL_OUTPUT_COST_PER_TOKEN__
       # Same backend as local-chat, same drops.
       additional_drop_params: __GPU_ADDITIONAL_DROP_PARAMS__
+      allowed_openai_params: __GPU_ALLOWED_OPENAI_PARAMS__
     model_info:
       # Probes skip the logging callbacks; see the local-chat entry.
       health_check_params: {"no-log": true}
@@ -108,7 +112,7 @@ model_list:
   - model_name: "local-chat-gpu"
     litellm_params:
       model: "openai/__GPU_WEIGHTS__"
-      api_base: "http://inference-engine-gpu:8080/v1"
+      api_base: "__GPU_API_BASE__"
       api_key: "local"
       timeout: 1800
       stream_timeout: 1800
@@ -116,6 +120,7 @@ model_list:
       output_cost_per_token: __LOCAL_OUTPUT_COST_PER_TOKEN__
       # Same backend as local-chat, same drops.
       additional_drop_params: __GPU_ADDITIONAL_DROP_PARAMS__
+      allowed_openai_params: __GPU_ALLOWED_OPENAI_PARAMS__
     model_info:
       # Probes skip the logging callbacks; see the local-chat entry.
       health_check_params: {"no-log": true}
@@ -137,6 +142,76 @@ model_list:
         exact GGUF; supports_vision reflects whether an mmproj is loaded on the GPU server.
       weights_file: __GPU_WEIGHTS__
       served_by: inference-engine-gpu (__GPU_IMAGE__, RTX 5090)
+
+  # The fast chat model by name: the GPU chat model, exactly as local-chat (same server, queue, drops and
+  # CPU failover), so a caller can say which of the local chat models it wants. Reasoning effort is the
+  # caller's (reasoning_effort_gate passes through the values the model accepts).
+  - model_name: "local-chat-fast"
+    litellm_params:
+      model: "openai/__GPU_WEIGHTS__"
+      api_base: "__GPU_API_BASE__"
+      api_key: "local"
+      timeout: 1800
+      stream_timeout: 1800
+      input_cost_per_token: __LOCAL_INPUT_COST_PER_TOKEN__
+      output_cost_per_token: __LOCAL_OUTPUT_COST_PER_TOKEN__
+      additional_drop_params: __GPU_ADDITIONAL_DROP_PARAMS__
+      allowed_openai_params: __GPU_ALLOWED_OPENAI_PARAMS__
+    model_info:
+      health_check_params: {"no-log": true}
+      mode: chat
+      max_input_tokens: __CTX_SIZE__
+      max_output_tokens: __N_PREDICT__
+      input_cost_per_token: __LOCAL_INPUT_COST_PER_TOKEN__
+      output_cost_per_token: __LOCAL_OUTPUT_COST_PER_TOKEN__
+      supports_system_messages: true
+      supports_function_calling: true
+      supports_tool_choice: true
+      supports_response_schema: true
+      supports_vision: __GPU_SUPPORTS_VISION__
+      supports_reasoning: true
+      description: >-
+        The fast local chat model (the GPU chat model, the same as local-chat): quick answers,
+        agent and tool work, email and kanban. Fails over to the CPU model while the GPU is
+        evicted or down.
+      weights_file: __GPU_WEIGHTS__
+      served_by: inference-engine-gpu (__GPU_IMAGE__, RTX 5090)
+
+  # The smart chat model (ordo.yaml `smart_model:`): the larger model for hard, slow work. It shares the GPU
+  # with the resident chat model through chat-switch, which swaps them: a request waits while the switch
+  # hands it the GPU (minutes when the resident model is busy). No CPU failover: an answer from a smaller
+  # model is not what the caller asked for. The entrypoint removes this entry when no smart model is
+  # rendered (GATEWAY_CHAT_SWITCH_URL unset).
+  - model_name: "local-chat-smart"
+    litellm_params:
+      model: "openai/__SMART_WEIGHTS__"
+      api_base: "__SMART_API_BASE__"
+      api_key: "local"
+      timeout: 3600
+      stream_timeout: 3600
+      input_cost_per_token: __LOCAL_INPUT_COST_PER_TOKEN__
+      output_cost_per_token: __LOCAL_OUTPUT_COST_PER_TOKEN__
+      additional_drop_params: __SMART_ADDITIONAL_DROP_PARAMS__
+      allowed_openai_params: __SMART_ALLOWED_OPENAI_PARAMS__
+    model_info:
+      health_check_params: {"no-log": true}
+      mode: chat
+      max_input_tokens: __SMART_CTX_SIZE__
+      max_output_tokens: __SMART_N_PREDICT__
+      input_cost_per_token: __LOCAL_INPUT_COST_PER_TOKEN__
+      output_cost_per_token: __LOCAL_OUTPUT_COST_PER_TOKEN__
+      supports_system_messages: true
+      supports_function_calling: true
+      supports_tool_choice: true
+      supports_response_schema: true
+      supports_vision: __SMART_SUPPORTS_VISION__
+      supports_reasoning: true
+      description: >-
+        The smart local chat model: hard reasoning, long documents and review work. It takes the GPU
+        from the fast model on demand, so the first request after a while waits for the swap (and for
+        answers the fast model is finishing). No CPU failover: it waits for the GPU instead.
+      weights_file: __SMART_WEIGHTS__
+      served_by: inference-engine-smart (through chat-switch, RTX 5090)
 
   - model_name: "__CPU_MODEL_NAME__"
     litellm_params:
@@ -280,9 +355,9 @@ router_settings:
   # (render lease, engine down, bad request, 5xx, mid-stream drop) fails over to
   # the CPU model, so no local-chat workload is ever lost to a GPU failure.
   # gpu_lease_fallback_gate (litellm_settings.callbacks) logs the lease state on each hop.
-  # Only local-chat fails over: the stable pins (local-chat-gpu, local-chat-cpu) are deliberate
-  # and must error when their own backend is down, not silently reroute.
-  fallbacks: [{"local-chat": ["__CPU_MODEL_NAME__"]}]
+  # local-chat and its effort tiers fail over: the stable pins (local-chat-gpu, local-chat-cpu) are
+  # deliberate and must error when their own backend is down, not silently reroute.
+  fallbacks: [{"local-chat": ["__CPU_MODEL_NAME__"]}, {"local-chat-fast": ["__CPU_MODEL_NAME__"]}]
   # Must exceed health_check_interval (60 s) so the embed probe's cadence stays inside the
   # cooldown window: a failing inference-engine-embed gets re-probed while still in cooldown.
   # Its probe result goes to the health-state cache (stale after ~10 min by default), not the

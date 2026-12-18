@@ -87,7 +87,8 @@ def test_full_render_declares_hermes_and_open_webui_keys(tmp_path):
     # parallel with GPU work. Hermes itself uses local-chat and leaves the routing to the
     # gateway; the 2026-10-16 decision to run it on the GPU pin with the CPU pin as its
     # announced first fallback was superseded by the revert of the GPU pin's 503 hook.
-    assert by_env["LITELLM_KEY_HERMES"]["models"] == ["local-chat", "local-chat-gpu", "local-embed", "local-chat-cpu"]
+    assert by_env["LITELLM_KEY_HERMES"]["models"] == ["local-chat", "local-chat-fast", "local-chat-gpu", "local-chat-smart", "local-embed",
+                                                       "local-chat-cpu"]
     assert by_env["LITELLM_KEY_OPEN_WEBUI"]["mcp_servers"] == []
     # ComfyUI runs third-party custom nodes that can read this key: chat only, no embeddings, no MCP.
     assert by_env["LITELLM_KEY_COMFYUI"]["models"] == ["local-chat"]

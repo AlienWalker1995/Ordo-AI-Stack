@@ -60,13 +60,14 @@ def test_lease_is_open_without_a_token(tmp_path):
 def test_not_evicted_and_chat_up(tmp_path):
     plane = _plane(tmp_path, Scheduler(32))
     _probe_answering(plane, True)
-    assert plane.lease_state() == {"evicted_residents": [], "gpu_chat_up": True}
+    assert plane.lease_state() == {"evicted_residents": [], "gpu_chat_up": True, "running_jobs": []}
 
 
 def test_evicted_resident_is_listed(tmp_path):
     plane = _plane(tmp_path, _evicting_scheduler())
     _probe_answering(plane, False)
-    assert plane.lease_state() == {"evicted_residents": ["inference-engine-gpu"], "gpu_chat_up": False}
+    assert plane.lease_state() == {"evicted_residents": ["inference-engine-gpu"], "gpu_chat_up": False,
+                                  "running_jobs": ["gate-comfyui"]}
 
 
 def test_chat_up_is_null_before_the_first_probe_and_when_unconfigured(tmp_path):
@@ -78,7 +79,8 @@ def test_lease_served_over_http_matches_the_state(tmp_path):
     plane = _plane(tmp_path, _evicting_scheduler())
     _probe_answering(plane, True)
     body = TestClient(plane.app(auth_token=TOKEN)).get("/lease").json()
-    assert body == {"evicted_residents": ["inference-engine-gpu"], "gpu_chat_up": True}
+    assert body == {"evicted_residents": ["inference-engine-gpu"], "gpu_chat_up": True,
+                    "running_jobs": ["gate-comfyui"]}
 
 
 def test_lease_answers_in_milliseconds_with_a_hung_chat_engine(tmp_path):

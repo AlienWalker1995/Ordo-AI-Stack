@@ -66,16 +66,67 @@ fi
 # The chat model's catalog `gateway: {drop_tool_strict: true}` (rendered only for such a model): LiteLLM
 # removes `strict` from every tool definition before the request reaches the GPU chat server, which
 # refuses strict tools. Anything but "true" or unset is a render/manual-edit error: refuse to start.
-# reasoning_effort is also dropped on the OpenAI /v1/chat/completions path (the Anthropic
-# /v1/messages path is handled by the reasoning_effort_gate callback): LiteLLM maps an
-# Anthropic `thinking` budget to an OpenAI-style reasoning_effort ("high"/"minimal"/...), but
-# the GPU model's Qwen3.8 chat template on NInfer (re-checked 2026-11-09) only accepts none/low/medium/xhigh, so "high"/"minimal"/"max" raise a Jinja
-# exception and 400 the request. Dropping the field lets the backend use its own default.
-case "${GATEWAY_DROP_TOOL_STRICT:-}" in
-  true) GPU_ADDITIONAL_DROP_PARAMS='["tools[*].function.strict", "reasoning_effort"]' ;;
-  "") GPU_ADDITIONAL_DROP_PARAMS='["reasoning_effort"]' ;;
-  *) echo "GATEWAY_DROP_TOOL_STRICT must be 'true' or unset, not '${GATEWAY_DROP_TOOL_STRICT}'" >&2; exit 1 ;;
-esac
+# reasoning_effort on the OpenAI /v1/chat/completions path (the Anthropic /v1/messages path is handled by
+# the reasoning_effort_gate callback, which never sends one): the caller owns the effort, but a value the
+# GPU model's chat template does not accept raises a Jinja exception and 400s the request. The chat model's
+# catalog `gateway: {reasoning_efforts: [...]}` (GATEWAY_GPU_REASONING_EFFORTS, comma-separated, rendered
+# only when set) lists the values it accepts: then reasoning_effort stays out of additional_drop_params and
+# reasoning_effort_gate drops only the other values. Unset: every client effort is dropped here and the
+# backend uses its own default. LiteLLM's drop_params also removes reasoning_effort for a model name it does
+# not know as a reasoning model (every local one), so the GPU entries list it in allowed_openai_params
+# when the model accepts efforts. The allowlist is ordo/render/catalog.py REASONING_EFFORTS; anything else is
+# a render or manual-edit error.
+# The same two options for the smart chat model (GATEWAY_SMART_*), when one is rendered.
+check_efforts() {  # <variable name> <comma-separated efforts>
+  for effort in $(printf '%s' "$2" | tr ',' ' '); do
+    case "${effort}" in
+      none|minimal|low|medium|high|xhigh|max) ;;
+      *) echo "$1 holds '${effort}', not one of none, minimal, low, medium, high, xhigh, max" >&2; exit 1 ;;
+    esac
+  done
+}
+check_drop_tool_strict() {  # <variable name> <value>
+  case "$2" in
+    true|"") ;;
+    *) echo "$1 must be 'true' or unset, not '$2'" >&2; exit 1 ;;
+  esac
+}
+allowed_openai_params() {  # <efforts>
+  if [ -n "$1" ]; then echo '["reasoning_effort"]'; else echo '[]'; fi
+}
+additional_drop_params() {  # <drop_tool_strict> <efforts>
+  case "$1:${2:+keep-effort}" in
+    true:keep-effort) echo '["tools[*].function.strict"]' ;;
+    true:)            echo '["tools[*].function.strict", "reasoning_effort"]' ;;
+    :keep-effort)     echo '[]' ;;
+    :)                echo '["reasoning_effort"]' ;;
+  esac
+}
+check_efforts GATEWAY_GPU_REASONING_EFFORTS "${GATEWAY_GPU_REASONING_EFFORTS:-}"
+check_drop_tool_strict GATEWAY_DROP_TOOL_STRICT "${GATEWAY_DROP_TOOL_STRICT:-}"
+GPU_ALLOWED_OPENAI_PARAMS="$(allowed_openai_params "${GATEWAY_GPU_REASONING_EFFORTS:-}")"
+GPU_ADDITIONAL_DROP_PARAMS="$(additional_drop_params "${GATEWAY_DROP_TOOL_STRICT:-}" "${GATEWAY_GPU_REASONING_EFFORTS:-}")"
+
+# The smart chat model (ordo.yaml `smart_model:`), rendered with GATEWAY_CHAT_SWITCH_URL: both GPU chat
+# models are then reached through chat-switch, which swaps the GPU between them, and local-chat-smart is
+# served. Without one the GPU chat entries call the engine directly and local-chat-smart is removed below.
+if [ -n "${GATEWAY_CHAT_SWITCH_URL:-}" ]; then
+  GPU_API_BASE="${GATEWAY_CHAT_SWITCH_URL}/resident/v1"
+  SMART_API_BASE="${GATEWAY_CHAT_SWITCH_URL}/smart/v1"
+  SMART_WEIGHTS="${SMART_LLAMACPP_MODEL:?SMART_LLAMACPP_MODEL is missing: it is rendered with GATEWAY_CHAT_SWITCH_URL}"
+  SMART_CTX_SIZE="${SMART_LLAMACPP_CTX_SIZE:?SMART_LLAMACPP_CTX_SIZE is missing: it is rendered with GATEWAY_CHAT_SWITCH_URL}"
+  SMART_N_PREDICT="${SMART_LLAMACPP_N_PREDICT:?SMART_LLAMACPP_N_PREDICT is missing: it is rendered with GATEWAY_CHAT_SWITCH_URL}"
+  if [ "${SMART_LLAMACPP_VISION:-0}" = "1" ]; then SMART_SUPPORTS_VISION=true; else SMART_SUPPORTS_VISION=false; fi
+  check_efforts GATEWAY_SMART_REASONING_EFFORTS "${GATEWAY_SMART_REASONING_EFFORTS:-}"
+  check_drop_tool_strict GATEWAY_SMART_DROP_TOOL_STRICT "${GATEWAY_SMART_DROP_TOOL_STRICT:-}"
+  SMART_ALLOWED_OPENAI_PARAMS="$(allowed_openai_params "${GATEWAY_SMART_REASONING_EFFORTS:-}")"
+  SMART_ADDITIONAL_DROP_PARAMS="$(additional_drop_params "${GATEWAY_SMART_DROP_TOOL_STRICT:-}" "${GATEWAY_SMART_REASONING_EFFORTS:-}")"
+else
+  GPU_API_BASE="http://inference-engine-gpu:8080/v1"
+  # Placeholders for the entry removed below, so the templated config parses until then.
+  SMART_API_BASE="unset"; SMART_WEIGHTS="unset"; SMART_CTX_SIZE=0; SMART_N_PREDICT=0
+  SMART_SUPPORTS_VISION=false; SMART_ALLOWED_OPENAI_PARAMS='[]'; SMART_ADDITIONAL_DROP_PARAMS='[]'
+fi
 
 sed -e "s|__CTX_SIZE__|${CTX_SIZE}|g" \
     -e "s|__N_PREDICT__|${N_PREDICT}|g" \
@@ -88,6 +139,15 @@ sed -e "s|__CTX_SIZE__|${CTX_SIZE}|g" \
     -e "s|__CPU_MODEL_NAME__|${CPU_MODEL_NAME}|g" \
     -e "s|__GPU_SUPPORTS_VISION__|${GPU_SUPPORTS_VISION}|g" \
     -e "s|__GPU_ADDITIONAL_DROP_PARAMS__|${GPU_ADDITIONAL_DROP_PARAMS}|g" \
+    -e "s|__GPU_ALLOWED_OPENAI_PARAMS__|${GPU_ALLOWED_OPENAI_PARAMS}|g" \
+    -e "s|__GPU_API_BASE__|${GPU_API_BASE}|g" \
+    -e "s|__SMART_API_BASE__|${SMART_API_BASE}|g" \
+    -e "s|__SMART_WEIGHTS__|${SMART_WEIGHTS}|g" \
+    -e "s|__SMART_CTX_SIZE__|${SMART_CTX_SIZE}|g" \
+    -e "s|__SMART_N_PREDICT__|${SMART_N_PREDICT}|g" \
+    -e "s|__SMART_SUPPORTS_VISION__|${SMART_SUPPORTS_VISION}|g" \
+    -e "s|__SMART_ALLOWED_OPENAI_PARAMS__|${SMART_ALLOWED_OPENAI_PARAMS}|g" \
+    -e "s|__SMART_ADDITIONAL_DROP_PARAMS__|${SMART_ADDITIONAL_DROP_PARAMS}|g" \
     -e "s|__LOCAL_INPUT_COST_PER_TOKEN__|${LOCAL_INPUT_COST_PER_TOKEN}|g" \
     -e "s|__LOCAL_OUTPUT_COST_PER_TOKEN__|${LOCAL_OUTPUT_COST_PER_TOKEN}|g" /app/config.template.yaml > /tmp/config.yaml
 
@@ -96,6 +156,11 @@ sed -e "s|__CTX_SIZE__|${CTX_SIZE}|g" \
 cp /app/throughput_callback.py /tmp/throughput_callback.py
 cp /app/gpu_lease_fallback_gate.py /tmp/gpu_lease_fallback_gate.py
 cp /app/reasoning_effort_gate.py /tmp/reasoning_effort_gate.py
+
+# No smart chat model rendered: local-chat-smart has no engine, so the gateway does not serve it.
+if [ -z "${GATEWAY_CHAT_SWITCH_URL:-}" ]; then
+  python3 /app/remove_models.py /tmp/config.yaml local-chat-smart
+fi
 
 # Merge the render-emitted MCP server fragment (out/model-gateway/mcp_servers.yaml, mounted at
 # /config). Required: a missing fragment means the mount or the render is wrong; never boot with

@@ -45,9 +45,17 @@
 # a load error.
 #   drop_tool_strict: true   remove `strict` from every tool definition (tools[].function.strict)
 #                            before the request reaches a server that refuses strict tools
+#   reasoning_efforts: [<effort>, ...]
+#                            the reasoning_effort values the model's chat template accepts (from none,
+#                            minimal, low, medium, high, xhigh, max). model-gateway passes a client's
+#                            reasoning_effort through when it is one of them and drops any other, so the
+#                            caller (Hermes) owns the effort; without the key every client effort is dropped
 # backend: the engine the single GPU chat service (`inference-engine-gpu`) runs. `llama.cpp` (the default) serves
 # GGUF files through scripts/llamacpp/run-llama-server.sh. `ninfer` serves one .ninfer artifact through
 # scripts/llamacpp/run-ninfer-serve.sh and must name its engine image (backend_image: ordo/ninfer).
+# `ninfer-all` serves an artifact of the NInfer-all fork's own format through
+# scripts/llamacpp/run-ninfer-all-serve.sh (backend_image: ordo/ninfer-all); its extra_args use the
+# fork's option names (e.g. --pending-timeout-ms).
 # Same service name, alias, port and models volume either way; rolling back is a `model:` change.
 #   vision: { enabled, max_context }  ninfer only: load the artifact's vision encoder, which caps the
 #                                     window at max_context. Also `overrides.inference-engine-gpu.vision`.
@@ -436,7 +444,80 @@ models:
     extra_args: "--max-concurrency 1 --max-pending-requests 64 --pending-timeout 1200000 --kv-dtype fp8 --spec dflash2 --draft-tokens 7 --proposal-head full --preserve-thinking --presence-penalty 1.0"
     vision: { enabled: true, max_context: 524288 }
     # NInfer answers a `strict: true` tool with 400 strict_tools_not_supported; Hermes sends them.
-    gateway: { drop_tool_strict: true }
+    # The engine accepts none/low/medium/high for this template (each sent to the live engine 2026-12-18).
+    gateway: { drop_tool_strict: true, reasoning_efforts: [none, low, medium, high] }
+    auto: false
+    tier: ultra
+
+  - id: nemochonk-nano-95b-a7b-uncensored-ninfer-all
+    name: NemoChonk Nano 95B-A7B Uncensored on NInfer-all (MXFP4, experts in RAM)
+    # Mistral 5 Nano Preview (mistralai/NemoChonk-Nano-95B-A7B-Preview: 95.2B parameters, 6.7B active, 512
+    # routed experts, hybrid gated-delta / sparse-attention layers, Pixtral vision, an MTP block) with
+    # OpenUncensored's v2 edit (revision ebe0214: 72 dense residual-writer tensors of blocks 8 to 35;
+    # routed experts, router, vision and MTP identical to Mistral's). Upstream NInfer has no Mistral 5
+    # adapter, so this artifact is the NInfer-all fork's own v4 format (WaveCut's conversion of the
+    # original MXFP4 experts) and runs on that fork's engine image.
+    # LICENSE: Mistral 5 Ecosystem Open-Weight License. Free for personal use; a Model-as-a-Service
+    # business, or a licensee over $1B revenue, needs a commercial license from Mistral. Read it before
+    # serving this to third parties. For that reason, and as a preview, `model: auto` never picks it.
+    backend: ninfer-all
+    backend_image: ordo/ninfer-all
+    file: NemoChonk-Nano-95B-A7B-Uncensored-MXFP4-ninferall-v4.ninfer
+    source: https://huggingface.co/WaveCut/NemoChonk-Nano-95B-A7B-Uncensored-MXFP4-NInfer-all/resolve/f3a48a12e9609382e927a09fe54ddf313ef64466/NemoChonk-Nano-95B-A7B-Uncensored-MXFP4-ninferall-v4.ninfer
+    # sha256 = the repo's LFS oid at that revision.
+    sha256: 422921fb92b3b5a503e3c1cfc324b2b9fa37e14d23fab6655e386fec25562e25
+    size_bytes: 62048770560
+    # The text weights are 52.4GiB with every expert on the GPU, more than the card. With
+    # --expert-residency host the GPU holds 6.3GiB of fixed text weights plus 3.1GiB of vision and the
+    # routed experts (44.6GiB) stay in pinned RAM, the GPU caching the hot ones in what is free after
+    # startup. Measured on the 5090 (2026-12-18, fork dd1533c3, vision on, 524,288-token fp8 KV): left to
+    # itself the expert cache fills the card to 259MiB free, no room for the embedder, so
+    # --expert-cache-mib 10240 caps it (10.0GiB of experts cached, 1.54GiB free) and the engine holds
+    # 29.3GiB. vram_gb is that footprint less the window's KV, so the rendered resident is the measured
+    # 29.3GiB. ram_gb: the engine container's measured 56.6GiB (pinned experts and host context).
+    # Decode: 68 tok/s without CUDA Graphs (the fork's default for host experts under WSL2, where it
+    # documents such graphs hanging), 139 tok/s with --cuda-graph (MTP 59% accepted; upstream's Linux 5090
+    # row is 171). --cuda-graph is on for the speed: if the engine ever hangs, removing it is the fallback.
+    requires: { vram_gb: 26.1, ram_gb: 57, cpu_ok: false, min_compute_cap: "12.0" }
+    vram_reserve_gb: 1.0
+    # Eight attention layers store 656 bytes a position each in fp8 (upstream docs/mistral5.md), plus the
+    # MTP block's BF16 cache; the recurrent gated-delta layers hold a fixed state, not per-token KV.
+    kv_kb_per_token: 6.4
+    # Half the model's 1,048,576 window, as for Qwen4. The full window is not validated in NInfer-all.
+    ctx_default: 524288
+    # One request at a time and the GPU-side queue, as the other NInfer entries. MTP with two drafts
+    # (upstream's measured setting). --structured-output makes strict tools grammar-constrained instead of
+    # silently non-strict, so no gateway strict-dropping is needed. Sampling is the engine's Mistral 5
+    # default, the card's (temperature 1, top-p 1, min-p 0.005); reasoning effort is the template's
+    # default (high), and a request's `reasoning_effort` overrides it. Eval 2026-12-18 (low / high): tool
+    # calls 50/50 and 50/50, checked reasoning 10/10 and 10/10, two 63k-token long-context answers of 22k
+    # and 28k tokens closed by stop with no repetition.
+    extra_args: "--max-concurrency 1 --max-pending-requests 64 --pending-timeout-ms 1200000 --expert-residency host --expert-cache-mib 10240 --cuda-graph --spec mtp --draft-tokens 2 --structured-output"
+    vision: { enabled: true, max_context: 524288 }
+    # The card's three levels; low and high answered on the engine in the 2026-12-18 eval.
+    gateway: { reasoning_efforts: [low, high, max] }
+    auto: false
+    tier: ultra
+
+  - id: nemochonk-nano-95b-a7b-ninfer-all
+    name: NemoChonk Nano 95B-A7B on NInfer-all (MXFP4, experts in RAM)
+    # Mistral's unedited Mistral 5 Nano Preview in the same NInfer-all v4 conversion: the baseline the
+    # uncensored entry above is judged against (repetition, tool calls). Same engine, placement and flags.
+    # LICENSE: as above.
+    backend: ninfer-all
+    backend_image: ordo/ninfer-all
+    file: NemoChonk-Nano-95B-A7B-Preview-MXFP4-ninferall-v4.ninfer
+    source: https://huggingface.co/WaveCut/NemoChonk-Nano-95B-A7B-Preview-MXFP4-NInfer-all/resolve/55c9994c9eede4b72edbbdb9d7a66b7f0c0570c0/NemoChonk-Nano-95B-A7B-Preview-MXFP4-ninferall-v4.ninfer
+    sha256: 338618b4d8ea0ba27971d6a056d34973370f1146a64d50aefc6ea2430c1f4792
+    size_bytes: 61109582336
+    # Sizing taken from the uncensored entry's measurement: the same shapes and flags.
+    requires: { vram_gb: 26.1, ram_gb: 57, cpu_ok: false, min_compute_cap: "12.0" }
+    vram_reserve_gb: 1.0
+    kv_kb_per_token: 6.4
+    ctx_default: 524288
+    extra_args: "--max-concurrency 1 --max-pending-requests 64 --pending-timeout-ms 1200000 --expert-residency host --expert-cache-mib 10240 --cuda-graph --spec mtp --draft-tokens 2 --structured-output"
+    vision: { enabled: true, max_context: 524288 }
+    gateway: { reasoning_efforts: [low, high, max] }
     auto: false
     tier: ultra
 

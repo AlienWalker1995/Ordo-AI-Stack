@@ -21,6 +21,11 @@ tier: auto
 # to override (warn-but-allow: if it won't fit you'll get a warning, not a silent OOM).
 model: auto
 
+# Smart chat model (optional): a second, stronger GPU chat model, a NInfer catalog id, served as
+# `local-chat-smart`. It does not share the GPU with `model`: chat-switch swaps them on demand, waiting
+# for answers in progress to finish, so the first request after a swap waits for the model to load.
+# smart_model: nemochonk-nano-95b-a7b-uncensored-ninfer-all
+
 # Agent that manages the stack. Hermes is the default.
 agent: hermes
 

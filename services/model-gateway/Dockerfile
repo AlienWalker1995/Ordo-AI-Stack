@@ -14,6 +14,7 @@ COPY gpu_lease_fallback_gate.py /app/gpu_lease_fallback_gate.py
 COPY reasoning_effort_gate.py /app/reasoning_effort_gate.py
 COPY merge_mcp_config.py /app/merge_mcp_config.py
 COPY add_callbacks.py /app/add_callbacks.py
+COPY remove_models.py /app/remove_models.py
 COPY bootstrap_keys.py /app/bootstrap_keys.py
 # The secret readers (canonical copies: ordo/secret_env.py, ordo/secret-env.sh).
 COPY secret_env.py /app/secret_env.py

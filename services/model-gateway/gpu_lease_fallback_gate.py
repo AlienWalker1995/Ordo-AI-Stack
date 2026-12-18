@@ -80,21 +80,26 @@ def fallback_allowed(lease: Any) -> bool:
     return False
 
 
+# The model groups that fail over to the CPU model (litellm_config.yaml router_settings.fallbacks):
+# local-chat and local-chat-fast, both served by the one GPU chat queue.
+FAILOVER_GROUPS = ("local-chat", "local-chat-fast")
+
+
 def _is_fallback_hop(model: str, request_kwargs: dict[str, Any] | None) -> bool:
-    """True only on a fallback hop out of local-chat.
+    """True only on a fallback hop out of a FAILOVER_GROUPS group.
 
     The router records the group the caller asked for as original_model_group in the
     request metadata; a hop is that marker present while the deployment being filtered
-    is not local-chat itself. Direct calls (local-chat, or the CPU model by name) pass
+    is not the group itself. Direct calls (local-chat, or the CPU model by name) pass
     through untouched.
     """
-    if not model or model == "local-chat":
+    if not model or model in FAILOVER_GROUPS:
         return False
     if not isinstance(request_kwargs, dict):
         return False
     for key in ("metadata", "litellm_metadata"):
         meta = request_kwargs.get(key)
-        if isinstance(meta, dict) and meta.get("original_model_group") == "local-chat":
+        if isinstance(meta, dict) and meta.get("original_model_group") in FAILOVER_GROUPS:
             return True
     return False
 

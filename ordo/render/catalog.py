@@ -32,9 +32,15 @@ LOAD_MODES = ("none", "mmap-lazy")
 
 # The engines the single GPU chat service (`inference-engine-gpu`) can run. llama.cpp serves GGUF files through
 # scripts/llamacpp/run-llama-server.sh; NInfer (services/ninfer) serves one `.ninfer` artifact through
-# scripts/llamacpp/run-ninfer-serve.sh. The service name, its network alias, port 8080 and the
-# OpenAI-compatible API stay the same, so the gateway, the scheduler and the dashboard see one service.
-BACKENDS = ("llama.cpp", "ninfer")
+# scripts/llamacpp/run-ninfer-serve.sh; the NInfer-all fork (services/ninfer-all) serves its own
+# `ninferall-v4` artifacts through scripts/llamacpp/run-ninfer-all-serve.sh, a separate launcher because
+# the fork's ninfer-serve names several options differently. The service name, its network alias, port
+# 8080 and the OpenAI-compatible API stay the same, so the gateway, the scheduler and the dashboard see
+# one service.
+BACKENDS = ("llama.cpp", "ninfer", "ninfer-all")
+# The NInfer engines: each needs its own engine image (backend_image) and can load the artifact's vision
+# encoder (`vision:`).
+NINFER_BACKENDS = ("ninfer", "ninfer-all")
 
 # Where the chat service mounts the models volume: a pinned projector's `file` is rendered as
 # LLAMACPP_MMPROJ=<this>/<file>.
@@ -43,7 +49,11 @@ CHAT_MODELS_MOUNT = "/models"
 # The keys a model's `gateway:` mapping may set: how model-gateway (LiteLLM) adapts client requests to
 # this model's server. drop_tool_strict: remove `strict` from every tool definition before the request
 # reaches the backend, for a server that refuses strict tools (NInfer answers 400).
-GATEWAY_KEYS = ("drop_tool_strict",)
+# reasoning_efforts: the `reasoning_effort` values this model's chat template accepts. model-gateway passes
+# a client's reasoning_effort through when it is one of them and drops any other (a value the template
+# refuses 400s the request); without the key it drops every client effort, so the model's default applies.
+GATEWAY_KEYS = ("drop_tool_strict", "reasoning_efforts")
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -106,6 +116,9 @@ class Model:
     # `gateway: {drop_tool_strict: true}`: model-gateway strips tools[].function.strict from requests to
     # this model (rendered as GATEWAY_DROP_TOOL_STRICT, see services/model-gateway/entrypoint.sh).
     gateway_drop_tool_strict: bool = False
+    # `gateway: {reasoning_efforts: [...]}`: the reasoning_effort values model-gateway passes through to this
+    # model (rendered as GATEWAY_GPU_REASONING_EFFORTS). Empty = every client effort is dropped.
+    gateway_reasoning_efforts: tuple[str, ...] = ()
     # NInfer only: the artifact carries its vision encoder, loaded with `--vision` (`vision.enabled`, or
     # `overrides.inference-engine-gpu.vision`). It costs VRAM, so the window drops to `vision.max_context`.
     vision: bool = False
@@ -139,10 +152,10 @@ class Model:
         backend = str(d.get("backend", "llama.cpp"))
         if backend not in BACKENDS:
             raise ValueError(f"{model_id}: backend must be one of {', '.join(BACKENDS)}, not {backend!r}")
-        if backend == "ninfer" and not d.get("backend_image"):
-            raise ValueError(f"{model_id}: a ninfer model must name its engine image (backend_image)")
+        if backend in NINFER_BACKENDS and not d.get("backend_image"):
+            raise ValueError(f"{model_id}: a {backend} model must name its engine image (backend_image)")
         vision = d.get("vision") or {}
-        if vision and backend != "ninfer":
+        if vision and backend not in NINFER_BACKENDS:
             raise ValueError(f"{model_id}: `vision:` is a ninfer option; a llama.cpp model pins an mmproj instead")
         if n_cpu_moe and not cpu_threads:
             raise ValueError(f"{model_id}: a model with offloaded experts (n_cpu_moe) must set cpu_threads, "
@@ -169,6 +182,7 @@ class Model:
             vram_reserve_gb=(float(d["vram_reserve_gb"]) if d.get("vram_reserve_gb") is not None else None),
             auto=bool(d.get("auto", True)),
             gateway_drop_tool_strict=gateway.get("drop_tool_strict", False),
+            gateway_reasoning_efforts=tuple(gateway.get("reasoning_efforts", ())),
             vision=bool(vision.get("enabled", False)),
             vision_max_context=(int(vision["max_context"]) if vision.get("max_context") else None),
             build=build,
@@ -200,9 +214,10 @@ def _build_recipe(model_id: str, d: dict[str, Any]) -> str | None:
     return build
 
 
-def _gateway_options(model_id: str, spec: Any) -> dict[str, bool]:
-    """A model's `gateway:` mapping, validated. Every key is a boolean from GATEWAY_KEYS; an unknown key
-    or a non-boolean value is an error rather than a silently ignored setting."""
+def _gateway_options(model_id: str, spec: Any) -> dict[str, Any]:
+    """A model's `gateway:` mapping, validated. drop_tool_strict is a boolean; reasoning_efforts a non-empty
+    list of distinct REASONING_EFFORTS. An unknown key or a malformed value is an error rather than a
+    silently ignored setting."""
     if spec is None:
         return {}
     if not isinstance(spec, dict):
@@ -211,9 +226,17 @@ def _gateway_options(model_id: str, spec: Any) -> dict[str, bool]:
     if unknown:
         raise ValueError(f"{model_id}: unknown gateway key(s) {', '.join(map(str, unknown))}; "
                          f"supported: {', '.join(GATEWAY_KEYS)}")
-    for key, value in spec.items():
-        if not isinstance(value, bool):
-            raise ValueError(f"{model_id}: gateway.{key} must be true or false, not {value!r}")
+    if "drop_tool_strict" in spec and not isinstance(spec["drop_tool_strict"], bool):
+        raise ValueError(f"{model_id}: gateway.drop_tool_strict must be true or false, "
+                         f"not {spec['drop_tool_strict']!r}")
+    if "reasoning_efforts" in spec:
+        efforts = spec["reasoning_efforts"]
+        if not isinstance(efforts, list) or not efforts or len(set(map(str, efforts))) != len(efforts):
+            raise ValueError(f"{model_id}: gateway.reasoning_efforts must be a non-empty list of distinct values")
+        for effort in efforts:
+            if effort not in REASONING_EFFORTS:
+                raise ValueError(f"{model_id}: gateway.reasoning_efforts values must be among "
+                                 f"{', '.join(REASONING_EFFORTS)}, not {effort!r}")
     return dict(spec)
 
 

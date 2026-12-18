@@ -135,10 +135,14 @@ def test_the_flag_drops_strict_on_the_gpu_chat_entries_only(tmp_path):
     assert drops["local-chat"] == DROP_STRICT + DROP_REASONING_EFFORT
     assert drops["ninfer-test"] == DROP_STRICT + DROP_REASONING_EFFORT  # the GPU pin alias, named from the weights
     assert drops["local-chat-gpu"] == DROP_STRICT + DROP_REASONING_EFFORT  # the stable GPU pin, same backend
+    # local-chat-fast is the GPU deployment by name: local-chat's drops.
+    assert drops["local-chat-fast"] == DROP_STRICT + DROP_REASONING_EFFORT
     # The CPU fallback runs stock llama.cpp, which accepts (and ignores) strict, so it only drops
     # reasoning_effort; the embedder drops nothing.
-    cpu_chat = {name: value for name, value in drops.items()
-                if name not in ("local-chat", "ninfer-test", "local-chat-gpu", "local-embed")}
+    # local-chat-smart (the smart model's entry, removed later in the entrypoint when none is rendered) takes
+    # its drops from the smart model's own options: tests/substrate/test_smart_chat_engine.py.
+    gpu_chat = ("local-chat", "ninfer-test", "local-chat-gpu", "local-chat-fast", "local-chat-smart")
+    cpu_chat = {name: value for name, value in drops.items() if name not in (*gpu_chat, "local-embed")}
     assert cpu_chat and all(value == DROP_REASONING_EFFORT for value in cpu_chat.values()), cpu_chat
     assert drops["local-embed"] is None
 

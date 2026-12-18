@@ -227,10 +227,13 @@ class ControlPlane:
         return {"ok": True, "substrate_digest": self.substrate_digest}
 
     def lease_state(self) -> dict[str, Any]:
-        """The two facts the model gateway's fallback gate needs, from memory (no docker, no network):
-        the residents stopped for a GPU lease, and the cached chat liveness (null when unknown)."""
+        """From memory (no docker, no network): the residents stopped for a GPU lease and the cached chat
+        liveness (null when unknown), which the model gateway's fallback gate reads, and the ids of the
+        admitted (running) jobs, which an on-demand engine's launcher reads to refuse to load the GPU
+        unless its own lease was admitted (stack.ON_DEMAND_LABEL)."""
         evicted = sorted(self.scheduler.evicted_residents) if self.scheduler else []
-        return {"evicted_residents": evicted, "gpu_chat_up": self.chat_probe.up()}
+        running = sorted(self.scheduler.running_ids) if self.scheduler else []
+        return {"evicted_residents": evicted, "gpu_chat_up": self.chat_probe.up(), "running_jobs": running}
 
     def get_model_config(self) -> dict[str, Any]:
         return self.model_config.get()

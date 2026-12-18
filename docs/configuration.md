@@ -375,13 +375,19 @@ The active chat model is the `model:` key in `ordo.yaml`, and its projector is t
 The served-model ids above are what the stack runs. The model gateway additionally exposes stable
 aliases over the two chat deployments, which is how clients choose a routing policy (the
 deployment-derived pins change name on every model swap and are not grantable to keys). Only
-`local-chat` and `local-chat-cpu` are served-model ids; `local-chat-gpu` is a gateway alias of the
-same GPU deployment and does not appear in `/registry/models`:
+`local-chat` and `local-chat-cpu` are served-model ids; `local-chat-gpu` and `local-chat-fast` are gateway
+aliases of the same GPU deployment and do not appear in `/registry/models`. Reasoning effort is the
+caller's: the gateway passes a request's `reasoning_effort` through when the serving model's catalog
+`gateway: {reasoning_efforts: [...]}` lists it, and drops any other value so the model's default applies.
+With `smart_model:` set, both GPU chat models are reached through `chat-switch`, which swaps the GPU
+between them (docs/design/heavy-model-window.md):
 
 | Alias | Serves | When to use |
 |---|---|---|
 | `local-chat` | the GPU chat model, failing over to the CPU model while a render holds the GPU or the GPU fails | the default for every consumer. A busy GPU is not a failure: requests wait their turn (one at a time, first come first served) instead of moving to the CPU |
+| `local-chat-fast` | the GPU chat model, exactly as `local-chat` | callers that name the fast local model explicitly |
 | `local-chat-gpu` | the GPU chat model only, with no CPU failover | work that must run on the GPU and accepts an error while the model is evicted for a render |
+| `local-chat-smart` | the smart chat model (`smart_model:`, served only when set), with no CPU failover | hard, slow work routed to it deliberately. It takes the GPU from the resident model on demand: the request waits while in-progress answers finish and the model loads (about 30 s), and the resident model waits in turn until the smart one has held the card 5 minutes or gone quiet |
 | `local-chat-cpu` | the CPU model, a model in its own right and `local-chat`'s fallback (one request at a time, first come first served; unloads after 10 idle minutes, the next request reloads it in ~20 s) | work deliberately routed off the GPU (batch jobs, overnight crons); it holds no VRAM, so it runs in parallel with GPU work |
 
 ## Local Model Cost

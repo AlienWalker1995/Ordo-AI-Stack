@@ -33,9 +33,11 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
+import yaml
+
 from ..render import stack
 from ..render.changed_set import DockerState, RenderedService, RunningContainer, StackState, Staged
-from ..render.stack import compose_argv, lifecycle_group, load_compose, plan_named, profiles_in
+from ..render.stack import compose_argv, lifecycle_group, load_compose, on_demand_services, plan_named, profiles_in
 from .logs import TAIL_DEFAULT, LogLine, instant, merge_streams
 from .scheduler import Job, Scheduler
 from .scheduler_state import RECOVERY_JOB_ID, SchedulerStateStore, StateUnreadable
@@ -1595,7 +1597,7 @@ class Broker:
                 with self._evicting_lock:
                     self._evicting.difference_update(evicted)
         for job_id in admitted:   # then start the newly-admitted jobs
-            self.backend.start(job_id)
+            self._start_job(job_id)
             if self.history:
                 self.history.started(job_id, evicted=list(self.scheduler.evicted_residents))
         # Finally, restore any evicted resident whose GPU-heavy work has drained (the second half of
@@ -1605,6 +1607,22 @@ class Broker:
         for name in restored:
             self.backend.start(name)
         return bool(admitted or evicted or restored)
+
+    def _start_job(self, job_id: str) -> None:
+        """Start an admitted job's own container. An on-demand service (stack.ON_DEMAND_LABEL, e.g. the
+        smart chat engine) has no container until its first lease, so it is brought up through compose,
+        which creates it when missing; any other job id is started if it names a container and is
+        otherwise an abstract lease (`start` does nothing)."""
+        try:
+            on_demand = job_id in on_demand_services(self.backend.rendered_compose())
+        except (OSError, yaml.YAMLError) as e:
+            logger.error("cannot read the rendered compose to start job %s (%s); starting it as a plain job",
+                      job_id, e)
+            on_demand = False
+        if on_demand:
+            self.backend.compose_up(job_id)
+        else:
+            self.backend.start(job_id)
 
     def _reconcile_unless_busy(self) -> None:
         """Reconcile now, or, while another operation holds the operation lock, leave it to the

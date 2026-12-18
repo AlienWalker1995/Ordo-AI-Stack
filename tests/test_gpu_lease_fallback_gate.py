@@ -104,13 +104,13 @@ def _install_client(monkeypatch, *, payload=None, exc: Exception | None = None):
     return calls
 
 
-def _hop_kwargs(key: str = "metadata", gpu_error: str | None = None) -> dict:
-    """request_kwargs as the router assembles them on a fallback hop out of local-chat.
+def _hop_kwargs(key: str = "metadata", gpu_error: str | None = None, group: str = "local-chat") -> dict:
+    """request_kwargs as the router assembles them on a fallback hop out of `group`.
 
     gpu_error is the failed GPU attempt's message, which Router.log_retry leaves as the last
     previous_models breadcrumb.
     """
-    meta: dict = {"original_model_group": "local-chat"}
+    meta: dict = {"original_model_group": group}
     if gpu_error is not None:
         meta["previous_models"] = ({"exception_type": "RateLimitError", "exception_string": gpu_error},)
     return {key: meta}
@@ -252,6 +252,25 @@ async def test_hook_refuses_the_cpu_when_the_gpu_queue_is_full(monkeypatch):
     hook = gate.GpuLeaseFallbackGate()
     with pytest.raises(_ServiceUnavailableError, match="GPU chat queue is busy"):
         await hook.async_filter_deployments(CPU_MODEL, _deployments(), [], request_kwargs=_hop_kwargs(gpu_error=QUEUE_FULL))
+
+
+async def test_local_chat_fast_shares_local_chats_busy_queue_rule(monkeypatch):
+    """local-chat-fast waits in the same one-at-a-time GPU queue as local-chat, so a busy queue keeps its
+    requests off the CPU too."""
+    group = "local-chat-fast"
+    _install_client(monkeypatch, payload=LEASE_NORMAL)
+    hook = gate.GpuLeaseFallbackGate()
+    with pytest.raises(_ServiceUnavailableError, match="GPU chat queue is busy"):
+        await hook.async_filter_deployments(
+            CPU_MODEL, _deployments(), [], request_kwargs=_hop_kwargs(gpu_error=QUEUE_FULL, group=group))
+
+
+async def test_a_direct_local_chat_fast_call_is_not_a_hop(monkeypatch):
+    group = "local-chat-fast"
+    calls = _install_client(monkeypatch, payload=LEASE_NORMAL)
+    hook = gate.GpuLeaseFallbackGate()
+    assert await hook.async_filter_deployments(group, _deployments(), [], request_kwargs={}) == _deployments()
+    assert calls == []
 
 
 async def test_hook_refuses_the_cpu_when_the_request_expired_in_the_gpu_queue(monkeypatch):

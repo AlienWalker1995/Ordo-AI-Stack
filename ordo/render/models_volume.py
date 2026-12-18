@@ -14,6 +14,7 @@ import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 
+from .compose import SMART_CHAT_ENV, SMART_CHAT_SERVICE
 from .stack import expand_env
 
 # The helper image that lists (here) and downloads into (ordo/host/fetch.py) the volume: curl +
@@ -115,6 +116,9 @@ def required_model_files(doc: dict, env: Mapping[str, str], services: Sequence[s
             # A sharded model's further shards: llama.cpp opens them next to shard 1.
             candidates.extend((prefix + shard, False) for shard in env.get("LLAMACPP_MODEL_SHARDS", "").split())
             candidates.append((env.get("LLAMACPP_MMPROJ", ""), True))
+        if name == SMART_CHAT_SERVICE:
+            # The smart chat engine reads its file from the .env key mapped to LLAMACPP_MODEL.
+            candidates.append((prefix + env.get(SMART_CHAT_ENV["LLAMACPP_MODEL"], ""), False))
         command = spec.get("command") or []
         for arg in command.split() if isinstance(command, str) else command:
             candidates.append((expand_env(str(arg), dict(env)), False))
