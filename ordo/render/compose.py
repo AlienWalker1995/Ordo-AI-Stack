@@ -128,6 +128,9 @@ SMART_CHAT_ENV = {
 }
 
 
+# The id clients address the smart model by: its model-gateway alias.
+SMART_CHAT_MODEL = "local-chat-smart"
+
 # Its compose profile: no profile-less `up` starts it. It is also `restart: "no"` and ON_DEMAND_LABEL'd
 # (ordo/render/stack.py), and its launcher refuses to load without its lease (run-on-demand.sh).
 SMART_CHAT_PROFILE = "smart-chat"
@@ -976,6 +979,11 @@ def _smart_chat_engine(*, image: str, backend: str, net: str, primary_gpu_uuid: 
     }
     # Its launchers are read at start: an edit recreates it (ordo/render/bind_configs.py).
     bind_configs.add_labels(SMART_CHAT_SERVICE, svc, ["/llamacpp-scripts"])
+    # Declared like the resident engine, so the registry, Grafana and the dashboard measure it the same way.
+    # While it is off the card its engine reads as down, which is its normal state between windows.
+    engines.stamp(svc, engines.Serves(
+        model=SMART_CHAT_MODEL, kind="chat", port=8080,
+        metrics="llamacpp" if backend == "llama.cpp" else "ninfer-log"))
     return svc
 
 

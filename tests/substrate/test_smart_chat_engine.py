@@ -30,6 +30,7 @@ from ordo.render.catalog import Catalog
 from ordo.render.config import Source
 from ordo.render.engine import render
 from ordo.render.models_volume import required_model_files
+from ordo.render.served_models import served_models
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = Catalog.load(ROOT / "catalog" / "models.yaml")
@@ -110,6 +111,19 @@ def test_the_smart_engines_model_file_is_required():
     rc = _render(smart_model=SMART)
     needed = required_model_files(rc.compose_dict(), rc.env, [compose.SMART_CHAT_SERVICE])
     assert [(n.file, n.service, n.optional) for n in needed] == [(SMART_FILE, compose.SMART_CHAT_SERVICE, False)]
+
+
+def test_the_smart_engine_is_a_measured_model_like_the_resident():
+    """Grafana and the dashboard list the engines the registry serves (ordo/control/engine_metrics.py):
+    the smart engine declares itself as `local-chat-smart`, read from its NInfer log like the resident."""
+    rc = _render(smart_model=SMART)
+    served = served_models(rc.compose_dict(), rc.env, rc.gpu_inventory())
+    smart = served["local-chat-smart"]
+    assert (smart["service"], smart["kind"], smart["device"]) == (compose.SMART_CHAT_SERVICE, "chat", "gpu")
+    assert smart["metrics"]["format"] == served["local-chat"]["metrics"]["format"] == "ninfer-log"
+    assert smart["source"] == {"file": SMART_FILE}
+    assert smart["config"]["ctx"] == int(rc.env["SMART_LLAMACPP_CTX_SIZE"])
+    assert "local-chat-smart" not in served_models(_render().compose_dict(), _render().env, [])
 
 
 COMPOSE = {"services": {

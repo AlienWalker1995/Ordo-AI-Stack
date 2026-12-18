@@ -115,3 +115,13 @@ def test_the_dashboard_shows_replies_cut_for_repetition():
             if "turned into a runaway repetition loop" in t.get("expr", "")]
     assert cuts and all(t["datasource"]["uid"] == "loki" for t in cuts)
     assert any("ordo_engine_requests_total" in e and "stop" in e for e in _engine_exprs())
+
+
+def test_the_dashboard_shows_the_gpu_chat_swaps():
+    """With a smart model, chat-switch swaps the GPU between the two chat models, and every swap is
+    time no request is answered. On 2026-12-18 a bug swapped it 51 times in 30 minutes and no panel showed
+    it. The swaps are chat-switch's log lines (services/gpu-gate/chat_switch.py), read from Loki."""
+    swaps = [t for p in _panels() for t in p.get("targets", []) if "holds the GPU" in t.get("expr", "")]
+    assert swaps and all(t["datasource"]["uid"] == "loki" for t in swaps)
+    assert any("unwrap seconds" in t["expr"] for t in swaps), "no panel shows how long a swap takes"
+    assert any("other GPU work is queued" in t.get("expr", "") for p in _panels() for t in p.get("targets", []))
