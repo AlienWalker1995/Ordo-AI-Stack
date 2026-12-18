@@ -550,6 +550,122 @@
       "description": "Requests the model gateway moved to a fallback model, by the error that moved them. A busy queue does not move requests: only an engine error does."
     },
     {
+      "id": 19,
+      "type": "timeseries",
+      "title": "GPU chat swaps per hour",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 43
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "fillOpacity": 10,
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "refId": "A",
+          "queryType": "range",
+          "expr": "sum(count_over_time({service=\"chat-switch\"} |= \"the smart model holds the GPU\" [1h]))",
+          "legendFormat": "to the smart model"
+        },
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "refId": "B",
+          "queryType": "range",
+          "expr": "sum(count_over_time({service=\"chat-switch\"} |= \"the resident model holds the GPU\" [1h]))",
+          "legendFormat": "to the resident model"
+        },
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "refId": "C",
+          "queryType": "range",
+          "expr": "sum(count_over_time({service=\"chat-switch\"} |= \"other GPU work is queued\" [1h]))",
+          "legendFormat": "yields to other GPU work"
+        }
+      ],
+      "description": "Each time chat-switch moved the GPU from one chat model to the other (only with a smart model set). Every swap is time no chat request is answered, so a climb without a change in how the two models are used is a fault. Yields are swaps forced by other GPU work, such as a render, queued behind the smart model."
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Time per GPU chat swap",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 43
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "custom": {
+            "fillOpacity": 10,
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "refId": "A",
+          "queryType": "range",
+          "expr": "max by (model) (max_over_time({service=\"chat-switch\"} |= \"holds the GPU (swap took\" | regexp \"the (?P<model>\\\\w+) model holds the GPU \\\\(swap took (?P<seconds>[0-9.]+)s\\\\)\" | unwrap seconds [1h]))",
+          "legendFormat": "to the {{model}} model"
+        }
+      ],
+      "description": "How long a swap kept requests waiting, from the decision to swap to the new model answering its health check: the old model's in-flight answers finishing, then the new model loading. The longest swap in each hour."
+    },
+    {
       "id": 102,
       "type": "row",
       "title": "GPUs",
@@ -558,7 +674,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 43
+        "y": 51
       },
       "panels": []
     },
@@ -570,7 +686,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 44
+        "y": 52
       },
       "fieldConfig": {
         "defaults": {
@@ -611,7 +727,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 44
+        "y": 52
       },
       "fieldConfig": {
         "defaults": {
@@ -650,7 +766,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 52
+        "y": 60
       },
       "fieldConfig": {
         "defaults": {
@@ -689,7 +805,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 52
+        "y": 60
       },
       "fieldConfig": {
         "defaults": {
@@ -729,7 +845,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 60
+        "y": 68
       },
       "panels": []
     },
@@ -745,7 +861,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 61
+        "y": 69
       },
       "fieldConfig": {
         "defaults": {
@@ -789,7 +905,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 61
+        "y": 69
       },
       "fieldConfig": {
         "defaults": {

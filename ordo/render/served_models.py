@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from . import engines
+from .compose import SMART_CHAT_ENV, SMART_CHAT_SERVICE
 from .gpu import GpuClaim
 from .models_volume import CHAT_SERVICE, NeededFile, required_model_files
 from .stack import expand_env
@@ -65,6 +66,8 @@ def _config(service: str, spec: dict, env: Mapping[str, str]) -> dict[str, Any]:
         if env.get("LLAMACPP_MMPROJ"):
             config["mmproj"] = env["LLAMACPP_MMPROJ"]
         return config
+    if service == SMART_CHAT_SERVICE:   # its launcher reads the resident's keys from its own SMART_* env
+        return {"ctx": _ctx(env.get(SMART_CHAT_ENV["LLAMACPP_CTX_SIZE"]))}
     command = spec.get("command") or []
     args = [expand_env(str(arg), dict(env)) for arg in (command.split() if isinstance(command, str) else command)]
     if _CTX_FLAG in args[:-1]:
