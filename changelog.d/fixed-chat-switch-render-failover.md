@@ -1,0 +1,1 @@
+- **Resident chat fails over at once when a render takes the GPU from the smart model.** After `chat-switch` gave the card to a render, it waited for the resident engine (render time plus the model load, 82 s in a live test) instead of letting requests fail over to the CPU model straight away. It now waits for the resident engine only when no other GPU work is queued or admitted.

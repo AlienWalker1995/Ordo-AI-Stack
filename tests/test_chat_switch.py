@@ -81,6 +81,7 @@ class StubOps:
         # Another job (a render) queued: the scheduler admits nothing else and restores no resident until
         # the test clears it.
         self.other_queued = False
+        self.other_running = False   # that job admitted: it holds the card until the test ends it
         self.down = False   # ops-controller stopped or being recreated: every call fails
         self.filed: list[float] = []
         self.released: list[float] = []   # completions that ended an admitted lease (not startup cleanup)
@@ -98,7 +99,10 @@ class StubOps:
         queued = [{"id": "gate-comfyui"}] if self.other_queued else []
         if self.filed and not self.running and not self.released_all():
             queued.append({"id": JOB})
-        return {"running": [{"id": JOB}] if self.running else [], "rejected": [], "queued": queued}
+        running = [{"id": JOB}] if self.running else []
+        if self.other_running:
+            running.append({"id": "gate-comfyui"})
+        return {"running": running, "rejected": [], "queued": queued}
 
     def released_all(self):
         return len(self.released) >= len(self.filed)
@@ -118,7 +122,7 @@ class StubOps:
             body = await request.json()
             assert body["id"] == JOB and body["vram_gb"] == 29.3
             self.filed.append(time.monotonic())
-            if not self.reject and self.queued_polls == 0 and not self.other_queued:
+            if not self.reject and self.queued_polls == 0 and not (self.other_queued or self.other_running):
                 self._admit()
             return web.json_response(self._sched())
 
@@ -128,7 +132,10 @@ class StubOps:
                 self.released.append(time.monotonic())
                 self.running = False
                 self.smart.up = False
-                self.resident.up = not self.other_queued   # the render takes the card instead
+                if self.other_queued:                      # the render is admitted and takes the card
+                    self.other_queued, self.other_running = False, True
+                else:
+                    self.resident.up = True
             return web.json_response({"running": [], "rejected": []})
 
         async def heartbeat(_request):
@@ -138,7 +145,7 @@ class StubOps:
         async def status(_request):
             if self.filed and not self.running and not self.reject and not self.released_all():
                 self.queued_polls -= 1
-                if self.queued_polls <= 0 and not self.other_queued:
+                if self.queued_polls <= 0 and not (self.other_queued or self.other_running):
                     self._admit()
             return web.json_response({"gpu": self._sched()})
 
@@ -172,7 +179,7 @@ async def harness(monkeypatch):
             created.append(runner)
         settings = {
             "SWITCH_RESIDENT_URL": urls[1], "SWITCH_SMART_URL": urls[2],
-            "SWITCH_MIN_HOLD_S": "0", "SWITCH_SMART_IDLE_S": "30", "SWITCH_DRAIN_CAP_S": "30",
+            "SWITCH_MIN_HOLD_S": "0", "SWITCH_BUSY_GRACE_S": "0", "SWITCH_SMART_IDLE_S": "30", "SWITCH_DRAIN_CAP_S": "30",
             "SWITCH_READY_TIMEOUT_S": "5", "SWITCH_TICK_S": "0.05", "SWITCH_QUEUE_POLL_S": "0.05",
             "OPS_CONTROLLER_URL": urls[0], "OPS_CONTROLLER_TOKEN": OPS_TOKEN,
             "ORDO_LEASE_JOB_ID": JOB, "ORDO_LEASE_VRAM_GB": "29.3",
@@ -363,9 +370,12 @@ async def test_queued_gpu_work_takes_the_card_after_the_smart_answer_in_progress
         await _until(lambda: ops.released)
         assert ops.released[0] >= smart.started[1] + 0.5 - 0.05   # released only after s1 finished
         assert smart.answered == ["s0", "s1"]                     # s2 was not admitted on the way out
+        started = time.monotonic()
         status, _ = await _chat(s, url, "resident", "r1")         # the render holds the card
         assert status in (502, 503)
-        ops.other_queued = False                                   # the render ends
+        assert time.monotonic() - started < 2.0                   # failed over at once, not after the render
+        ops.other_running = False                                  # the render ends
+        resident.up = True                                         # ops-controller restores the resident
         assert await later == (200, {"model": "smart", "id": "s2"})
     assert len(ops.filed) == 2
 
@@ -402,6 +412,29 @@ async def test_the_lease_is_heartbeated_while_the_engine_loads(harness):
         assert await _chat(s, url, "smart", "s1") == (200, {"model": "smart", "id": "s1"})
     assert ops.beats, "the lease was never renewed while the engine loaded"
     assert ops.beats[0] < smart.loading_until      # ... and not only after the engine answered
+
+
+@pytest.mark.asyncio
+async def test_back_to_back_requests_keep_the_card_for_the_minimum_hold(harness):
+    """A sequential caller (an agent loop, an eval) leaves a moment with nothing in flight between two
+    requests. That gap is not idleness: the model keeps the GPU for the minimum hold while its caller keeps
+    coming back, instead of swapping on every request (seen live: a swap every ~50 s)."""
+    url, _, resident, smart, ops = await harness(SWITCH_MIN_HOLD_S="1.5", SWITCH_BUSY_GRACE_S="0.5")
+    async with aiohttp.ClientSession() as s:
+        await _chat(s, url, "smart", "s0")                           # the smart model takes the card
+
+        async def sequential_caller():
+            for i in range(8):                                       # about 1 s of back-to-back requests
+                assert (await _chat(s, url, "smart", f"s{i + 1}", seconds=0.05))[0] == 200
+                await asyncio.sleep(0.08)                            # the caller's own work between calls
+
+        caller = asyncio.create_task(sequential_caller())
+        await asyncio.sleep(0.1)
+        resident_request = asyncio.create_task(_chat(s, url, "resident", "r1"))
+        await caller
+        assert len(ops.filed) == 1 and ops.released == []          # one window, no swap mid-loop
+        assert await resident_request == (200, {"model": "resident", "id": "r1"})
+    assert len(ops.released) == 1
 
 
 def test_config_refuses_to_start_incomplete(monkeypatch):

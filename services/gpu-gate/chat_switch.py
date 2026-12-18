@@ -11,7 +11,8 @@ The switch is the only component that sees both models' traffic, so it owns the 
 
   * A request for the model that holds the GPU is forwarded at once, unless a swap is pending.
   * A request for the other model waits. Once the model holding the GPU has had it for SWITCH_MIN_HOLD_S
-    (or has no work), the switch stops admitting new requests to it, lets the ones in progress finish
+    (or has no work: nothing in flight or waiting, and no request finished within SWITCH_BUSY_GRACE_S, so a
+    sequential caller's next request is not mistaken for idleness), the switch stops admitting new requests to it, lets the ones in progress finish
     (an answer is never cut off; a request stuck past SWITCH_DRAIN_CAP_S is the exception), and swaps:
       - to smart: take the GPU lease named after inference-engine-smart from ops-controller. Admitting
         it evicts the resident engine and brings the smart engine up (ordo/control/broker.py); the switch
@@ -37,6 +38,7 @@ Configuration (env, all rendered by ordo/render/compose.py):
     SWITCH_RESIDENT_URL, SWITCH_SMART_URL     the two engines' base URLs
     SWITCH_LISTEN_PORT                        default 8080
     SWITCH_MIN_HOLD_S                         a model keeps the GPU this long while it has work (300)
+    SWITCH_BUSY_GRACE_S                       a model counts as busy this long after its last request (30)
     SWITCH_SMART_IDLE_S                       the smart model gives the GPU back after this idle (600)
     SWITCH_DRAIN_CAP_S                        longest wait for answers in progress before a swap (1200)
     SWITCH_READY_TIMEOUT_S                    longest wait for an engine's /health after a swap (900)
@@ -83,6 +85,7 @@ class SwitchConfig(gate.Config):
         self.upstream = self.urls[SMART]
         self.listen_port = int(gate._env_f("SWITCH_LISTEN_PORT", 8080))
         self.min_hold_seconds = gate._env_f("SWITCH_MIN_HOLD_S", 300.0)
+        self.busy_grace_seconds = gate._env_f("SWITCH_BUSY_GRACE_S", 30.0)
         self.smart_idle_seconds = gate._env_f("SWITCH_SMART_IDLE_S", 600.0)
         self.drain_cap_seconds = gate._env_f("SWITCH_DRAIN_CAP_S", 1200.0)
         self.ready_timeout_seconds = gate._env_f("SWITCH_READY_TIMEOUT_S", 900.0)
@@ -161,6 +164,7 @@ class Switch:
         self.drain_started = 0.0
         self.active_since = time.monotonic()
         self.last_smart_request = 0.0
+        self.last_activity = dict.fromkeys(MODELS, 0.0)   # a request admitted or finished, per model
         self.last_queue_check = 0.0
         self.in_flight = dict.fromkeys(MODELS, 0)
         self.waiting = dict.fromkeys(MODELS, 0)
@@ -193,6 +197,7 @@ class Switch:
                 if self.waiting[model] == 0:
                     self.failed.pop(model, None)
             self.in_flight[model] += 1
+            self.last_activity[model] = time.monotonic()
             if model == SMART:
                 self.last_smart_request = time.monotonic()
 
@@ -202,6 +207,7 @@ class Switch:
     async def done(self, model: str) -> None:
         async with self.changed:
             self.in_flight[model] -= 1
+            self.last_activity[model] = time.monotonic()
             if model == SMART:
                 self.last_smart_request = time.monotonic()
             self.changed.notify_all()
@@ -234,12 +240,15 @@ class Switch:
                 and now - self.last_queue_check >= self.cfg.queue_poll_seconds):
             self.last_queue_check = now
             # Unreadable (None): keep the GPU rather than guess, and check again at the next poll.
-            queued = await self._other_gpu_work_queued()
+            queued = await self._other_gpu_work(include_running=False)
             if queued:
                 self.stats["yielded_to_gpu_work"] += 1
                 await self._start_drain(f"other GPU work is queued ({', '.join(queued)})")
         if self.waiting[other] and other not in self.failed and not self.draining:
-            active_has_work = self.in_flight[self.active] or self.waiting[self.active]
+            # A sequential caller (an agent loop, an eval) leaves a moment with nothing in flight between two
+            # requests; a request finished within the grace still counts as work, or every request would swap.
+            active_has_work = (self.in_flight[self.active] or self.waiting[self.active]
+                               or now - self.last_activity[self.active] < self.cfg.busy_grace_seconds)
             if not active_has_work or now - self.active_since >= self.cfg.min_hold_seconds:
                 await self._start_drain(f"{self.waiting[other]} request(s) waiting for the {other} model")
         if self.draining:
@@ -364,15 +373,18 @@ class Switch:
             await self.lease.heartbeat()
             self.lease._last_heartbeat = time.monotonic()
 
-    async def _other_gpu_work_queued(self) -> list[str] | None:
-        """The ids of the jobs ops-controller has queued, other than the smart lease; None when the queue
-        cannot be read."""
+    async def _other_gpu_work(self, *, include_running: bool) -> list[str] | None:
+        """The ids of the jobs ops-controller has queued (and, with include_running, admitted), other than the
+        smart lease; None when the scheduler state cannot be read."""
         try:
             status = self.lease._gpu(await self.lease._ops("GET", "/status"))
         except (TimeoutError, aiohttp.ClientError, OSError, ValueError) as e:
-            LOG.warning("could not read the scheduler queue: %s", e)
+            LOG.warning("could not read the scheduler state: %s", e)
             return None
-        return [job.get("id", "?") for job in status.get("queued") or [] if job.get("id") != self.cfg.job_id]
+        jobs = list(status.get("queued") or [])
+        if include_running:
+            jobs += list(status.get("running") or [])
+        return [job.get("id", "?") for job in jobs if job.get("id") != self.cfg.job_id]
 
     async def _wait_ready(self, model: str) -> bool:
         deadline = time.monotonic() + self.cfg.ready_timeout_seconds
@@ -381,12 +393,14 @@ class Switch:
             # The lease is renewed while the smart engine loads, whatever the two timeouts are.
             await self._heartbeat_if_due()
             if model == RESIDENT:
-                queued = await self._other_gpu_work_queued()
-                if queued is None or queued:
-                    # ops-controller restores the resident engine only once its queue is empty, and not at all
-                    # while it is unreachable: forward now, so resident requests fail over to the CPU model.
+                # Other GPU work queued or already admitted (a render that took the card the switch just gave
+                # back): ops-controller restores the resident engine only once that work is done and the queue
+                # is empty, and not at all while it is unreachable. Forward now, so resident requests fail
+                # over to the CPU model meanwhile.
+                other = await self._other_gpu_work(include_running=True)
+                if other is None or other:
                     LOG.info("the resident engine returns only after %s: forwarding its requests now",
-                             "other GPU work" if queued else "ops-controller is reachable again")
+                             ", ".join(other) if other else "ops-controller is reachable again")
                     return False
             try:
                 async with self.session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as r:

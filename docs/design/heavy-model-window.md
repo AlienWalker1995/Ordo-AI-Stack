@@ -60,7 +60,8 @@ The gateway effort tiers built earlier on this branch are removed.
   - other GPU work comes first: when ops-controller queues another job while the smart model holds
     the card (checked every 5 s on `GET /status`), the switch stops admitting smart requests, lets the
     running ones finish and releases the lease at once, without the minimum hold. Resident requests
-    then fail over to the CPU model while that work runs, and smart requests wait behind it;
+    then fail over to the CPU model at once while that work runs (the switch does not wait for the
+    resident engine while other GPU work is queued or admitted), and smart requests wait behind it;
   - reads (`GET`, such as `/v1/models`) never move the GPU;
   - while the scheduler has queued the smart lease behind other work (a render, which has evicted the
     resident), resident requests get an immediate 503 so the gateway's CPU failover serves them, as
@@ -100,6 +101,7 @@ The gateway effort tiers built earlier on this branch are removed.
 | Setting | Variable | Default |
 |---|---|---|
 | minimum hold after a swap, while the model has work | `SWITCH_MIN_HOLD_S` | 5 minutes |
+| a model still "has work" this long after its last request (a sequential caller's gap) | `SWITCH_BUSY_GRACE_S` | 30 seconds |
 | smart idle drain | `SWITCH_SMART_IDLE_S` | 10 minutes |
 | smart lease acquire timeout | `ORDO_LEASE_ACQUIRE_TIMEOUT_S` | 60 minutes |
 | in-flight drain cap before a swap (a stuck request) | `SWITCH_DRAIN_CAP_S` | 20 minutes, then the swap proceeds |
