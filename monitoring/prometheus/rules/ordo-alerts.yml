@@ -207,9 +207,13 @@ groups:
             {{ $labels.resident }} was stopped for a GPU lease that is gone, and has not been
             restored. Chat is on the CPU fallback. Check ops-controller's /status and logs.
       # Observed live: llama.cpp's longest eviction for a render in 15 days was 54 minutes. Two
-      # hours is a render that is stuck, or a long job (LoRA training) worth knowing about.
+      # hours is a render that is stuck, or a long job (LoRA training) worth knowing about. The smart
+      # chat model's window (chat-switch's lease, kind "chat", the only lease of that kind) is not:
+      # it lasts as long as the smart model is used, and chat-switch swaps back when needed.
       - alert: GpuResidentEvictedLong
-        expr: ordo_gpu_resident_evicted == 1
+        expr: |
+          ordo_gpu_resident_evicted == 1
+            unless on() (count(ordo_gpu_lease_held_seconds{kind="chat"}) >= sum(ordo_gpu_leases_running))
         for: 2h
         labels:
           severity: warning
@@ -222,9 +226,14 @@ groups:
       # fallback INSIDE the gateway: the caller still sees `local-chat`, so the switch is
       # invisible without this. The usual cause is a media render holding the GPU lease; two
       # minutes keeps sub-minute blips out. Resolves when the lease completes and the GPU model
-      # is restored (the Discord receiver sends the resolved notification too).
+      # is restored (the Discord receiver sends the resolved notification too). Not while the only
+      # leases are the smart chat model's (kind "chat"): chat-switch then holds local-chat requests
+      # for its swap back instead of sending them to the CPU fallback (seen live 2026-12-18: the
+      # alert fired through every smart window).
       - alert: ChatServedByCpuFallback
-        expr: ordo_gpu_resident_evicted{resident="inference-engine-gpu"} == 1
+        expr: |
+          ordo_gpu_resident_evicted{resident="inference-engine-gpu"} == 1
+            unless on() (count(ordo_gpu_lease_held_seconds{kind="chat"}) >= sum(ordo_gpu_leases_running))
         for: 2m
         labels:
           severity: warning

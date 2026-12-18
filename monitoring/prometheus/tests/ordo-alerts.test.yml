@@ -146,6 +146,60 @@ tests:
                 inference-engine-gpu was stopped for a GPU lease that is gone, and has not been restored. Chat is
                 on the CPU fallback. Check ops-controller's /status and logs.
 
+  # The smart chat model's window (chat-switch's lease, kind "chat"): the resident chat model is evicted,
+  # but local-chat requests wait for chat-switch to swap it back, not for the CPU fallback. Seen live
+  # 2026-12-18: the alert fired through every smart window. A render lease beside it still warns.
+  - interval: 1m
+    input_series:
+      - series: 'ordo_gpu_resident_evicted{resident="inference-engine-gpu"}'
+        values: '1x30'
+      - series: 'ordo_gpu_leases_running'
+        values: '1x15 2x15'
+      - series: 'ordo_gpu_leases_queued'
+        values: '0x30'
+      - series: 'ordo_gpu_lease_held_seconds{lease="inference-engine-smart", kind="chat"}'
+        values: '0+60x30'
+      - series: 'ordo_gpu_lease_held_seconds{lease="gate-comfyui", kind="media"}'
+        values: '_x15 0+60x15'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: ChatServedByCpuFallback
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: GpuResidentEvictedWithoutLease
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ChatServedByCpuFallback
+        exp_alerts:
+          - exp_labels: {severity: warning, resident: inference-engine-gpu}
+            exp_annotations:
+              summary: Chat is on the CPU fallback (GPU chat model evicted)
+              description: >-
+                The GPU chat model is evicted for a GPU lease (usually a media render), so local-chat
+                traffic is served by the CPU fallback, which unloads its model after 10 idle minutes, so
+                the first reply can take ~20 s longer while it reloads. Responses are slower while it lasts.
+                Resolves automatically when the lease completes and the GPU model is restored.
+
+  # A smart window longer than 2 hours (the smart model in use, no one asking for the resident) is not
+  # a stuck eviction.
+  - interval: 5m
+    input_series:
+      - series: 'ordo_gpu_resident_evicted{resident="inference-engine-gpu"}'
+        values: '1x40'
+      - series: 'ordo_gpu_leases_running'
+        values: '1x40'
+      - series: 'ordo_gpu_leases_queued'
+        values: '0x40'
+      - series: 'ordo_gpu_lease_held_seconds{lease="inference-engine-smart", kind="chat"}'
+        values: '0+300x40'
+    alert_rule_test:
+      - eval_time: 190m
+        alertname: GpuResidentEvictedLong
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: ChatServedByCpuFallback
+        exp_alerts: []
+
   # Chat on the CPU fallback: the GPU model evicted for a render lease, local-chat served by the
   # CPU server inside the gateway. Warns after 2 minutes of eviction; the lease here
   # completes at 5 minutes, so the alert resolves once the GPU model is restored.
