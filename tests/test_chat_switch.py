@@ -179,7 +179,7 @@ async def harness(monkeypatch):
             created.append(runner)
         settings = {
             "SWITCH_RESIDENT_URL": urls[1], "SWITCH_SMART_URL": urls[2],
-            "SWITCH_MIN_HOLD_S": "0", "SWITCH_SMART_IDLE_S": "30", "SWITCH_DRAIN_CAP_S": "30",
+            "SWITCH_MIN_HOLD_S": "0", "SWITCH_BUSY_GRACE_S": "0", "SWITCH_SMART_IDLE_S": "30", "SWITCH_DRAIN_CAP_S": "30",
             "SWITCH_READY_TIMEOUT_S": "5", "SWITCH_TICK_S": "0.05", "SWITCH_QUEUE_POLL_S": "0.05",
             "OPS_CONTROLLER_URL": urls[0], "OPS_CONTROLLER_TOKEN": OPS_TOKEN,
             "ORDO_LEASE_JOB_ID": JOB, "ORDO_LEASE_VRAM_GB": "29.3",
@@ -412,6 +412,29 @@ async def test_the_lease_is_heartbeated_while_the_engine_loads(harness):
         assert await _chat(s, url, "smart", "s1") == (200, {"model": "smart", "id": "s1"})
     assert ops.beats, "the lease was never renewed while the engine loaded"
     assert ops.beats[0] < smart.loading_until      # ... and not only after the engine answered
+
+
+@pytest.mark.asyncio
+async def test_back_to_back_requests_keep_the_card_for_the_minimum_hold(harness):
+    """A sequential caller (an agent loop, an eval) leaves a moment with nothing in flight between two
+    requests. That gap is not idleness: the model keeps the GPU for the minimum hold while its caller keeps
+    coming back, instead of swapping on every request (seen live: a swap every ~50 s)."""
+    url, _, resident, smart, ops = await harness(SWITCH_MIN_HOLD_S="1.5", SWITCH_BUSY_GRACE_S="0.5")
+    async with aiohttp.ClientSession() as s:
+        await _chat(s, url, "smart", "s0")                           # the smart model takes the card
+
+        async def sequential_caller():
+            for i in range(8):                                       # about 1 s of back-to-back requests
+                assert (await _chat(s, url, "smart", f"s{i + 1}", seconds=0.05))[0] == 200
+                await asyncio.sleep(0.08)                            # the caller's own work between calls
+
+        caller = asyncio.create_task(sequential_caller())
+        await asyncio.sleep(0.1)
+        resident_request = asyncio.create_task(_chat(s, url, "resident", "r1"))
+        await caller
+        assert len(ops.filed) == 1 and ops.released == []          # one window, no swap mid-loop
+        assert await resident_request == (200, {"model": "resident", "id": "r1"})
+    assert len(ops.released) == 1
 
 
 def test_config_refuses_to_start_incomplete(monkeypatch):

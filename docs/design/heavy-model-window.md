@@ -101,6 +101,7 @@ The gateway effort tiers built earlier on this branch are removed.
 | Setting | Variable | Default |
 |---|---|---|
 | minimum hold after a swap, while the model has work | `SWITCH_MIN_HOLD_S` | 5 minutes |
+| a model still "has work" this long after its last request (a sequential caller's gap) | `SWITCH_BUSY_GRACE_S` | 30 seconds |
 | smart idle drain | `SWITCH_SMART_IDLE_S` | 10 minutes |
 | smart lease acquire timeout | `ORDO_LEASE_ACQUIRE_TIMEOUT_S` | 60 minutes |
 | in-flight drain cap before a swap (a stuck request) | `SWITCH_DRAIN_CAP_S` | 20 minutes, then the swap proceeds |
