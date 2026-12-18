@@ -1,6 +1,6 @@
 # Smart chat model: a second GPU chat model, swapped in on demand
 
-Status: design agreed 2026-12-18, not built.
+Status: built 2026-12-18 (steps 1-5); live validation pending (step 6).
 
 ## What callers see
 
@@ -36,7 +36,9 @@ The gateway effort tiers built earlier on this branch are removed.
 3. Alternating callers do not thrash the card: a model that was just swapped in keeps it for a
    minimum time while it has work.
 4. Renders and other leases keep today's behaviour: a render evicts the resident and resident
-   chat fails over to the CPU model.
+   chat fails over to the CPU model. While the smart model holds the card, a render waits only for
+   the smart answers already running (the operator's choice, 2026-12-18: never cut an answer); a
+   render gate that gives up sooner (ComfyUI's, after 120 s) refuses it and the render is resubmitted.
 5. Nothing ever puts two chat engines on the card at once.
 
 ## Mechanics
@@ -55,6 +57,10 @@ The gateway effort tiers built earlier on this branch are removed.
     and swaps: to smart by taking the lease (then waiting for the engine's `/health`), to resident by
     releasing it (then waiting for the resident's `/health`);
   - the smart lease is released after the idle drain;
+  - other GPU work comes first: when ops-controller queues another job while the smart model holds
+    the card (checked every 5 s on `GET /status`), the switch stops admitting smart requests, lets the
+    running ones finish and releases the lease at once, without the minimum hold. Resident requests
+    then fail over to the CPU model while that work runs, and smart requests wait behind it;
   - reads (`GET`, such as `/v1/models`) never move the GPU;
   - while the scheduler has queued the smart lease behind other work (a render, which has evicted the
     resident), resident requests get an immediate 503 so the gateway's CPU failover serves them, as
@@ -94,6 +100,7 @@ The gateway effort tiers built earlier on this branch are removed.
 | smart lease acquire timeout | `ORDO_LEASE_ACQUIRE_TIMEOUT_S` | 60 minutes |
 | in-flight drain cap before a swap (a stuck request) | `SWITCH_DRAIN_CAP_S` | 20 minutes, then the swap proceeds |
 | wait for an engine's `/health` after a swap | `SWITCH_READY_TIMEOUT_S` | 15 minutes |
+| check for queued GPU work while holding the smart lease | `SWITCH_QUEUE_POLL_S` | 5 seconds |
 
 ## Steps
 

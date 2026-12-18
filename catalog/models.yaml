@@ -491,8 +491,19 @@ models:
     # default, the card's (temperature 1, top-p 1, min-p 0.005); reasoning effort is the template's
     # default (high), and a request's `reasoning_effort` overrides it. Eval 2026-12-18 (low / high): tool
     # calls 50/50 and 50/50, checked reasoning 10/10 and 10/10, two 63k-token long-context answers of 22k
-    # and 28k tokens closed by stop with no repetition.
-    extra_args: "--max-concurrency 1 --max-pending-requests 64 --pending-timeout-ms 1200000 --expert-residency host --expert-cache-mib 10240 --cuda-graph --spec mtp --draft-tokens 2 --structured-output"
+    # and 28k tokens closed by stop with no repetition (both runs before the presence penalty below).
+    # Corrections of the incumbent (qwen4-35b-a3b-openuncensored-ninfer, the GPU chat model), each carried or
+    # dropped (docs: model methodology, "A new entry inherits its predecessor's corrections"):
+    # - --presence-penalty 1.0: carried, as a precaution. It answers reasoning loops of the uncensored-edit
+    #   family (two on this stack), concentrated in calls over 100k tokens. NemoChonk is such an edit, and
+    #   its runs so far (0 repetition in outputs up to 28k tokens) include no call over 100k tokens. Drop it
+    #   only if replays of real agent turns over 100k tokens without it show no loops.
+    # - drop_tool_strict: dropped. --structured-output makes strict tools grammar-constrained here.
+    # - One request at a time with the GPU-side queue: carried (the flags above).
+    # - The stack's thinking budget and output limit: carried (the launcher passes the rendered values).
+    # - --preserve-thinking: not carried. It is a Qwen template option (earlier turns' reasoning kept in
+    #   context), not a failure fix; on the Mistral 5 template it is untested, so the fork's default runs.
+    extra_args: "--max-concurrency 1 --max-pending-requests 64 --pending-timeout-ms 1200000 --expert-residency host --expert-cache-mib 10240 --cuda-graph --spec mtp --draft-tokens 2 --structured-output --presence-penalty 1.0"
     vision: { enabled: true, max_context: 524288 }
     # The card's three levels; low and high answered on the engine in the 2026-12-18 eval.
     gateway: { reasoning_efforts: [low, high, max] }
@@ -515,7 +526,8 @@ models:
     vram_reserve_gb: 1.0
     kv_kb_per_token: 6.4
     ctx_default: 524288
-    extra_args: "--max-concurrency 1 --max-pending-requests 64 --pending-timeout-ms 1200000 --expert-residency host --expert-cache-mib 10240 --cuda-graph --spec mtp --draft-tokens 2 --structured-output"
+    # The same flags as the uncensored entry, the presence penalty included, so the two stay comparable.
+    extra_args: "--max-concurrency 1 --max-pending-requests 64 --pending-timeout-ms 1200000 --expert-residency host --expert-cache-mib 10240 --cuda-graph --spec mtp --draft-tokens 2 --structured-output --presence-penalty 1.0"
     vision: { enabled: true, max_context: 524288 }
     gateway: { reasoning_efforts: [low, high, max] }
     auto: false

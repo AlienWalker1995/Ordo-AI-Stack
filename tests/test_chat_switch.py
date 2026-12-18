@@ -75,6 +75,9 @@ class StubOps:
     def __init__(self, resident: StubEngine, smart: StubEngine, *, reject: bool = False, queued_polls: int = 0):
         # queued_polls: the lease waits behind other work (a render) for this many /status polls.
         self.resident, self.smart, self.reject, self.queued_polls = resident, smart, reject, queued_polls
+        # Another job (a render) queued: the scheduler admits nothing else and restores no resident until
+        # the test clears it.
+        self.other_queued = False
         self.filed: list[float] = []
         self.released: list[float] = []   # completions that ended an admitted lease (not startup cleanup)
         self.running = False
@@ -87,7 +90,13 @@ class StubOps:
     def _sched(self):
         if self.reject:
             return {"running": [], "rejected": [JOB], "queued": []}
-        return {"running": [{"id": JOB}] if self.running else [], "rejected": [], "queued": []}
+        queued = [{"id": "gate-comfyui"}] if self.other_queued else []
+        if self.filed and not self.running and not self.released_all():
+            queued.append({"id": JOB})
+        return {"running": [{"id": JOB}] if self.running else [], "rejected": [], "queued": queued}
+
+    def released_all(self):
+        return len(self.released) >= len(self.filed)
 
     def app(self):
         @web.middleware
@@ -102,7 +111,7 @@ class StubOps:
             body = await request.json()
             assert body["id"] == JOB and body["vram_gb"] == 29.3
             self.filed.append(time.monotonic())
-            if not self.reject and self.queued_polls == 0:
+            if not self.reject and self.queued_polls == 0 and not self.other_queued:
                 self._admit()
             return web.json_response(self._sched())
 
@@ -112,16 +121,16 @@ class StubOps:
                 self.released.append(time.monotonic())
                 self.running = False
                 self.smart.up = False
-                self.resident.up = True
+                self.resident.up = not self.other_queued   # the render takes the card instead
             return web.json_response({"running": [], "rejected": []})
 
         async def heartbeat(_request):
             return web.json_response(self._sched())
 
         async def status(_request):
-            if self.filed and not self.running and not self.reject and not self.released:
+            if self.filed and not self.running and not self.reject and not self.released_all():
                 self.queued_polls -= 1
-                if self.queued_polls <= 0:
+                if self.queued_polls <= 0 and not self.other_queued:
                     self._admit()
             return web.json_response({"gpu": self._sched()})
 
@@ -156,7 +165,7 @@ async def harness(monkeypatch):
         settings = {
             "SWITCH_RESIDENT_URL": urls[1], "SWITCH_SMART_URL": urls[2],
             "SWITCH_MIN_HOLD_S": "0", "SWITCH_SMART_IDLE_S": "30", "SWITCH_DRAIN_CAP_S": "30",
-            "SWITCH_READY_TIMEOUT_S": "5", "SWITCH_TICK_S": "0.05",
+            "SWITCH_READY_TIMEOUT_S": "5", "SWITCH_TICK_S": "0.05", "SWITCH_QUEUE_POLL_S": "0.05",
             "OPS_CONTROLLER_URL": urls[0], "OPS_CONTROLLER_TOKEN": OPS_TOKEN,
             "ORDO_LEASE_JOB_ID": JOB, "ORDO_LEASE_VRAM_GB": "29.3",
             "ORDO_LEASE_ACQUIRE_TIMEOUT_S": "2", "ORDO_LEASE_POLL_S": "0.05", "ORDO_LEASE_HEARTBEAT_S": "60",
@@ -327,6 +336,30 @@ async def test_resident_requests_fail_over_at_once_while_the_smart_lease_waits_b
         assert time.monotonic() - started < 0.5
         assert await smart_request == (200, {"model": "smart", "id": "s1"})
     assert smart.answered == ["s1"]
+
+
+@pytest.mark.asyncio
+async def test_queued_gpu_work_takes_the_card_after_the_smart_answer_in_progress(harness):
+    """A render queued while the smart model holds the GPU: the running smart answer finishes, then the lease
+    is released at once (no minimum hold, no idle drain). Meanwhile resident requests fail over, and a new
+    smart request waits for the lease behind the render."""
+    url, app, resident, smart, ops = await harness(SWITCH_MIN_HOLD_S="60", SWITCH_SMART_IDLE_S="60")
+    async with aiohttp.ClientSession() as s:
+        await _chat(s, url, "smart", "s0")
+        running = asyncio.create_task(_chat(s, url, "smart", "s1", seconds=0.5))
+        await _until(lambda: len(smart.started) == 2)
+        ops.other_queued = True                                    # a render is submitted
+        await _until(lambda: app[chat_switch.SWITCH].status()["draining"])
+        later = asyncio.create_task(_chat(s, url, "smart", "s2"))
+        assert await running == (200, {"model": "smart", "id": "s1"})   # not cut off
+        await _until(lambda: ops.released)
+        assert ops.released[0] >= smart.started[1] + 0.5 - 0.05   # released only after s1 finished
+        assert smart.answered == ["s0", "s1"]                     # s2 was not admitted on the way out
+        status, _ = await _chat(s, url, "resident", "r1")         # the render holds the card
+        assert status in (502, 503)
+        ops.other_queued = False                                   # the render ends
+        assert await later == (200, {"model": "smart", "id": "s2"})
+    assert len(ops.filed) == 2
 
 
 def test_config_refuses_to_start_incomplete(monkeypatch):
