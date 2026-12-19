@@ -31,6 +31,11 @@ the other side's waiting requests are served. Renders and other leases are uncha
 evicts the resident engine, a resident request fails at once (connection refused -> 502) and the gateway's
 CPU failover serves it, exactly as without the switch.
 
+`POST /_chat_switch/yield` asks for the card back: `ordo deploy` calls it, because a smart window lasts
+as long as the model is used and a deploy cannot wait that out. An idle smart model (nothing in flight or
+waiting, no request within the busy grace) gives the card back at once and the call answers
+`{"yielded": true}` when the resident model serves again; a smart model in use keeps it (`false`).
+
 The lease client is the gpu-gate's (gate.Residency: acquire with withdraw-on-timeout, heartbeats that
 re-file a lost lease, stranded-lease cleanup at startup), so there is one lease client in the stack.
 
@@ -170,6 +175,7 @@ class Switch:
         self.waiting = dict.fromkeys(MODELS, 0)
         self.failed: dict[str, str] = {}   # model -> why its waiting requests are refused (one swap)
         self.changed = asyncio.Condition()
+        self.yield_requests: list[asyncio.Future[bool]] = []   # callers of /yield waiting for their answer
         self.stats = {"swaps": dict.fromkeys(MODELS, 0), "refused": dict.fromkeys(MODELS, 0),
                       "forced_drains": 0, "yielded_to_gpu_work": 0, "last_swap_seconds": None,
                       "last_error": ""}
@@ -213,6 +219,28 @@ class Switch:
             self.changed.notify_all()
 
     # --- the swap policy ----------------------------------------------------------------------
+    async def yield_card(self) -> bool:
+        """Give the card back to the resident model if the smart model is idle. True when the resident
+        model holds the card and serves; False when the smart model is in use and keeps it."""
+        answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        async with self.changed:
+            self.yield_requests.append(answer)
+            self.changed.notify_all()
+        return await answer
+
+    async def _answer_yield_requests(self, now: float) -> None:
+        if self.active == SMART:
+            in_use = (self.draining or self.in_flight[SMART] or self.waiting[SMART]
+                      or now - self.last_activity[SMART] < self.cfg.busy_grace_seconds)
+            if not in_use:
+                LOG.info("asked for the GPU back and the smart model is idle: giving it back")
+                await self._swap_to(RESIDENT)
+        yielded = self.active == RESIDENT and self.ready and not self.lease.held
+        requests, self.yield_requests = self.yield_requests, []
+        for answer in requests:
+            if not answer.done():
+                answer.set_result(yielded)
+
     async def run(self) -> None:
         """The decision loop: woken by every admission change and once a tick."""
         while True:
@@ -233,6 +261,9 @@ class Switch:
         now = time.monotonic()
         other = _other(self.active)
         await self._heartbeat_if_due()
+        if self.yield_requests:
+            await self._answer_yield_requests(now)
+            return
         if self.lease.unreleased and not self.lease.held and now - self.last_queue_check >= self.cfg.queue_poll_seconds:
             self.last_queue_check = now
             await self.lease.retry_release()
@@ -480,6 +511,9 @@ def make_app(cfg: SwitchConfig) -> web.Application:
     async def status(request: web.Request) -> web.Response:
         return web.json_response(request.app[SWITCH].status())
 
+    async def yield_card(request: web.Request) -> web.Response:
+        return web.json_response({"yielded": await request.app[SWITCH].yield_card()})
+
     async def handler(request: web.Request) -> web.StreamResponse:
         model, _, rest = request.match_info["tail"].partition("/")
         if model not in MODELS:
@@ -504,6 +538,7 @@ def make_app(cfg: SwitchConfig) -> web.Application:
 
     app.router.add_get(f"{CONTROL_PREFIX}/health", health)
     app.router.add_get(f"{CONTROL_PREFIX}/status", status)
+    app.router.add_post(f"{CONTROL_PREFIX}/yield", yield_card)
     app.router.add_route("*", "/{tail:.*}", handler)
     return app
 

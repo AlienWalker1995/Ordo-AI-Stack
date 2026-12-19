@@ -437,6 +437,41 @@ async def test_back_to_back_requests_keep_the_card_for_the_minimum_hold(harness)
     assert len(ops.released) == 1
 
 
+async def _yield(session, url: str) -> dict:
+    async with session.post(f"{url}{chat_switch.CONTROL_PREFIX}/yield") as r:
+        assert r.status == 200
+        return await r.json()
+
+
+@pytest.mark.asyncio
+async def test_an_idle_smart_model_gives_the_card_back_when_asked(harness):
+    """`ordo deploy` asks for the card back instead of waiting out a window that can last all day. An
+    idle smart model (nothing in flight or waiting, no request within the busy grace) gives it back at
+    once, without the idle timeout; the answer comes when the resident model is serving again."""
+    url, _, resident, smart, ops = await harness(SWITCH_BUSY_GRACE_S="0.2")
+    async with aiohttp.ClientSession() as s:
+        assert (await _yield(s, url))["yielded"] is True              # the resident already has it
+        assert ops.filed == []
+        await _chat(s, url, "smart", "s1")
+        refused = await _yield(s, url)                                 # a request just finished: in use
+        assert refused["yielded"] is False and ops.released == []
+        await asyncio.sleep(0.3)
+        assert (await _yield(s, url))["yielded"] is True
+        assert len(ops.released) == 1 and resident.up and not smart.up
+        assert await _chat(s, url, "resident", "r1") == (200, {"model": "resident", "id": "r1"})
+
+
+@pytest.mark.asyncio
+async def test_a_smart_model_with_a_request_in_flight_keeps_the_card(harness):
+    url, _, _, _, ops = await harness()
+    async with aiohttp.ClientSession() as s:
+        await _chat(s, url, "smart", "s0")
+        long_answer = asyncio.create_task(_chat(s, url, "smart", "s1", seconds=0.5))
+        await asyncio.sleep(0.1)
+        assert (await _yield(s, url))["yielded"] is False
+        assert (await long_answer)[0] == 200 and ops.released == []
+
+
 def test_config_refuses_to_start_incomplete(monkeypatch):
     for key in ("SWITCH_RESIDENT_URL", "SWITCH_SMART_URL", "OPS_CONTROLLER_URL", "OPS_CONTROLLER_TOKEN",
                 "OPS_CONTROLLER_TOKEN_FILE", "ORDO_LEASE_JOB_ID", "ORDO_LEASE_VRAM_GB"):

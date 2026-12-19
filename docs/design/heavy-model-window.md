@@ -62,6 +62,12 @@ The gateway effort tiers built earlier on this branch are removed.
     running ones finish and releases the lease at once, without the minimum hold. Resident requests
     then fail over to the CPU model at once while that work runs (the switch does not wait for the
     resident engine while other GPU work is queued or admitted), and smart requests wait behind it;
+  - a deploy does not wait out a window: `ordo deploy` treats the smart lease as a chat model on the
+    card, not a job. With only that lease held and the agent idle it asks the switch for the card back
+    (`POST /_chat_switch/yield`): an idle smart model (nothing in flight or waiting, no request within
+    the busy grace) gives it back at once, a smart model in use keeps it and the deploy waits. A busy
+    agent in a window counts as the agent's wait, so the deploy's agent drain (new work paused after
+    30 minutes) ends it. Any other lease still holds a deploy;
   - reads (`GET`, such as `/v1/models`) never move the GPU;
   - while the scheduler has queued the smart lease behind other work (a render, which has evicted the
     resident), resident requests get an immediate 503 so the gateway's CPU failover serves them, as
