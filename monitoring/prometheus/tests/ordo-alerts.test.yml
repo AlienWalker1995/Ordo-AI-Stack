@@ -229,8 +229,8 @@ tests:
             exp_annotations:
               summary: the GPU chat service is down and not evicted for a GPU lease
               description: >-
-                inference-engine-gpu:8080/health does not answer 200 and no GPU lease has evicted it. Read `docker
-                logs ordo-inference-engine-gpu-1`.
+                inference-engine-gpu:8080/health does not answer 200, no GPU lease has evicted it and the
+                smart chat model does not have its slot. Read `docker logs ordo-inference-engine-gpu-1`.
 
   # A healthy GPU chat engine that is not evicted does not fire.
   - interval: 1m
@@ -511,3 +511,38 @@ tests:
               description: >-
                 indexer in project media stopped with a non-zero exit
                 code 5 minutes ago and is not running. Read `docker logs indexer`.
+
+  # The smart chat model has the fast one's slot on the card: the fast engine is stopped on purpose
+  # (standby, exit 137), with no lease and no eviction. Nothing pages: not the engine-down rule, not
+  # the crash rule, and chat is not on the CPU fallback (the smart model answers on the GPU).
+  - interval: 1m
+    input_series:
+      - series: 'ordo_gpu_chat_up'
+        values: '0x40'
+      - series: 'ordo_gpu_resident_evicted{resident="inference-engine-gpu"}'
+        values: '0x40'
+      - series: 'ordo_gpu_resident_standby{resident="inference-engine-gpu"}'
+        values: '1x40'
+      - series: 'ordo_gpu_resident_evicted{resident="inference-engine-smart"}'
+        values: '0x40'
+      - series: 'ordo_gpu_resident_standby{resident="inference-engine-smart"}'
+        values: '0x40'
+      - series: 'ordo_container_exited_with_error{service="inference-engine-gpu"}'
+        values: '1x40'
+      - series: 'ordo_gpu_leases_running'
+        values: '0x40'
+      - series: 'ordo_gpu_leases_queued'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: InferenceEngineGpuDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: ContainerExitedWithError
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: ChatServedByCpuFallback
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: GpuResidentEvictedWithoutLease
+        exp_alerts: []

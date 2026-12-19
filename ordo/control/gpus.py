@@ -19,7 +19,6 @@ from .broker import Broker
 from .responses import error
 from .scheduler import Job, Scheduler
 
-
 # The longest one call may hold a resident against eviction. A holder renews a short hold while it
 # is alive, so a holder that died keeps queued work waiting for at most this long.
 MAX_RESIDENT_HOLD_SECONDS = 120.0
