@@ -152,7 +152,9 @@ instead (and tries again on the next pass) while any of these holds:
 - the checkout is not on `main` (do feature work in a worktree, not in the deploy checkout);
 - the checkout has uncommitted changes to tracked files, or commits that are not on `origin/main`
   (held only until the rescue below settles them into a pull request);
-- a GPU lease is held;
+- a GPU lease is held. The smart chat model's lease is the one exception: with only that lease held and
+  the agent idle, the deploy asks the chat switch for the card back and goes ahead; with the agent busy in
+  that window it counts as a busy agent (drained as below); any other lease still holds the deploy;
 - a one-off job container of the project is running (an eval);
 - the agent is busy: a turn in flight, or a `hermes` CLI session (`hermes -z`, `hermes chat`).
   When a busy agent is the only thing holding a deploy for 30 minutes, the deploy drains it: `hermes pause`
