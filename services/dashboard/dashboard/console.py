@@ -289,8 +289,9 @@ def build_attention(cards: list[dict], containers_by_id: dict, hardware: dict,
                     leases: list[dict] | None = None, now: float | None = None) -> list[dict]:
     """What needs a person, most severe first. Finished jobs and stopped services are not
     problems; a failing health probe, an unhealthy or crashed container, a nearly full disk and
-    a rejected GPU job are. A chat model evicted so a render can borrow its GPU is stopped on
-    purpose, so its failing probe is not a problem either. `host_rows` are the Services table's
+    a rejected GPU job are. A chat model stopped on purpose — evicted so a render can borrow its
+    GPU, or swapped out for another chat model that holds its slot — is not answering by failure,
+    so its failing probe is not a problem either. `host_rows` are the Services table's
     rows outside the ordo project: a crashed one is critical and an unhealthy one a warning,
     each naming its project; stopping or finishing one is a choice, not a problem.
 
@@ -301,9 +302,12 @@ def build_attention(cards: list[dict], containers_by_id: dict, hardware: dict,
     The failing probe of an `external` card (a service outside the stack, from the operator's
     `extra_service_catalogs`) is a warning: the stack does not run that service."""
     items: list[dict] = []
-    evicted = set((status_gpu or {}).get("evicted_residents") or {})
+    # A resident stopped on purpose reads quiet in both ways it can be stopped: evicted for a
+    # lease, or displaced because another chat model holds its slot on the card.
+    gpu_status = status_gpu or {}
+    away = set(gpu_status.get("evicted_residents") or {}) | set(gpu_status.get("displaced_residents") or [])
     for card in cards or []:
-        if card.get("ok") is False and (card.get("ops_service") or card.get("id")) not in evicted:
+        if card.get("ok") is False and (card.get("ops_service") or card.get("id")) not in away:
             items.append({"id": f"probe-down:{card.get('id')}",
                           "severity": "warning" if card.get("external") else "critical",
                           "title": f"{card.get('name')} is not responding",
@@ -592,8 +596,10 @@ def _ordo_row(compose: str | None, name: str, container: dict | None, open_url=N
         if verdict == "up" and error:
             verdict = "unhealthy"  # the container runs but its HTTP probe fails
         control = "host" if compose in NOT_CONTROLLABLE else "ordo"
-    # A resident evicted so a render can borrow its GPU must not be started from here: that
-    # would put a second tenant on the leased card. It comes back when the lease is released.
+    # A resident stopped on purpose must not be started from here: evicted for a lease, that would
+    # put a second tenant on the leased card; displaced, the control plane refuses the start while
+    # another chat model holds the slot. It comes back when the lease is released, or on the next
+    # request that swaps it back.
     actions = actions_for(verdict) if control == "ordo" and not lent and verdict != "unknown" else []
     return _table_row(
         row_id=f"ordo:{compose}" if compose else f"link:{card_id}", name=name, project=ORDO_PROJECT,
@@ -708,7 +714,11 @@ def build_service_table(cards: list[dict], containers_by_id: dict,
     container from the host-wide /containers, enriched by the managed projects' /projects. With the
     control plane down, a row bound to a container is `unknown` and offers no actions. `groups`
     (the manifest's service_groups) nests the containers of one service under one row."""
-    evicted = set((status_gpu or {}).get("evicted_residents") or {})
+    # A resident stopped on purpose is away on purpose either way it is stopped: evicted for a
+    # lease, or displaced because another chat model holds its slot. Both read as lent (no start
+    # action, no darkened group): the control plane refuses a start in either state.
+    gpu_status = status_gpu or {}
+    away = set(gpu_status.get("evicted_residents") or {}) | set(gpu_status.get("displaced_residents") or [])
     containers_by_id = containers_by_id or {}
     rows: list[dict] = []
     claimed: set[str] = set()
@@ -719,11 +729,11 @@ def build_service_table(cards: list[dict], containers_by_id: dict,
         rows.append(_ordo_row(compose, card.get("name") or card.get("id"),
                               containers_by_id.get(compose) if compose else None, card.get("open_url"),
                               card.get("error") if card.get("ok") is False else None,
-                              card_id=card.get("id"), probe_ok=card.get("ok"), lent=compose in evicted,
+                              card_id=card.get("id"), probe_ok=card.get("ok"), lent=compose in away,
                               control_plane_up=control_plane_up))
     for sid, container in sorted(containers_by_id.items()):
         if sid not in claimed:
-            rows.append(_ordo_row(sid, sid, container, lent=sid in evicted))
+            rows.append(_ordo_row(sid, sid, container, lent=sid in away))
     rows = _nest_groups(rows, groups or [], cards or [])
 
     ordo_names = {c.get("name") for c in containers_by_id.values() if c.get("name")}

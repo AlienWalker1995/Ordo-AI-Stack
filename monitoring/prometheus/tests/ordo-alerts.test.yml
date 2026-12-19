@@ -546,3 +546,37 @@ tests:
       - eval_time: 30m
         alertname: GpuResidentEvictedWithoutLease
         exp_alerts: []
+
+  # Dead chat-switch: the smart model held the slot and nothing gave it back; a render evicts the
+  # smart model while the fast engine stays on standby (its evicted series is 0). Chat is on the
+  # CPU fallback anyway, so the warning must fire off the smart model's eviction.
+  - interval: 1m
+    input_series:
+      - series: 'ordo_gpu_resident_evicted{resident="inference-engine-gpu"}'
+        values: '0x35'
+      - series: 'ordo_gpu_resident_evicted{resident="inference-engine-smart"}'
+        values: '0x5 1x30'
+      - series: 'ordo_gpu_resident_standby{resident="inference-engine-gpu"}'
+        values: '1x35'
+      - series: 'ordo_gpu_leases_running'
+        values: '0x5 1x30'
+      - series: 'ordo_gpu_leases_queued'
+        values: '0x35'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ChatServedByCpuFallback
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: ChatServedByCpuFallback
+        exp_alerts:
+          - exp_labels: {severity: warning, resident: inference-engine-smart}
+            exp_annotations:
+              summary: Chat is on the CPU fallback (GPU chat model evicted)
+              description: >-
+                The GPU chat model is evicted for a GPU lease (usually a media render), so local-chat
+                traffic is served by the CPU fallback, which unloads its model after 10 idle minutes, so
+                the first reply can take ~20 s longer while it reloads. Responses are slower while it lasts.
+                Resolves automatically when the lease completes and the GPU model is restored.
+      - eval_time: 8m
+        alertname: GpuResidentEvictedWithoutLease
+        exp_alerts: []

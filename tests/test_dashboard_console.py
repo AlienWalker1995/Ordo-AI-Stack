@@ -400,6 +400,17 @@ def test_a_model_evicted_for_a_render_is_not_an_alert():
     assert [i["title"] for i in items] == ["llama.cpp (GPU) is not responding"]
 
 
+def test_a_model_swapped_out_for_another_is_not_an_alert():
+    # The smart model holds the slot (SMART_WINDOW: no lease, nothing evicted): the fast engine is
+    # standby, its container stopped and its probe failing, all on purpose. Neither reads as a
+    # problem — only the same failure with neither a render nor a swap behind it does.
+    cards = [{"id": "inference-engine-gpu", "ops_service": "inference-engine-gpu", "name": "llama.cpp (GPU)", "ok": False,
+              "error": "[Errno -2] Name or service not known"}]
+    rows = containers(inference_engine_gpu={"state": "exited", "status": "Exited (137) 5 seconds ago"})
+    items = console.build_attention(cards, rows, {"disk_pct": 10, "ram_pct": 10}, SMART_WINDOW)
+    assert items == []
+
+
 def test_a_failed_host_container_is_critical_and_names_its_project():
     # The Overview feeds build_attention the table's rows outside the ordo project: a crashed
     # one needs a person, and the item says which stack it is in.
@@ -818,6 +829,20 @@ def test_service_table_lists_a_catalog_card_whose_container_is_missing_as_stoppe
     cards = [{"id": "n8n", "name": "n8n", "category": "automation", "ops_service": "n8n",
               "open_url": None, "ok": False, "error": "container missing", "background": False}]
     assert console.build_service_table(cards, {})[0]["verdict"] == "stopped"
+
+
+def test_a_swapped_out_resident_reads_lent_and_offers_no_start():
+    # The smart model holds the slot (SMART_WINDOW): the fast engine is displaced, a resident
+    # stopped on purpose like an evicted one. Its row reads away-on-purpose (lent) and offers no
+    # start: LeaseGuard.conflict refuses one with a 409 ("is standby") while another chat model
+    # has the slot.
+    cards = [{"id": "inference-engine-gpu", "name": "llama.cpp (GPU)", "category": "inference",
+              "ops_service": "inference-engine-gpu", "open_url": None, "ok": False,
+              "error": "[Errno -2] Name or service not known", "background": True}]
+    rows = {"inference-engine-gpu": {"id": "inference-engine-gpu", "state": "exited", "health": None,
+                                     "status": "Exited (137) now"}}
+    row = console.build_service_table(cards, rows, SMART_WINDOW)[0]
+    assert row["lent"] is True and row["actions"] == []
 
 
 @pytest.mark.parametrize("verdict, actions", [

@@ -220,13 +220,18 @@ groups:
           description: >-
             A GPU lease has kept {{ $labels.resident }} stopped for over 2 hours (the longest render
             observed took 54 minutes). Check the running lease on ops-controller's /status.
-      # While the GPU model is evicted for a lease, local-chat traffic is served by the CPU
+      # While a GPU chat model is evicted for a lease, local-chat traffic is served by the CPU
       # fallback INSIDE the gateway: the caller still sees `local-chat`, so the switch is
       # invisible without this. The usual cause is a media render holding the GPU lease; two
-      # minutes keeps sub-minute blips out. Resolves when the lease completes and the GPU model
-      # is restored (the Discord receiver sends the resolved notification too).
+      # minutes keeps sub-minute blips out. Either chat model counts: when the smart model holds
+      # the slot and the chat-switch is dead (nothing gave the slot back), a render evicts the
+      # smart model and the fast one stays on standby, yet chat is on the CPU fallback all the
+      # same. Resolves when the lease completes and the evicted model is restored (the Discord
+      # receiver sends the resolved notification too).
       - alert: ChatServedByCpuFallback
-        expr: ordo_gpu_resident_evicted{resident="inference-engine-gpu"} == 1
+        expr: |-
+          ordo_gpu_resident_evicted{resident="inference-engine-gpu"} == 1
+            or ordo_gpu_resident_evicted{resident="inference-engine-smart"} == 1
         for: 2m
         labels:
           severity: warning
