@@ -153,7 +153,9 @@ instead (and tries again on the next pass) while any of these holds:
 - the checkout has uncommitted changes to tracked files, or commits that are not on `origin/main`
   (held only until the rescue below settles them into a pull request);
 - a GPU lease is held. The smart chat model's lease is the one exception: with only that lease held and
-  the agent idle, the deploy asks the chat switch for the card back and goes ahead; with the agent busy in
+  the agent idle, the deploy asks the chat switch for the card back; an idle smart model (nothing in
+  flight or waiting, no request within the 30 s busy grace) gives it back at once and the deploy goes
+  ahead, while a smart model still in use keeps the card and the deploy waits; with the agent busy in
   that window it counts as a busy agent (drained as below); any other lease still holds the deploy;
 - a one-off job container of the project is running (an eval);
 - the agent is busy: a turn in flight, or a `hermes` CLI session (`hermes -z`, `hermes chat`).
