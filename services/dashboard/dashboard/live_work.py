@@ -17,8 +17,6 @@ INFLIGHT_TTL_S = 30 * 60  # safety net for a start whose end was lost (gateway r
 RECENT_MAX = 1000
 RECENT_MAX_AGE_S = 24 * 3600
 WINDOW_S = 300
-# The two chat engines always appear under "engines", even idle.
-ENGINES = ("inference-engine-gpu", "inference-engine-cpu")
 
 _EVENT_FIELDS = ("call_id", "caller", "model_group", "model", "deployment", "prompt_tokens", "fallback")
 
@@ -82,7 +80,9 @@ class WorkStore:
         for record in inflight:
             record["running_s"] = round(max(0.0, now - record["started_at"]), 1)
         inflight.sort(key=lambda r: r["started_at"])
-        engines: dict[str, dict] = {name: {"inflight": 0} for name in ENGINES}
+        # Keyed by the engine the gateway names for each request: only engines with work in flight
+        # appear, so a new engine needs nothing here.
+        engines: dict[str, dict] = {}
         for record in inflight:
             engines.setdefault(record["deployment"] or "unknown", {"inflight": 0})["inflight"] += 1
         return {

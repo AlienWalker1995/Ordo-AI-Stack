@@ -240,12 +240,14 @@ export function kpiTiles(overview, perf) {
       // Starting: the chat model's own engine is loading (after a restart or a model switch);
       // nobody answers yet, but nothing is wrong.
       value: chat.state === 'starting' ? 'Starting' : answering ? deviceLabel(answering.device) : 'Nobody',
+      // Swapped: another chat model has the GPU for now, and the chat model's next request takes it back.
       sub: chat.state === 'fallback' ? `${answering.model} standing in · ${chat.reason}`
-        : chat.state === 'starting' ? `${answering.model} on ${deviceLabel(answering.device)} is loading`
-          : chat.state === 'none' ? chat.reason
-            : answering?.model || '',
+        : chat.state === 'swapped' ? (answering ? `${answering.model} has the GPU` : chat.reason)
+          : chat.state === 'starting' ? `${answering.model} on ${deviceLabel(answering.device)} is loading`
+            : chat.state === 'none' ? chat.reason
+              : answering?.model || '',
       tone: chat.state === 'none' ? 'danger' : chat.state === 'fallback' || chat.state === 'starting' ? 'warning' : 'fg',
-      title: 'chat from /api/overview',
+      title: chat.state === 'swapped' ? `${chat.reason} (chat from /api/overview)` : 'chat from /api/overview',
     })
     const speed = answering?.speeds?.generation_tps
     if (typeof speed === 'number') {

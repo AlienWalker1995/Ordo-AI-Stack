@@ -74,6 +74,23 @@ def test_cpu_failover_attributes_to_cpu_gguf_and_backend():
     assert tc._detect_alias(kw) == "local-chat"
 
 
+def test_the_backend_is_the_entrys_engine_not_the_proxy_in_front_of_it():
+    """chat-switch fronts both GPU chat models, so the api_base host names neither."""
+    kw = _kwargs(GPU_GGUF, "http://chat-switch:8080/smart/v1", alias="local-chat-smart")
+    for info in (kw["model_info"], kw["litellm_params"]["metadata"]["model_info"]):
+        info["engine"] = "inference-engine-smart"
+    assert tc._detect_backend(kw) == "inference-engine-smart"
+
+
+def test_every_gateway_entry_names_its_engine():
+    import yaml
+    config = yaml.safe_load((Path(__file__).resolve().parents[1] / "services" / "model-gateway" / "litellm_config.yaml").read_text(encoding="utf-8"))
+    for entry in config["model_list"]:
+        info = entry.get("model_info") or {}
+        assert str(info.get("engine", "")).startswith("inference-engine-"), entry["model_name"]
+        assert str(info["served_by"]).startswith(info["engine"]), entry["model_name"]
+
+
 def test_missing_router_info_falls_back_to_legacy_naming():
     """Telemetry must never be dropped when the router info is absent."""
     kw = {"model": "openai/local-chat", "standard_logging_object": {}}

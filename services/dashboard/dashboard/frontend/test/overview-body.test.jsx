@@ -59,6 +59,16 @@ describe('the body panels', () => {
     expect(screen.getByText('GPU lent · GPU lent to ComfyUI')).toBeTruthy()
   })
 
+  it('reads a chat model swapped out for another as swapped, with nothing standing in', async () => {
+    const overview = fixture('/api/overview')
+    const engines = overview.engines.map((e) => (
+      e.model === 'local-chat' ? { ...e, state: 'swapped', reason: 'GPU with local-chat-smart' } : e))
+    mockApi({ 'GET /api/overview': { ...overview, engines } })
+    renderInShell(<OverviewPage />)
+    expect(await screen.findByText('Swapped out · GPU with local-chat-smart')).toBeTruthy()
+    expect(screen.queryByText('Standing in for local-chat')).toBeNull()
+  })
+
   it('reads the Capacity panel as unavailable without GPUs or host metrics', async () => {
     mockApi({ 'GET /api/overview': { ...fixture('/api/overview'), gpus: [], host: {} } })
     renderInShell(<OverviewPage />)
