@@ -1597,7 +1597,7 @@ class Broker:
                 with self._evicting_lock:
                     self._evicting.difference_update(evicted)
         for job_id in admitted:   # then start the newly-admitted jobs
-            self._start_job(job_id)
+            self._start_service(job_id)
             if self.history:
                 self.history.started(job_id, evicted=list(self.scheduler.evicted_residents))
         # Finally, restore any evicted resident whose GPU-heavy work has drained (the second half of
@@ -1605,24 +1605,51 @@ class Broker:
         # empty queue, so this never thrashes the LLM between back-to-back renders.
         restored = self.scheduler.take_restorable()
         for name in restored:
-            self.backend.start(name)
+            self._start_service(name)
         return bool(admitted or evicted or restored)
 
-    def _start_job(self, job_id: str) -> None:
-        """Start an admitted job's own container. An on-demand service (stack.ON_DEMAND_LABEL, e.g. the
-        smart chat engine) has no container until its first lease, so it is brought up through compose,
-        which creates it when missing; any other job id is started if it names a container and is
-        otherwise an abstract lease (`start` does nothing)."""
+    def _start_service(self, service: str) -> None:
+        """Start the container of an admitted job, or of a resident being restored or swapped in. An
+        on-demand service (stack.ON_DEMAND_LABEL, e.g. the smart chat engine) has no container until
+        the first time it is wanted, so it is brought up through compose, which creates it when
+        missing; anything else is started if it names a container and is otherwise an abstract lease
+        (`start` does nothing)."""
         try:
-            on_demand = job_id in on_demand_services(self.backend.rendered_compose())
+            on_demand = service in on_demand_services(self.backend.rendered_compose())
         except (OSError, yaml.YAMLError) as e:
-            logger.error("cannot read the rendered compose to start job %s (%s); starting it as a plain job",
-                      job_id, e)
+            logger.error("cannot read the rendered compose to start %s (%s); starting it as a plain service",
+                      service, e)
             on_demand = False
         if on_demand:
-            self.backend.compose_up(job_id)
+            self.backend.compose_up(service)
         else:
-            self.backend.start(job_id)
+            self.backend.start(service)
+
+    def swap_residents(self, activate: str, replacing: str) -> str:
+        """Give the slot `replacing` has on the card to the standby resident `activate`: stop one,
+        start the other. This is how the fast and the smart chat model take turns, and it is not a
+        lease: nothing is evicted and nothing is held. Returns the scheduler's answer
+        (Scheduler.swap_residents: swapped, deferred, already, no-room), or "busy" when another
+        container operation is in progress and the caller should ask again. Raises ValueError for a
+        resident the scheduler does not hold."""
+        if not self.operation_lock.acquire(blocking=False):
+            return "busy"
+        try:
+            result = self.scheduler.swap_residents(activate, replacing)
+            if result == "swapped":
+                self.backend.stop(replacing)
+                self._start_service(activate)
+            if result in ("swapped", "deferred"):
+                self._persist()
+            return result
+        finally:
+            self.operation_lock.release()
+
+    def hold_resident(self, resident: str, ttl_seconds: float) -> bool:
+        """Keep a loaded resident from being evicted while it finishes an answer (see
+        Scheduler.hold_resident). Nothing starts or stops, and the hold is not persisted: it lasts
+        seconds and its holder renews it."""
+        return self.scheduler.hold_resident(resident, ttl_seconds)
 
     def _reconcile_unless_busy(self) -> None:
         """Reconcile now, or, while another operation holds the operation lock, leave it to the
@@ -1672,12 +1699,13 @@ class Broker:
         return changed
 
     def enforce_evictions(self) -> list[str]:
-        """Stop any evicted resident that is running anyway, and return their names.
+        """Stop any evicted or standby resident that is running anyway, and return their names.
 
-        A resident is evicted so a GPU lease can use its VRAM. Anything outside the scheduler can
-        start it again (a whole-stack `docker compose up -d` starts every stopped service), which
-        puts two tenants on one card: the 2026-08-08 host crash. While the scheduler holds a
-        resident evicted, its view wins. Called on the serve loop's timer.
+        A resident is evicted so a GPU lease can use its VRAM, and a standby one is stopped because
+        another resident has its slot. Anything outside the scheduler can start either again (a
+        whole-stack `docker compose up -d` starts every stopped service), which puts two tenants on
+        one card: the 2026-08-08 host crash. While the scheduler holds a resident stopped, its view
+        wins. Called on the serve loop's timer.
 
         It takes no operation lock, so it keeps guarding the card while a long verb runs. The
         evicted set is read again AFTER the container listing: a restore removes the resident from
@@ -1688,13 +1716,16 @@ class Broker:
         exclusion cannot make the resident count as running-but-not-being-evicted and get stopped
         a second time.
         """
-        if not self.scheduler.evicted_residents:
+        if not self.scheduler.evicted_residents and not self.scheduler.standby_residents:
             return []
         with self._evicting_lock:
             being_evicted = set(self._evicting)
         running = {r.get("id") for r in (self.backend.list_services() or {}).get("services", [])
                    if r.get("state") == "running"}
-        stray = sorted((set(self.scheduler.evicted_residents) & running) - being_evicted)
+        # Read after the listing, like the evicted set: a swap takes a resident out of standby
+        # before it starts it, so one that is running because it was just swapped in is not a stray.
+        stopped_on_purpose = set(self.scheduler.evicted_residents) | set(self.scheduler.standby_residents)
+        stray = sorted((stopped_on_purpose & running) - being_evicted)
         for name in stray:
             self.backend.stop(name)
         return stray
