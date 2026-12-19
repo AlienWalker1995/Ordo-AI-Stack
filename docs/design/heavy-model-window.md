@@ -1,13 +1,14 @@
 # Smart chat model: a second GPU chat model, swapped in on demand
 
-Status: built 2026-12-18 (steps 1-5); live validation pending (step 6).
+Status: built 2026-12-18 (steps 1-5); reworked 2026-12-19 so both chat models are residents of one
+slot (step 7); live validation pending (step 6).
 
 ## What callers see
 
 | Alias | Model | When the other model holds the GPU | Failover |
 |---|---|---|---|
 | `local-chat`, `local-chat-fast` | resident model (Qwen4 35B-A3B, NInfer) | the request waits; the smart model is swapped out | CPU model (render eviction, engine down) |
-| `local-chat-smart` | smart model (NemoChonk Nano 95B-A7B, NInfer-all) | the request waits for its lease; the resident is swapped out | none: it waits |
+| `local-chat-smart` | smart model (NemoChonk Nano 95B-A7B, NInfer-all) | the request waits for the swap; the resident is swapped out | none: it waits |
 | `local-chat-gpu`, `local-chat-cpu` | the two pins, unchanged | | none |
 
 Reasoning effort is the caller's (Hermes profiles and tasks). The gateway passes `reasoning_effort`
@@ -43,53 +44,73 @@ The gateway effort tiers built earlier on this branch are removed.
 
 ## Mechanics
 
-- **Smart engine:** `inference-engine-smart`, rendered from the `smart_model:` key in `ordo.yaml`. Its
-  container exists only while its lease is held: when the scheduler admits the job id
-  `inference-engine-smart` the broker brings the service up (`compose_up`, for services labelled
-  `ordo.on-demand`), and when the lease ends it stops it; the resident is then restored as for any lease
-  (`take_restorable`, only when the queue is empty).
+- **One slot, two residents.** Both chat models are residents of one slot on the card
+  (`ordo/control/scheduler.py`). The fast model starts loaded, the smart one standby (it holds no VRAM).
+  A swap (`POST /residents/swap` on ops-controller) stops the one that has the slot and starts the
+  other. It is not a lease: nothing is running, queued or evicted afterwards, so nothing that reads the
+  lease state (a deploy, an alert, the dashboard) takes a smart window for GPU work. A job (a render)
+  evicts and restores whichever model has the slot, the same way for both. The scheduler's state file
+  records which one has it, so a restarted ops-controller keeps the slot as it was.
+- **Why not a lease (the first build).** The smart model first ran as a GPU lease that evicted the fast
+  one. Every reader of the lease state then needed a special case: a deploy waited behind it for hours,
+  the CPU-fallback alert fired while the smart model was answering on the GPU, and the dashboard showed
+  the fast engine as evicted for work. Two chat models taking turns is one mechanism, not a job.
+- **Smart engine:** `inference-engine-smart`, rendered from the `smart_model:` key in `ordo.yaml`, a
+  standby resident of the fast engine's slot (`ordo/render/gpu.py`). Its container runs only while it
+  has the slot: the broker brings the service up on a swap (`compose_up`, for services labelled
+  `ordo.on-demand`) and stops it when the slot goes back.
 - **Chat switch:** `chat-switch`, a proxy in front of both engines (`services/gpu-gate/chat_switch.py`,
   run from the gpu-gate image). The gateway reaches the resident model at `/resident/...` and the smart
   model at `/smart/...`. It is the only component that sees both models' traffic, so it owns the swap:
   - it counts in-flight requests per model (it is the proxy, so the count is exact);
   - a request for the model off the card waits. Once the model on the card has held it for the minimum
     hold, or has no work, the switch stops admitting new requests to it, lets in-flight ones finish,
-    and swaps: to smart by taking the lease (then waiting for the engine's `/health`), to resident by
-    releasing it (then waiting for the resident's `/health`);
-  - the smart lease is released after the idle drain;
-  - other GPU work comes first: when ops-controller queues another job while the smart model holds
-    the card (checked every 5 s on `GET /status`), the switch stops admitting smart requests, lets the
-    running ones finish and releases the lease at once, without the minimum hold. Resident requests
-    then fail over to the CPU model at once while that work runs (the switch does not wait for the
-    resident engine while other GPU work is queued or admitted), and smart requests wait behind it;
+    and asks ops-controller for the resident swap, then waits for the other engine's `/health`;
+  - the smart model gives the slot back after the idle drain;
+  - the same mechanism, two policies. The fast model has a CPU fallback, so a render evicts it at once.
+    The smart model has none, so while it has the slot the switch holds it against eviction
+    (`POST /residents/hold`, 30 s, renewed every 10 s, also while the engine loads). A hold ends on its
+    own, so a dead switch cannot keep a render waiting;
+  - other GPU work comes first: when ops-controller queues another job while the smart model has the
+    slot (checked every 5 s on `GET /status`), the switch stops admitting smart requests, lets the
+    running ones finish and gives the slot back to the fast model at once, without the minimum hold.
+    The fast model is not loaded just to be evicted: it takes the slot already evicted, the job runs,
+    and it starts when the job ends. Resident requests fail over to the CPU model meanwhile, and
+    smart requests wait for the next swap;
   - reads (`GET`, such as `/v1/models`) never move the GPU;
-  - while the scheduler has queued the smart lease behind other work (a render, which has evicted the
-    resident), resident requests get an immediate 503 so the gateway's CPU failover serves them, as
-    during any render. An immediate admission (the usual case) does not trigger this;
-  - ops-controller unreachable while the smart model holds the card (stopped or being recreated):
+  - a smart request while a render has the card: the smart model takes the slot and starts when the
+    render ends. Resident requests get an immediate 503 meanwhile so the gateway's CPU failover serves
+    them, as during any render;
+  - ops-controller unreachable while the smart model has the slot (stopped or being recreated):
     a resident request is forwarded at once and fails over to the CPU model, as no chat request may
-    need ops-controller to complete; the release is retried until it lands, then the resident returns.
-    The lease is heartbeated while an engine loads, too;
-  - when something else evicted the resident engine, resident requests are forwarded, fail fast
-    against the stopped engine, and fail over to the CPU model, as without the switch.
-- **Lease client:** the switch imports the gpu-gate's `Residency` (acquire with withdraw-on-timeout,
-  heartbeat with re-file on 404, stranded-lease release at startup), so there is one lease client.
+    need ops-controller to complete; the swap back is asked again until it lands;
+  - a switch that starts puts the fast model back, whatever a previous one left;
+  - a deploy takes the slot back first: `ordo deploy` asks the switch (`POST /_chat_switch/yield`) once
+    the agent is idle. An idle smart model (nothing in flight or waiting, no request within the busy
+    grace) gives the slot back at once; one in use keeps it and the deploy waits. A busy agent in a
+    window is the agent's wait, which the deploy's agent drain ends.
+- **Starts are refused, not raced.** A whole-stack bring-up while the smart model has the slot, and any
+  start of the standby engine (`ordo apply`, `ordo up <service>`, ops-controller's own start routes),
+  is refused: it would load both models on one card.
 
 ## Build notes (verified against the code, 2026-12-18)
 
-- **Never two engines on the card.** Three layers keep anything but the lease from starting the smart
-  engine:
+- **Never two engines on the card.** Three layers keep anything but a resident swap from starting the
+  smart engine:
   1. it is rendered `restart: "no"`, so `ordo apply` treats it as a one-shot job it never creates or
      starts, and removes only when stopped and stale (`ordo/render/changed_set.py`);
   2. a whole-stack `ordo up` names every service but the `ordo.on-demand` ones instead of starting
      everything (it still builds the smart engine's image and fetches its model);
   3. its launcher (`scripts/llamacpp/run-on-demand.sh`) loads the model only when ops-controller's
-     unauthenticated `GET /lease` lists `inference-engine-smart` in `running_jobs`; otherwise it exits
-     0 without loading, and it exits 1 when the lease state cannot be read.
-- **Starting it on admission.** `DockerBackend.start` does nothing for a service with no container, so
-  the broker brings `ordo.on-demand` services up through `compose_up(service)` when their job is admitted.
-- **Eviction does not wait.** The broker stops an evicted resident at once, mid-answer. The chat switch
-  is what drains in-flight requests before it files the smart lease.
+     unauthenticated `GET /lease` lists `inference-engine-smart` in `loaded_residents`; otherwise it
+     exits 0 without loading, and it exits 1 when the state cannot be read.
+- **Starting it.** `DockerBackend.start` does nothing for a service with no container, so the broker
+  brings `ordo.on-demand` services up through `compose_up(service)`, on a swap and on a restore.
+- **Eviction does not wait.** The broker stops an evicted resident at once, mid-answer, unless it is
+  held. The chat switch is what drains in-flight requests before it asks for a swap.
+- **Metrics.** `ordo_gpu_resident_standby` is 1 for the model that is stopped because the other has the
+  slot; `ordo_gpu_resident_evicted` stays 0 for it. The engine-down and crashed-container alerts leave
+  a standby engine alone, and the CPU-fallback alert fires only for a real eviction.
 - **Effort.** LiteLLM's `drop_params` removes `reasoning_effort` for any model name it does not know as
   a reasoning model; the GPU entries list it in `allowed_openai_params`. `reasoning_effort_gate` keeps
   per alias only the values that alias's model accepts.
@@ -103,10 +124,12 @@ The gateway effort tiers built earlier on this branch are removed.
 | minimum hold after a swap, while the model has work | `SWITCH_MIN_HOLD_S` | 5 minutes |
 | a model still "has work" this long after its last request (a sequential caller's gap) | `SWITCH_BUSY_GRACE_S` | 30 seconds |
 | smart idle drain | `SWITCH_SMART_IDLE_S` | 10 minutes |
-| smart lease acquire timeout | `ORDO_LEASE_ACQUIRE_TIMEOUT_S` | 60 minutes |
+| wait for the card when a smart request arrives during other GPU work | `SWITCH_GPU_WAIT_S` | 60 minutes |
+| how long a swap ops-controller cannot do yet is asked again before the smart request is refused | `SWITCH_SWAP_RETRY_S` | 60 seconds |
+| one hold of the smart model (renewed at a third of it) | `SWITCH_HOLD_TTL_S` | 30 seconds |
 | in-flight drain cap before a swap (a stuck request) | `SWITCH_DRAIN_CAP_S` | 20 minutes, then the swap proceeds |
 | wait for an engine's `/health` after a swap | `SWITCH_READY_TIMEOUT_S` | 15 minutes |
-| check for queued GPU work while holding the smart lease | `SWITCH_QUEUE_POLL_S` | 5 seconds |
+| check for queued GPU work while the smart model has the slot | `SWITCH_QUEUE_POLL_S` | 5 seconds |
 
 ## Steps
 
@@ -114,9 +137,11 @@ The gateway effort tiers built earlier on this branch are removed.
 2. Done: gateway effort pass-through with per-model accepted values; `local-chat-fast` as plain resident.
 3. Done: render `smart_model:`, the dormant `inference-engine-smart`, the broker bringing it up on
    admission, the launcher guard.
-4. Done: `chat-switch`, with tests for every rule above against a stub ops-controller and engines
-   (`tests/test_chat_switch.py`).
+4. Done: `chat-switch`, with tests for every rule above against the real scheduler and broker and
+   stub engines (`tests/test_chat_switch.py`).
 5. Done: gateway aliases through `chat-switch` (checked against the real gateway image), Hermes grant.
 6. To do: validate live, under real swaps: smart request with resident busy (no answer cut off),
    resident request during a smart window, alternating callers (no thrash), a render during each
    state, `chat-switch` restart mid-window. Record the numbers here.
+7. Done (2026-12-19): both chat models are residents of one slot; the smart lease, and the special
+   cases it needed in the deploy, the alerts and the dashboard, are gone.

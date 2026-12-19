@@ -153,6 +153,10 @@ instead (and tries again on the next pass) while any of these holds:
 - the checkout has uncommitted changes to tracked files, or commits that are not on `origin/main`
   (held only until the rescue below settles them into a pull request);
 - a GPU lease is held;
+- the smart chat model is in use. It shares the fast model's place on the GPU (a swap, not a lease), and
+  a deploy starts the fast engine, so with the agent idle the deploy asks the chat switch to give the
+  place back first: an idle smart model does at once, one in use keeps it and the deploy waits. A busy
+  agent using the smart model counts as a busy agent (drained as below);
 - a one-off job container of the project is running (an eval);
 - the agent is busy: a turn in flight, or a `hermes` CLI session (`hermes -z`, `hermes chat`).
   When a busy agent is the only thing holding a deploy for 30 minutes, the deploy drains it: `hermes pause`

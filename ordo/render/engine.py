@@ -377,7 +377,7 @@ RETIRED_OUTPUTS = (
 
 @dataclasses.dataclass(frozen=True)
 class SmartChat:
-    """The smart chat model as rendered: what inference-engine-smart serves and what its lease costs."""
+    """The smart chat model as rendered: what inference-engine-smart serves and its footprint on the card."""
     model: Model
     ctx_size: int
     # weights + KV at ctx_size, as resident_vram_gb measures the resident model: the lease's footprint
