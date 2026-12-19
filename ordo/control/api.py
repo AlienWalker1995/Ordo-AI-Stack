@@ -272,6 +272,12 @@ class ControlPlane:
     def heartbeat_job(self, body: dict[str, Any]) -> dict[str, Any]:
         return self.lease_jobs.heartbeat(body)
 
+    def swap_residents(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self.lease_jobs.swap_residents(body)
+
+    def hold_resident(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self.lease_jobs.hold_resident(body)
+
     def jobs_history(self) -> dict[str, Any]:
         """Finished leases, newest first: what the orchestration tab's history table shows."""
         return {"history": self.history.tail(100) if self.history else []}

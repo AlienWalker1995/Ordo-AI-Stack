@@ -20,6 +20,11 @@ from .responses import error
 from .scheduler import Job, Scheduler
 
 
+# The longest one call may hold a resident against eviction. A holder renews a short hold while it
+# is alive, so a holder that died keeps queued work waiting for at most this long.
+MAX_RESIDENT_HOLD_SECONDS = 120.0
+
+
 class LeaseJobs:
     """Request, release and heartbeat a GPU lease through the broker."""
 
@@ -56,6 +61,38 @@ class LeaseJobs:
             return error(400, "body must include 'id'")
         if not self.broker.heartbeat(job_id):
             return error(404, f"no running job '{job_id}'")
+        return self.scheduler.status()
+
+    def swap_residents(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Give one resident's slot on the card to a standby resident (the fast and the smart chat
+        model take turns this way). The answer is the scheduler status plus `swap`: swapped,
+        deferred, already, no-room, or busy (another container operation is running: ask again)."""
+        if not self.broker:
+            return error(503, "no broker configured")
+        activate = str(body.get("activate", "")).strip()
+        replacing = str(body.get("replacing", "")).strip()
+        if not activate or not replacing:
+            return error(400, "body must include 'activate' and 'replacing'")
+        try:
+            result = self.broker.swap_residents(activate, replacing)
+        except ValueError as e:
+            return error(404, str(e))
+        return {**self.scheduler.status(), "swap": result}
+
+    def hold_resident(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Keep a loaded resident from being evicted for `ttl_s` seconds while it finishes an answer.
+        404 when it is not loaded: there is nothing to hold, and the caller's requests are gone."""
+        if not self.broker:
+            return error(503, "no broker configured")
+        resident = str(body.get("id", "")).strip()
+        try:
+            ttl = float(body.get("ttl_s", 0))
+        except (TypeError, ValueError):
+            ttl = 0.0
+        if not resident or not 0 < ttl <= MAX_RESIDENT_HOLD_SECONDS:
+            return error(400, f"body must include 'id' and 'ttl_s' between 0 and {MAX_RESIDENT_HOLD_SECONDS:g}")
+        if not self.broker.hold_resident(resident, ttl):
+            return error(404, f"resident '{resident}' is not loaded")
         return self.scheduler.status()
 
 
