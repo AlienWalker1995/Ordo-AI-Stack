@@ -43,6 +43,13 @@ still held after DRAIN_RECLAIM_AFTER_SECONDS reclaims the running kanban tasks o
 DRAIN_MAX_SECONDS is lifted and reported, and the
 deploy goes back to waiting for an idle agent.
 
+The smart chat model's window is a GPU lease too (chat-switch holds it while that model is on the
+card), and it lasts as long as the model is used: all day, with an agent working on it (2026-12-19: a
+merged change waited 18 hours behind one). It is a chat model on the card, not a job, so it is not
+waited out: with only that lease held and the agent idle, the deploy asks chat-switch to hand the card
+back (`/yield`, refused while the smart model is in use), and a busy agent in that window counts as the
+agent's wait, which the drain above ends.
+
 The second gate check narrows the window in which a turn can start before `ordo apply` recreates
 the agent to the length of the apply itself (render and recreate; the builds are already done).
 
@@ -64,6 +71,7 @@ import urllib.request
 from pathlib import Path
 from typing import IO, Protocol
 
+from ..render import compose
 from . import bringup
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -90,6 +98,16 @@ DRAIN_RECLAIM_AFTER_SECONDS = 1200
 # The reason the drain's `hermes pause` carries: how a pause this command set is told from an operator's.
 DRAIN_REASON = "ordo deploy draining"
 AGENT_BUSY = "the agent is busy"
+# The smart chat model's window: the lease kind only chat-switch files (services/gpu-gate/chat_switch.py),
+# and how that switch is asked for the card back. Its answer comes once the resident model is back,
+# which is a model load (about a minute).
+CHAT_LEASE_KIND = "chat"
+YIELD_TIMEOUT_SECONDS = 300
+_YIELD_SCRIPT = (
+    "import urllib.request; "
+    f"print(urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:{compose.CHAT_SWITCH_PORT}/_chat_switch/yield', method='POST'), "
+    f"timeout={YIELD_TIMEOUT_SECONDS - 20}).read().decode())"
+)
 # What `waiting` holds when origin/main itself could not be fetched (no commit to name).
 UNFETCHED = "origin/main (not fetched)"
 # Changes made on the checkout outside a pull request are saved as one once they have been unchanged
@@ -155,6 +173,8 @@ class Host(Protocol):
     def is_ancestor(self, older: str, newer: str) -> bool: ...
     def fast_forward(self, sha: str) -> bool: ...
     def gpu_leased(self) -> bool: ...                 # GateUnknown when it cannot be read
+    def chat_window_only(self) -> bool: ...           # the only lease is the smart chat model's; GateUnknown
+    def yield_chat_window(self) -> bool: ...          # ask chat-switch for the card back; True = the resident has it
     def running_jobs(self) -> list[str]: ...          # GateUnknown when it cannot be read
     def agent_busy(self) -> str | None: ...           # why the agent is busy; GateUnknown when unreadable
     def agent_pause(self) -> str | None: ...          # the agent's pause reason ("" = none given); None = not paused
@@ -238,7 +258,18 @@ def blocking_gate(host: Host) -> str | None:
     """Why the stack cannot be recreated right now, or None when every runtime gate holds."""
     try:
         if host.gpu_leased():
-            return "a GPU lease is held"
+            if not host.chat_window_only():
+                return "a GPU lease is held"
+            # The smart chat model's window. The agent's turns are what keep it in use, so its wait is
+            # the agent's (and is drained like it); with the agent idle, the switch gives the card back
+            # unless someone else is using the smart model.
+            busy = host.agent_busy()
+            if busy:
+                return f"{AGENT_BUSY} ({busy}, on the smart chat model)"
+            if not host.yield_chat_window():
+                return "the smart chat model is in use"
+            if host.gpu_leased():
+                return "a GPU lease is held"
         jobs = host.running_jobs()
         if jobs:
             return f"a one-off job is running ({', '.join(jobs)})"
@@ -821,6 +852,28 @@ class RealHost:
         except bringup.LeaseUnknown as e:
             raise GateUnknown(str(e)) from e
 
+    def chat_window_only(self) -> bool:
+        try:
+            gpu = bringup.read_gpu_status(self.project)
+        except bringup.LeaseUnknown as e:
+            raise GateUnknown(str(e)) from e
+        running = (gpu or {}).get("running") or []
+        return bool(running) and not (gpu or {}).get("queued") and all(job.get("kind") == CHAT_LEASE_KIND
+                                                                         for job in running)
+
+    def yield_chat_window(self) -> bool:
+        try:
+            container = bringup.find_running_container(self.project, compose.CHAT_SWITCH_SERVICE)
+        except bringup.LeaseUnknown as e:
+            raise GateUnknown(str(e)) from e
+        if container is None:
+            return False
+        proc = self._docker(["exec", container, "python", "-c", _YIELD_SCRIPT], timeout=YIELD_TIMEOUT_SECONDS)
+        try:
+            return json.loads(proc.stdout)["yielded"] is True
+        except (ValueError, KeyError, TypeError) as e:
+            raise GateUnknown(f"{container} did not answer /yield: {(proc.stderr or proc.stdout).strip()[-200:]}") from e
+
     def running_jobs(self) -> list[str]:
         proc = self._docker(["ps", "--filter", f"label=com.docker.compose.project={self.project}",
                              "--filter", "label=com.docker.compose.oneoff=True",
@@ -899,9 +952,10 @@ class RealHost:
         self._docker(["exec", "--user", "hermes", container, "hermes", "kanban", "reclaim", "--reason", reason,
                       task_id])
 
-    def _docker(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+    def _docker(self, args: list[str], timeout: float = 60) -> subprocess.CompletedProcess[str]:
         try:
-            proc = subprocess.run(["docker", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+            proc = subprocess.run(["docker", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=timeout)
         except (OSError, subprocess.SubprocessError) as e:
             raise GateUnknown(f"docker {args[0]}: {e}") from e
         if proc.returncode != 0:

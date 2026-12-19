@@ -58,6 +58,10 @@ class FakeHost:
         self.kanban_running: list[str] = []
         self.reclaimed: list[str] = []
         self.kanban_unreadable = False
+        # The smart chat model's window: the only lease held is chat-switch's, and whether the switch
+        # hands the card back when asked (it refuses while the smart model is in use).
+        self.chat_window = False
+        self.chat_window_yields = True
 
     def fetch(self) -> str:
         return self.target
@@ -83,6 +87,15 @@ class FakeHost:
         if self.unknown:
             raise deploy.GateUnknown(self.unknown)
         return self.leased
+
+    def chat_window_only(self) -> bool:
+        return self.chat_window
+
+    def yield_chat_window(self) -> bool:
+        self.calls.append("yield")
+        if self.chat_window_yields:
+            self.leased = self.chat_window = False
+        return self.chat_window_yields
 
     def running_jobs(self) -> list[str]:
         return self.jobs
@@ -1184,3 +1197,84 @@ def test_the_argv_the_deploy_builds_for_prune_images_parses_in_the_cli(tmp_path,
     monkeypatch.setattr(cli_stack, "cmd_prune_images", lambda args: parsed.update(vars(args)) or 0)
     assert cli.main(argv) == 0
     assert parsed["out"] == str(tmp_path) and parsed["project"] == "ordo"
+
+
+# --- the smart chat model's window --------------------------------------------------------------------
+# chat-switch holds a GPU lease for as long as the smart chat model is in use, which can be all day
+# (2026-12-19: a merged change waited 18 hours behind one). It is a chat model on the card, not a job:
+# the deploy takes the card back the way it frees the agent.
+
+def _smart_window(host: FakeHost) -> FakeHost:
+    host.leased = host.chat_window = True
+    return host
+
+
+def test_an_idle_smart_window_is_handed_back_and_the_deploy_runs(tmp_path):
+    host = _smart_window(FakeHost())
+    assert deploy.run_once(host, out=tmp_path, now=1000.0) == 0
+    assert host.calls == ["yield", "ff", "build", "apply"]
+    assert state(tmp_path)["deployed"] == NEW
+
+
+def test_a_smart_window_in_use_makes_the_deploy_wait(tmp_path, capsys):
+    host = _smart_window(FakeHost())
+    host.chat_window_yields = False
+    assert deploy.run_once(host, out=tmp_path, now=1000.0) == 0
+    assert host.calls == ["yield"] and state(tmp_path)["waiting"] == NEW
+    assert "the smart chat model is in use" in capsys.readouterr().out
+
+
+def test_a_busy_agent_in_a_smart_window_is_drained_like_any_busy_agent(tmp_path):
+    """The agent's own turns are what keep the smart model in use: the wait counts as the agent's, so
+    the drain that keeps a busy agent from starving deploys applies, and the switch is asked only once
+    the agent is idle."""
+    host = _smart_window(FakeHost())
+    host.busy = "1 turn(s) in flight"
+    host.idle_when_paused = True
+    deploy.run_once(host, out=tmp_path, now=1000.0)
+    assert host.calls == []                                           # not asked while a turn runs
+    deploy.run_once(host, out=tmp_path, now=1000.0 + deploy.DRAIN_AFTER_SECONDS)
+    assert host.calls == ["pause"]
+    deploy.run_once(host, out=tmp_path, now=1120.0 + deploy.DRAIN_AFTER_SECONDS)
+    assert host.calls == ["pause", "yield", "ff", "build", "apply", "resume"]
+
+
+def test_another_lease_beside_the_smart_window_is_never_cut(tmp_path):
+    host = FakeHost()
+    host.leased = True                                                 # a render: not a chat window
+    deploy.run_once(host, out=tmp_path, now=1000.0)
+    assert host.calls == []
+
+
+@pytest.mark.parametrize("gpu, only_chat", [
+    ({"running": [{"id": "inference-engine-smart", "kind": "chat"}], "queued": []}, True),
+    ({"running": [{"id": "inference-engine-smart", "kind": "chat"}, {"id": "gate-comfyui", "kind": "media"}],
+      "queued": []}, False),
+    ({"running": [{"id": "inference-engine-smart", "kind": "chat"}], "queued": [{"id": "gate-comfyui"}]}, False),
+    ({"running": [{"id": "gate-comfyui", "kind": "media"}], "queued": []}, False),
+    ({"running": [], "queued": []}, False),          # leased only because a resident is still evicted
+    (None, False),
+])
+def test_a_smart_window_is_the_chat_lease_and_nothing_else(monkeypatch, gpu, only_chat):
+    monkeypatch.setattr(deploy.bringup, "read_gpu_status", lambda project: gpu)
+    assert deploy.RealHost(out=Path("out"), project="ordo").chat_window_only() is only_chat
+
+
+def test_the_switch_is_asked_inside_its_own_container(monkeypatch):
+    """No published port and no token: the same `docker exec` path the other gates read through."""
+    host = deploy.RealHost(out=Path("out"), project="ordo")
+    monkeypatch.setattr(deploy.bringup, "find_running_container", lambda project, service: None)
+    assert host.yield_chat_window() is False                       # no switch: nothing to ask
+    monkeypatch.setattr(deploy.bringup, "find_running_container", lambda project, service: f"{project}-{service}-1")
+    seen = []
+
+    def docker(args, timeout=60):
+        seen.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout='{"yielded": true}\n', stderr="")
+
+    monkeypatch.setattr(host, "_docker", docker)
+    assert host.yield_chat_window() is True
+    assert seen[0][:2] == ["exec", "ordo-chat-switch-1"] and "/_chat_switch/yield" in seen[0][-1]
+    monkeypatch.setattr(host, "_docker", lambda args, timeout=60: subprocess.CompletedProcess(args, 0, stdout="", stderr=""))
+    with pytest.raises(deploy.GateUnknown):
+        host.yield_chat_window()
