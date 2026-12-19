@@ -68,6 +68,21 @@ def test_the_lease_state_is_exported():
     assert got[("ordo_gpu_lease_ttl_remaining_seconds", lease)] == 1080   # 2 x 600s estimate - 120s held
     assert got[("ordo_gpu_resident_evicted", (("resident", "inference-engine-gpu"),))] == 1
     assert got[("ordo_gpu_resident_evicted", (("resident", "inference-engine-embed"),))] == 0
+    assert got[("ordo_gpu_resident_standby", (("resident", "inference-engine-gpu"),))] == 0
+
+
+def test_a_resident_whose_slot_another_has_is_standby_and_not_evicted():
+    """The two GPU chat models share a slot: the one that is stopped is stopped on purpose, and not for
+    a lease, so the rules that page a down engine or a long eviction leave it alone."""
+    sched = Scheduler(31.8)
+    sched.cache_idle("inference-engine-gpu", 27.5)
+    sched.register_standby("inference-engine-smart", 29.3)
+    sched.swap_residents("inference-engine-smart", "inference-engine-gpu")
+    got = _samples(metrics.render(metrics.Inputs(scheduler=sched.status())))
+    fast, smart = (("resident", "inference-engine-gpu"),), (("resident", "inference-engine-smart"),)
+    assert (got[("ordo_gpu_resident_standby", fast)], got[("ordo_gpu_resident_evicted", fast)]) == (1, 0)
+    assert (got[("ordo_gpu_resident_standby", smart)], got[("ordo_gpu_resident_evicted", smart)]) == (0, 0)
+    assert got[("ordo_gpu_leases_running", ())] == 0
 
 
 def test_a_lease_past_its_ttl_reads_zero_remaining():

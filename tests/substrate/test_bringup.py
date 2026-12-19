@@ -43,6 +43,9 @@ LEASED = {
     "queued": [],
     "evicted_residents": {"inference-engine-gpu": 27.5},
 }
+# The smart chat model has the fast one's slot: a resident swap, not a lease.
+SMART_WINDOW = {**IDLE, "idle_cached": {"inference-engine-smart": 29.3},
+                "standby_residents": {"inference-engine-gpu": 27.5}, "displaced_residents": ["inference-engine-gpu"]}
 # An ops-controller image older than the `leased` field: only the raw lists.
 LEASED_OLD_IMAGE = {k: v for k, v in LEASED.items() if k != "leased"}
 # A controller that writes its lease state to disk, and one whose last write failed.
@@ -727,3 +730,25 @@ def test_forced_down_asks_docker_nothing_about_ops_controller(monkeypatch, out_d
     calls = _down_docker(monkeypatch, running="", every="ordo-ops-controller-1 (restarting)\n")
     assert cli.main(["down", "--out", str(out_dir), "--force"]) == 0
     assert [cmd[:2] for cmd in calls] == [["docker", "compose"]]
+
+
+# --- the chat slot: two residents, one loaded -----------------------------------------------------------
+
+def test_a_whole_stack_bring_up_is_refused_while_the_smart_model_has_the_chat_slot():
+    """Not a lease, but the same hazard: an `up` of everything starts the fast engine beside the smart one."""
+    reason = bringup.lease_refusal(SMART_WINDOW, whole_stack=True, starts=set())
+    assert reason and "inference-engine-gpu" in reason and "inference-engine-smart" in reason
+
+
+def test_starting_the_standby_chat_engine_is_refused_and_other_services_are_not():
+    reason = bringup.lease_refusal(SMART_WINDOW, whole_stack=False, starts={"inference-engine-gpu", "dashboard"})
+    assert reason and "standby" in reason
+    assert bringup.lease_refusal(SMART_WINDOW, whole_stack=False, starts={"dashboard", "ops-controller"}) is None
+
+
+def test_the_default_slot_refuses_nothing():
+    """The smart model is standby by default and the fast one loaded: nothing is displaced."""
+    default = {**IDLE, "idle_cached": {"inference-engine-gpu": 27.5},
+               "standby_residents": {"inference-engine-smart": 29.3}, "displaced_residents": []}
+    assert bringup.lease_refusal(default, whole_stack=True, starts=set()) is None
+    assert bringup.lease_refusal(default, whole_stack=False, starts={"inference-engine-gpu"}) is None

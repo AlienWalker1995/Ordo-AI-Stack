@@ -1,10 +1,11 @@
-"""The smart chat engine (`smart_model:`): a second GPU chat model that only its own GPU lease starts.
+"""The smart chat engine (`smart_model:`): a second GPU chat model that shares the fast one's slot.
 
-It never shares the card with the resident chat model, and three layers keep anything but the lease
-from starting it: `ordo apply` treats it as a one-shot job it never starts (`restart: "no"`), a
-whole-stack `ordo up` leaves it out, and its launcher (scripts/llamacpp/run-on-demand.sh) loads the model
-only while ops-controller lists its lease as admitted. Every bring-up still makes its image and model
-file ready, so admitting the lease has nothing left to build or download.
+It never shares the card with the fast chat model: both are residents of one slot, and ops-controller's
+resident swap is what stops one and starts the other. Three layers keep anything else from starting it:
+`ordo apply` treats it as a one-shot job it never starts (`restart: "no"`), a whole-stack `ordo up`
+leaves it out, and its launcher (scripts/llamacpp/run-on-demand.sh) loads the model only while
+ops-controller lists it as the resident that has the slot. Every bring-up still makes its image and
+model file ready, so a swap has nothing left to build or download.
 """
 from __future__ import annotations
 
@@ -24,8 +25,9 @@ import pytest
 import yaml
 
 from ordo import cli
+from ordo.control import residents
 from ordo.host import bringup, cli_stack
-from ordo.render import compose, stack
+from ordo.render import compose, gpu, stack
 from ordo.render.catalog import Catalog
 from ordo.render.config import Source
 from ordo.render.engine import render
@@ -55,13 +57,13 @@ def test_without_smart_model_nothing_is_rendered():
     assert not [key for key in rc.env if key.startswith(("SMART_", "GATEWAY_SMART_"))]
 
 
-def test_the_smart_engine_is_dormant_and_only_its_lease_starts_it():
+def test_the_smart_engine_is_dormant_and_only_a_resident_swap_starts_it():
     svc = _render(smart_model=SMART).compose_dict()["services"][compose.SMART_CHAT_SERVICE]
     assert svc["restart"] == "no"                                   # apply: a one-shot job, never started
     assert svc["profiles"] == [compose.SMART_CHAT_PROFILE]
-    assert svc["labels"][stack.ON_DEMAND_LABEL] == "true"          # the broker brings it up on admission
+    assert svc["labels"][stack.ON_DEMAND_LABEL] == "true"          # the broker brings it up on a swap
     assert svc["entrypoint"] == ["/bin/bash", "/llamacpp-scripts/run-on-demand.sh", "run-ninfer-all-serve.sh"]
-    assert svc["environment"]["ORDO_ON_DEMAND_JOB_ID"] == compose.SMART_CHAT_SERVICE
+    assert svc["environment"]["ORDO_ON_DEMAND_RESIDENT"] == compose.SMART_CHAT_SERVICE
     assert svc["image"].startswith("ordo/ninfer-all")
     # pinned to the primary card, as the resident engine is
     assert svc["environment"]["CUDA_VISIBLE_DEVICES"] == "GPU-aaaa"
@@ -83,8 +85,22 @@ def test_the_smart_engine_reads_its_own_env_under_the_launchers_names():
     assert rc.env["LLAMACPP_MODEL"] == CATALOG.get(RESIDENT).file
 
 
-def test_the_lease_footprint_is_the_measured_one():
+def test_the_footprint_is_the_measured_one():
     assert _render(smart_model=SMART).smart.resident_vram_gb == pytest.approx(29.3, abs=0.05)
+
+
+def test_the_smart_engine_is_a_standby_resident_of_the_fast_engines_slot():
+    """Both chat models are residents of one slot: the fast one starts loaded, the smart one standby.
+    The scheduler evicts and restores whichever has the slot, and a swap between them is not a lease."""
+    rc = _render(smart_model=SMART)
+    claims = rc.gpu_inventory()
+    assert list(gpu.primary_residents(claims)) == ["inference-engine-gpu"]
+    assert gpu.standby_residents(claims) == {compose.SMART_CHAT_SERVICE: pytest.approx(29.3, abs=0.05)}
+    smart = next(c for c in claims if c.service == compose.SMART_CHAT_SERVICE)
+    assert smart.standby_for == "inference-engine-gpu"
+    assert residents.standby(rc) == {compose.SMART_CHAT_SERVICE: pytest.approx(29.3, abs=0.05)}
+    assert compose.SMART_CHAT_SERVICE not in residents.footprints(rc)
+    assert gpu.standby_residents(_render().gpu_inventory()) == {}
 
 
 @pytest.mark.parametrize("smart_model, message", [
@@ -208,7 +224,7 @@ def _run_guard(tmp_path: Path, lease_body: bytes | None) -> subprocess.Completed
         threading.Thread(target=server.serve_forever, daemon=True).start()
         port = str(server.server_address[1])
     try:
-        env = {"PATH": "/usr/bin:/bin", "ORDO_ON_DEMAND_JOB_ID": "inference-engine-smart",
+        env = {"PATH": "/usr/bin:/bin", "ORDO_ON_DEMAND_RESIDENT": "inference-engine-smart",
                "ORDO_LEASE_HOST": "127.0.0.1", "ORDO_LEASE_PORT": port}
         if "SYSTEMROOT" in os.environ:  # Windows sockets (Git Bash's /dev/tcp) need it
             env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
@@ -219,19 +235,20 @@ def _run_guard(tmp_path: Path, lease_body: bytes | None) -> subprocess.Completed
             server.shutdown()
 
 
-def test_the_guard_starts_the_engine_while_its_lease_is_admitted(tmp_path):
-    result = _run_guard(tmp_path, b'{"evicted_residents":["inference-engine-gpu"],"gpu_chat_up":false,'
-                                  b'"running_jobs":["inference-engine-smart"]}')
+def test_the_guard_starts_the_engine_while_it_has_the_chat_slot(tmp_path):
+    result = _run_guard(tmp_path, b'{"evicted_residents":[],"gpu_chat_up":false,"running_jobs":[],'
+                                  b'"loaded_residents":["inference-engine-smart"]}')
     assert result.returncode == 0, result.stderr
     assert "ENGINE-LOADED" in result.stdout
 
 
-@pytest.mark.parametrize("running", [b"[]", b'["gate-comfyui"]', b'["inference-engine-smart-old"]'])
-def test_the_guard_exits_without_loading_when_its_lease_is_not_admitted(tmp_path, running):
-    result = _run_guard(tmp_path, b'{"evicted_residents":[],"gpu_chat_up":true,"running_jobs":' + running + b"}")
+@pytest.mark.parametrize("loaded", [b"[]", b'["inference-engine-gpu"]', b'["inference-engine-smart-old"]'])
+def test_the_guard_exits_without_loading_when_another_model_has_the_slot(tmp_path, loaded):
+    result = _run_guard(tmp_path, b'{"evicted_residents":[],"gpu_chat_up":true,"running_jobs":[],'
+                                  b'"loaded_residents":' + loaded + b"}")
     assert result.returncode == 0, result.stderr
     assert "ENGINE-LOADED" not in result.stdout
-    assert "not admitted" in result.stdout
+    assert "does not have the chat slot" in result.stdout
 
 
 def test_the_guard_refuses_when_the_lease_state_cannot_be_read(tmp_path):
@@ -239,22 +256,23 @@ def test_the_guard_refuses_when_the_lease_state_cannot_be_read(tmp_path):
     assert unreachable.returncode == 1 and "ENGINE-LOADED" not in unreachable.stdout
 
 
-def test_the_guard_refuses_an_ops_controller_without_running_jobs(tmp_path):
-    """An older ops-controller's /lease has no running_jobs: the guard cannot tell, so it does not load."""
-    result = _run_guard(tmp_path, b'{"evicted_residents":[],"gpu_chat_up":true}')
+def test_the_guard_refuses_an_ops_controller_without_loaded_residents(tmp_path):
+    """An older ops-controller's /lease has no loaded_residents: the guard cannot tell, so it does not load."""
+    result = _run_guard(tmp_path, b'{"evicted_residents":[],"gpu_chat_up":true,"running_jobs":[]}')
     assert result.returncode == 1 and "ENGINE-LOADED" not in result.stdout
 
 
 # --- chat-switch and the gateway ------------------------------------------------------------------------
 
-def test_chat_switch_is_rendered_with_the_smart_engine_and_holds_its_lease():
+def test_chat_switch_is_rendered_with_the_smart_engine_and_swaps_the_two_residents():
     services = _render(smart_model=SMART).compose_dict()["services"]
     switch = services[compose.CHAT_SWITCH_SERVICE]
     assert switch["image"].startswith("ordo/gpu-gate")
     assert switch["entrypoint"] == ["python", "/app/chat_switch.py"]
     env = switch["environment"]
-    assert env["ORDO_LEASE_JOB_ID"] == compose.SMART_CHAT_SERVICE      # the lease that starts the engine
-    assert float(env["ORDO_LEASE_VRAM_GB"]) == pytest.approx(29.3, abs=0.05)
+    assert env["SWITCH_RESIDENT_SERVICE"] == "inference-engine-gpu"    # the residents it asks to swap
+    assert env["SWITCH_SMART_SERVICE"] == compose.SMART_CHAT_SERVICE
+    assert not [key for key in env if key.startswith("ORDO_LEASE_")]   # it takes no lease
     assert env["SWITCH_RESIDENT_URL"] == "http://inference-engine-gpu:8080"
     assert env["SWITCH_SMART_URL"] == f"http://{compose.SMART_CHAT_SERVICE}:8080"
     assert "deploy" not in switch and "profiles" not in switch     # no GPU, always on with a smart model

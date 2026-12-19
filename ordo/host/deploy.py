@@ -43,12 +43,11 @@ still held after DRAIN_RECLAIM_AFTER_SECONDS reclaims the running kanban tasks o
 DRAIN_MAX_SECONDS is lifted and reported, and the
 deploy goes back to waiting for an idle agent.
 
-The smart chat model's window is a GPU lease too (chat-switch holds it while that model is on the
-card), and it lasts as long as the model is used: all day, with an agent working on it (2026-12-19: a
-merged change waited 18 hours behind one). It is a chat model on the card, not a job, so it is not
-waited out: with only that lease held and the agent idle, the deploy asks chat-switch to hand the card
-back (`/yield`, refused while the smart model is in use), and a busy agent in that window counts as the
-agent's wait, which the drain above ends.
+The smart chat model shares the fast one's slot on the card (a resident swap, not a lease), and it
+keeps the slot as long as it is used: all day, with an agent working on it. A deploy starts the fast
+engine, so it takes the slot back first: once every other gate holds (the agent is idle, drained as
+above when it is the one using the smart model), it asks chat-switch to give the slot back (`/yield`,
+refused while the smart model is in use).
 
 The second gate check narrows the window in which a turn can start before `ordo apply` recreates
 the agent to the length of the apply itself (render and recreate; the builds are already done).
@@ -98,10 +97,8 @@ DRAIN_RECLAIM_AFTER_SECONDS = 1200
 # The reason the drain's `hermes pause` carries: how a pause this command set is told from an operator's.
 DRAIN_REASON = "ordo deploy draining"
 AGENT_BUSY = "the agent is busy"
-# The smart chat model's window: the lease kind only chat-switch files (services/gpu-gate/chat_switch.py),
-# and how that switch is asked for the card back. Its answer comes once the resident model is back,
-# which is a model load (about a minute).
-CHAT_LEASE_KIND = "chat"
+# How chat-switch is asked to give the chat slot back to the fast model (services/gpu-gate/chat_switch.py).
+# Its answer comes once that model is back, which is a model load (about a minute).
 YIELD_TIMEOUT_SECONDS = 300
 _YIELD_SCRIPT = (
     "import urllib.request; "
@@ -173,8 +170,8 @@ class Host(Protocol):
     def is_ancestor(self, older: str, newer: str) -> bool: ...
     def fast_forward(self, sha: str) -> bool: ...
     def gpu_leased(self) -> bool: ...                 # GateUnknown when it cannot be read
-    def chat_window_only(self) -> bool: ...           # the only lease is the smart chat model's; GateUnknown
-    def yield_chat_window(self) -> bool: ...          # ask chat-switch for the card back; True = the resident has it
+    def chat_slot_displaced(self) -> bool: ...        # the smart chat model has the fast one's slot; GateUnknown
+    def yield_chat_slot(self) -> bool: ...            # ask chat-switch for the slot back; True = the fast model has it
     def running_jobs(self) -> list[str]: ...          # GateUnknown when it cannot be read
     def agent_busy(self) -> str | None: ...           # why the agent is busy; GateUnknown when unreadable
     def agent_pause(self) -> str | None: ...          # the agent's pause reason ("" = none given); None = not paused
@@ -258,24 +255,18 @@ def blocking_gate(host: Host) -> str | None:
     """Why the stack cannot be recreated right now, or None when every runtime gate holds."""
     try:
         if host.gpu_leased():
-            if not host.chat_window_only():
-                return "a GPU lease is held"
-            # The smart chat model's window. The agent's turns are what keep it in use, so its wait is
-            # the agent's (and is drained like it); with the agent idle, the switch gives the card back
-            # unless someone else is using the smart model.
-            busy = host.agent_busy()
-            if busy:
-                return f"{AGENT_BUSY} ({busy}, on the smart chat model)"
-            if not host.yield_chat_window():
-                return "the smart chat model is in use"
-            if host.gpu_leased():
-                return "a GPU lease is held"
+            return "a GPU lease is held"
         jobs = host.running_jobs()
         if jobs:
             return f"a one-off job is running ({', '.join(jobs)})"
         busy = host.agent_busy()
         if busy:
             return f"{AGENT_BUSY} ({busy})"
+        # Last, with the agent idle (its turns are what keep the smart model in use): the apply starts
+        # the fast chat engine, so the slot goes back to it first. The switch refuses while someone
+        # else is using the smart model.
+        if host.chat_slot_displaced() and not host.yield_chat_slot():
+            return "the smart chat model is in use"
     except GateUnknown as e:
         return f"a gate could not be read: {e}"
     return None
@@ -852,22 +843,25 @@ class RealHost:
         except bringup.LeaseUnknown as e:
             raise GateUnknown(str(e)) from e
 
-    def chat_window_only(self) -> bool:
+    def chat_slot_displaced(self) -> bool:
         try:
             gpu = bringup.read_gpu_status(self.project)
         except bringup.LeaseUnknown as e:
             raise GateUnknown(str(e)) from e
-        running = (gpu or {}).get("running") or []
-        return bool(running) and not (gpu or {}).get("queued") and all(job.get("kind") == CHAT_LEASE_KIND
-                                                                         for job in running)
+        return gpu is not None and bool(bringup.displaced_residents(gpu))
 
-    def yield_chat_window(self) -> bool:
+    def yield_chat_slot(self) -> bool:
         try:
             container = bringup.find_running_container(self.project, compose.CHAT_SWITCH_SERVICE)
         except bringup.LeaseUnknown as e:
             raise GateUnknown(str(e)) from e
         if container is None:
-            return False
+            # Nobody is using the smart model through a switch that is not running, and nothing but
+            # the switch gives the slot back: say so instead of "in use". A started switch puts the
+            # fast model back by itself.
+            raise GateUnknown(f"{compose.CHAT_SWITCH_SERVICE} is not running while the smart chat model has the "
+                              f"GPU chat slot; start it (`ordo up {compose.CHAT_SWITCH_SERVICE}`) and it gives the "
+                              f"slot back")
         proc = self._docker(["exec", container, "python", "-c", _YIELD_SCRIPT], timeout=YIELD_TIMEOUT_SECONDS)
         try:
             return json.loads(proc.stdout)["yielded"] is True

@@ -114,8 +114,8 @@ GPU_CHAT_LAUNCHERS = {
 }
 
 
-# The smart chat engine (`smart_model:`): its service and the GPU lease job id it is started by (ordo/control/broker.py): the
-# same name, so admitting the lease brings the service up.
+# The smart chat engine (`smart_model:`): its service, a standby resident that shares the GPU chat
+# engine's slot on the card (ordo/render/gpu.py) and is brought up by a resident swap (ordo/control/broker.py).
 SMART_CHAT_SERVICE = "inference-engine-smart"
 # The rendered .env keys inference-engine-smart reads (as the LLAMACPP_* names its launcher expects).
 SMART_CHAT_ENV = {
@@ -132,7 +132,8 @@ SMART_CHAT_ENV = {
 SMART_CHAT_MODEL = "local-chat-smart"
 
 # Its compose profile: no profile-less `up` starts it. It is also `restart: "no"` and ON_DEMAND_LABEL'd
-# (ordo/render/stack.py), and its launcher refuses to load without its lease (run-on-demand.sh).
+# (ordo/render/stack.py), and its launcher loads only while ops-controller lists it among the
+# residents holding their place on the card (run-on-demand.sh).
 SMART_CHAT_PROFILE = "smart-chat"
 # The proxy in front of both GPU chat engines that swaps the GPU between them (services/gpu-gate/chat_switch.py).
 CHAT_SWITCH_SERVICE = "chat-switch"
@@ -952,15 +953,15 @@ def _smart_chat_engine(*, image: str, backend: str, net: str, primary_gpu_uuid: 
 
     Built like inference-engine-gpu (same models volume, launchers, health probe and GPU pin), but
     dormant: SMART_CHAT_PROFILE, `restart: "no"` (`ordo apply` treats it as a one-shot job it never
-    starts) and stack.ON_DEMAND_LABEL (ops-controller brings it up when it admits the lease named after
-    it, and stops it when the lease ends). Its entrypoint, run-on-demand.sh, loads the model only while
-    that lease is admitted, so no other start can put it on the card beside the resident model."""
+    starts) and stack.ON_DEMAND_LABEL (ops-controller brings it up when a resident swap gives it the
+    chat slot, and stops it when the slot goes back). Its entrypoint, run-on-demand.sh, loads the model
+    only while it has that slot, so no other start can put it on the card beside the resident model."""
     environment: dict[str, str] = {
         name: f"${{{key}?{key} is missing from the rendered .env}}" for name, key in SMART_CHAT_ENV.items()
         if available_env is None or key in available_env
     }
     environment.update({
-        "ORDO_ON_DEMAND_JOB_ID": SMART_CHAT_SERVICE,
+        "ORDO_ON_DEMAND_RESIDENT": SMART_CHAT_SERVICE,
         "ORDO_LEASE_HOST": "ops-controller",
         "ORDO_LEASE_PORT": "9000",
         **_pin_env(primary_gpu_uuid),
@@ -987,12 +988,12 @@ def _smart_chat_engine(*, image: str, backend: str, net: str, primary_gpu_uuid: 
     return svc
 
 
-def _chat_switch(*, project: str, net: str, smart_vram_gb: str) -> dict[str, Any]:
+def _chat_switch(*, project: str, net: str) -> dict[str, Any]:
     """chat-switch: model-gateway's way to both GPU chat engines, which swaps the GPU between them.
 
-    Built from the gpu-gate image (the same lease client), it holds the smart engine's lease: taking it
-    evicts the resident engine and starts the smart one (ordo/control/broker.py), releasing it restores
-    the resident one. It reserves no GPU and starts or stops no container itself."""
+    Built from the gpu-gate image, it asks ops-controller to swap the two engines, which are residents
+    of one slot on the card (POST /residents/swap: one is stopped, the other started, and no lease is
+    taken). It reserves no GPU and starts or stops no container itself."""
     s: dict[str, Any] = {
         "image": f"{project}/gpu-gate",
         "restart": "unless-stopped",
@@ -1001,13 +1002,11 @@ def _chat_switch(*, project: str, net: str, smart_vram_gb: str) -> dict[str, Any
         "environment": {
             "SWITCH_RESIDENT_URL": "http://inference-engine-gpu:8080",
             "SWITCH_SMART_URL": f"http://{SMART_CHAT_SERVICE}:8080",
+            # The residents ops-controller swaps: the two engines' services.
+            "SWITCH_RESIDENT_SERVICE": "inference-engine-gpu",
+            "SWITCH_SMART_SERVICE": SMART_CHAT_SERVICE,
             "SWITCH_LISTEN_PORT": str(CHAT_SWITCH_PORT),
             "OPS_CONTROLLER_URL": "http://ops-controller:9000",
-            # The lease contract (assets/lease-exec.py's vocabulary): the job id is the engine's service,
-            # which is what makes the broker bring it up on admission.
-            "ORDO_LEASE_JOB_ID": SMART_CHAT_SERVICE,
-            "ORDO_LEASE_VRAM_GB": smart_vram_gb,
-            "ORDO_LEASE_KIND": "chat",
         },
         "healthcheck": {
             "test": ["CMD", "python", "-c",
@@ -1017,7 +1016,7 @@ def _chat_switch(*, project: str, net: str, smart_vram_gb: str) -> dict[str, Any
             "interval": "30s", "timeout": "10s", "retries": 3, "start_period": "20s",
         },
     }
-    # It takes GPU leases from ops-controller; chat_switch.py reads the token with secret_env.read_secret.
+    # It asks ops-controller for resident swaps; chat_switch.py reads the token with secret_env.read_secret.
     _add_secret_files(s, [SecretFileRef("OPS_CONTROLLER_TOKEN", "OPS_CONTROLLER_TOKEN_FILE")])
     return s
 
@@ -1169,16 +1168,16 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
         depends_on=agent_depends_on, healthcheck=agent_healthcheck)
     _add_secrets(svcs["agent"], agent_secrets or ())  # after the manifest env, which would replace it
     _add_derived_env(svcs["agent"], agent_derived_env or (), available_env)
-    # The smart chat model's engine (`smart_model:`), started only by its GPU lease, and chat-switch, which
-    # takes that lease. `smart_chat` is {"image", "backend", "vram_gb"}: the catalog model's engine image
-    # and backend, and its footprint on the card.
+    # The smart chat model's engine (`smart_model:`), started only by a resident swap, and chat-switch,
+    # which asks for the swaps. `smart_chat` is {"image", "backend"}: the catalog model's engine image
+    # and backend. (Its footprint on the card is in the GPU inventory, as a standby resident.)
     if smart_chat:
         if not primary_gpu_uuid:
             raise ValueError("smart_model: the smart chat engine needs the primary GPU's uuid to pin it")
         svcs[SMART_CHAT_SERVICE] = _smart_chat_engine(
             image=smart_chat["image"], backend=smart_chat["backend"], net=net,
             primary_gpu_uuid=primary_gpu_uuid, available_env=available_env)
-        svcs[CHAT_SWITCH_SERVICE] = _chat_switch(project=project, net=net, smart_vram_gb=smart_chat["vram_gb"])
+        svcs[CHAT_SWITCH_SERVICE] = _chat_switch(project=project, net=net)
     # optional plugin services, built from the resolved manifests (no hardcoded if-blocks).
     # render() only passes services whose plugin is enabled, so profile-gating already happened;
     # the per-service `profiles:` keeps them dormant until `--profile <p>` is used too.

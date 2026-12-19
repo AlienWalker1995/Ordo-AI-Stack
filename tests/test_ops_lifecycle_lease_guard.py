@@ -152,3 +152,52 @@ def test_a_named_down_of_another_service_is_allowed_during_a_lease(control_plane
     status, _ = control_plane.route("POST", "/compose/down", {"confirm": True, "service": "open-webui"})
     assert status == 200
     assert backend.compose_down_calls == ["open-webui"]
+
+
+# --- two chat models, one slot: the standby one is not started by anything but a resident swap -----------
+
+@pytest.fixture
+def smart_window(broker, backend):
+    """The smart chat model has the fast one's slot: a resident swap, no lease."""
+    broker.scheduler.cache_idle("inference-engine-gpu", 25)
+    broker.scheduler.register_standby("inference-engine-smart", 29)
+    assert broker.swap_residents("inference-engine-smart", "inference-engine-gpu") == "swapped"
+    assert broker.scheduler.status()["leased"] is False
+    backend.started.clear()
+    backend.stopped.clear()
+    return broker
+
+
+@pytest.mark.parametrize("verb", ["start", "restart", "recreate"])
+def test_the_standby_chat_engine_cannot_be_started_beside_the_one_that_has_the_slot(control_plane, backend,
+                                                                                   smart_window, verb):
+    status, body = control_plane.route("POST", f"/services/inference-engine-gpu/{verb}", CONFIRM)
+    assert status == 409 and "standby" in body["error"]
+    assert backend.started == [] and backend.restarted == [] and backend.recreate_calls == []
+
+
+def test_the_standby_chat_engine_cannot_be_restarted_by_container_name(control_plane, backend, smart_window):
+    status, _ = control_plane.route("POST", "/containers/ordo-inference-engine-gpu-1/restart", CONFIRM)
+    assert status == 409
+    assert backend.container_restart_calls == []
+
+
+@pytest.mark.parametrize("path", ["/compose/up", "/compose/restart"])
+def test_a_whole_stack_start_is_refused_while_the_smart_model_has_the_slot(control_plane, backend, smart_window, path):
+    status, body = control_plane.route("POST", path, CONFIRM)
+    assert status == 409 and "inference-engine-gpu" in body["error"]
+    assert backend.compose_up_calls == [] and backend.compose_restart_calls == []
+
+
+def test_other_services_are_cycled_freely_during_a_smart_window(control_plane, backend, smart_window):
+    status, _ = control_plane.route("POST", "/services/open-webui/restart", CONFIRM)
+    assert status == 200
+
+
+def test_a_whole_stack_start_is_allowed_with_the_default_slot(control_plane, backend, broker):
+    """The smart model is standby by default: that displaces nobody, and a whole-stack start never
+    starts an on-demand engine."""
+    broker.scheduler.cache_idle("inference-engine-gpu", 25)
+    broker.scheduler.register_standby("inference-engine-smart", 29)
+    status, _ = control_plane.route("POST", "/compose/up", CONFIRM)
+    assert status == 200

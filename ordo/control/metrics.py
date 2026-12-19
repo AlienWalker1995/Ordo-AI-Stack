@@ -183,10 +183,18 @@ def _scheduler(w: _Writer, status: Mapping[str, Any]) -> None:
     # eviction is a value change on a series that always exists (a `for:` can time it).
     w.declare("ordo_gpu_resident_evicted", "gauge",
               "1 while a GPU resident is stopped to free VRAM for a lease, 0 while it is resident.")
-    for resident in sorted(status.get("idle_cached") or {}):
-        w.add("ordo_gpu_resident_evicted", "gauge", "", {"resident": resident}, 0)
-    for resident in sorted(status.get("evicted_residents") or {}):
-        w.add("ordo_gpu_resident_evicted", "gauge", "", {"resident": resident}, 1)
+    # The same for a resident that shares a slot with another (the two GPU chat models): 1 while the
+    # other one has the slot. Stopped on purpose, and not for a lease.
+    w.declare("ordo_gpu_resident_standby", "gauge",
+              "1 while a GPU resident is stopped because another resident has its slot on the card, "
+              "0 while it has the slot.")
+    loaded = set(status.get("idle_cached") or {})
+    evicted = set(status.get("evicted_residents") or {})
+    standby = set(status.get("standby_residents") or {})
+    for resident in sorted(loaded | evicted | standby):
+        labels = {"resident": resident}
+        w.add("ordo_gpu_resident_evicted", "gauge", "", labels, 1 if resident in evicted else 0)
+        w.add("ordo_gpu_resident_standby", "gauge", "", labels, 1 if resident in standby else 0)
 
 
 def _containers(w: _Writer, rows: Iterable[Mapping[str, Any]]) -> None:

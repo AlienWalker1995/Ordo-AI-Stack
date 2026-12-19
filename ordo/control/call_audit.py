@@ -51,6 +51,8 @@ _AUDIT_BODY_VERBS = {
     "/jobs": ("lease.request", "id"),
     "/jobs/complete": ("lease.release", "id"),
     "/jobs/heartbeat": ("lease.heartbeat", "id"),
+    "/residents/swap": ("resident.swap", "activate"),
+    "/residents/hold": ("resident.hold", "id"),
     "/compose/up": ("compose.up", "service"),
     "/compose/down": ("compose.down", "service"),
     "/compose/restart": ("compose.restart", "service"),

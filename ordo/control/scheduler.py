@@ -88,6 +88,13 @@ class Scheduler:
         self._clock: float = 0.0                  # monotonic-ish clock advanced by tick()
         self._idle_cached: dict[str, float] = {}  # id -> vram held by an idle/cached model
         self._evicted: dict[str, float] = {}      # resident id -> vram it held (stopped, awaiting restore)
+        # Residents stopped by choice: another resident has their slot on the card (the fast and the
+        # smart chat model share one). They hold no VRAM and are never restored on their own; only
+        # swap_residents moves one back. id -> the vram it holds when loaded.
+        self._standby: dict[str, float] = {}
+        # The residents the render starts stopped. Not saved: every start registers them again.
+        self._standby_by_default: set[str] = set()
+        self._busy_until: dict[str, float] = {}   # idle-cached resident id -> clock time its hold ends
         self._lru = itertools.count()             # recency counter for cached models
         self._lru_order: dict[str, int] = {}
         self._rejected: list[str] = []            # too-big jobs (can never run on this card)
@@ -113,6 +120,12 @@ class Scheduler:
     def evicted_residents(self) -> dict[str, float]:
         """Residents the scheduler has STOPPED to free VRAM and will restore when work drains."""
         return dict(self._evicted)
+
+    @property
+    @_locked
+    def standby_residents(self) -> dict[str, float]:
+        """Residents stopped because another resident has their slot (id -> vram when loaded)."""
+        return dict(self._standby)
 
     @property
     @_locked
@@ -155,21 +168,140 @@ class Scheduler:
         # a re-cached resident is no longer "evicted/pending restore"
         self._evicted.pop(model_id, None)
 
+    @property
     @_locked
-    def update_resident_footprints(self, footprints: dict[str, float]) -> dict[str, tuple[float, float]]:
+    def displaced_residents(self) -> list[str]:
+        """The residents that are standby now and are not by default: another resident has their slot
+        (the smart chat model has the fast one's). A whole-stack start would bring them up beside it."""
+        return sorted(set(self._standby) - self._standby_by_default)
+
+    @_locked
+    def register_standby(self, model_id: str, vram_gb: float) -> None:
+        """A resident that starts out stopped: another resident has its slot. Startup registers the
+        render's standby residents here; swap_residents is what loads one."""
+        self._standby[model_id] = float(vram_gb)
+        self._standby_by_default.add(model_id)
+
+    @_locked
+    def swap_residents(self, activate: str, replacing: str) -> str:
+        """Give `replacing`'s slot on the card to the standby resident `activate`. Not a lease:
+        afterwards the card holds a resident exactly as before, and a job evicts and restores
+        whichever resident has the slot.
+
+        Returns what the broker must do:
+          "swapped"   `replacing` was loaded: stop it, then start `activate`;
+          "deferred"  other work has the card or is queued for it: stop `replacing` if it is still
+                      loaded, and start nothing. `activate` waits for the restore in its place and
+                      starts when that work drains;
+          "already"   `activate` has the slot and `replacing` is the standby one: nothing to do;
+          "no-room"   `activate` does not fit beside the work running now: nothing changed.
+        """
+        if activate not in self._standby:
+            if replacing in self._standby and (activate in self._idle_cached or activate in self._evicted):
+                return "already"
+            raise ValueError(f"'{activate}' is not a standby resident")
+        vram = self._standby[activate]
+        if replacing in self._idle_cached:
+            if self._queue:
+                # Work is waiting for the card (it was waiting for `replacing` to finish an answer).
+                # Loading `activate` only to evict it for that work would cost a model load for
+                # nothing: it takes the slot already evicted, and starts when the work drains.
+                self._standby[replacing] = self._idle_cached.pop(replacing)
+                self._lru_order.pop(replacing, None)
+                self._busy_until.pop(replacing, None)
+                del self._standby[activate]
+                self._evicted[activate] = vram
+                return "deferred"
+            if vram > self.free_vram_gb + self._idle_cached[replacing]:
+                return "no-room"
+            self._standby[replacing] = self._idle_cached.pop(replacing)
+            self._lru_order.pop(replacing, None)
+            self._busy_until.pop(replacing, None)
+            del self._standby[activate]
+            self.cache_idle(activate, vram)
+            return "swapped"
+        if replacing in self._evicted:
+            self._standby[replacing] = self._evicted.pop(replacing)
+            del self._standby[activate]
+            self._evicted[activate] = vram
+            return "deferred"
+        raise ValueError(f"'{replacing}' is not a resident on the card")
+
+    @_locked
+    def hold_resident(self, model_id: str, ttl_seconds: float) -> bool:
+        """Keep a loaded resident from being evicted for `ttl_seconds`: it is answering a request
+        that nothing else can answer, and queued work waits for it. The hold ends on its own, so a
+        holder that died cannot keep work off the card; a live holder renews it. False when the
+        resident is not loaded (evicted, standby or unknown): there is nothing to hold."""
+        if model_id not in self._idle_cached:
+            return False
+        self._busy_until[model_id] = self._clock + float(ttl_seconds)
+        return True
+
+    def _busy(self, model_id: str) -> bool:
+        return self._busy_until.get(model_id, 0.0) > self._clock
+
+    @_locked
+    def update_resident_footprints(self, footprints: dict[str, float],
+                                   standby: dict[str, float] | None = None) -> dict[str, tuple[float, float]]:
         """Adopt the VRAM the current render declares for each resident. Returns {resident: (old, new)}
         for every one that changed (old 0.0 for a resident this scheduler did not hold).
 
         An idle-cached resident keeps its place in the LRU order; an evicted one keeps waiting for
         its restore, now measured at its new size. A resident the render declares that this
         scheduler does not hold at all is registered as idle-cached, the way startup registers it.
-        A resident the render no longer declares is left as it is: the apply that removed it stops
-        its container, and nothing here can tell whether that has happened yet.
+        A loaded resident the render no longer declares is left as it is: the apply that removed it
+        stops its container, and nothing here can tell whether that has happened yet. Slot holders
+        are the exception: when the reclaim below fires (no holder of the old default set is
+        declared any more), a holder the render declares nowhere comes off the books too, so the
+        resident taking the slot back is not counted against a ghost.
+
+        `standby` are the residents the render starts stopped (they share another resident's slot).
+        The render only says how a slot starts: a resident this scheduler already holds keeps its
+        place (loaded, evicted or standby) and only its size is updated, whichever dict names it.
+        A STANDBY entry the render declares nowhere is dropped instead: removing `smart_model:` and
+        re-rendering must leave no ghost behind. And a displaced resident whose slot holder(s) the
+        render declares nowhere reclaims its own slot: it is loaded again, the way the render's
+        default would have it, rather than waiting for a swap that can no longer come.
         """
         changed: dict[str, tuple[float, float]] = {}
-        for resident, vram in footprints.items():
+        if standby is not None:
+            declared = set(footprints) | set(standby)
+            holders = self._standby_by_default      # who held slots before this adoption
+            self._standby_by_default = set(standby)
+            for resident in list(self._standby):
+                if resident in declared or resident in self._idle_cached \
+                        or resident in self._running or resident in self._evicted:
+                    continue                        # declared, or loaded anyway: left as it is
+                changed[resident] = (self._standby.pop(resident), 0.0)
+            if not (holders & declared):
+                # Nobody the old render started stopped is declared any more: no resident can hold
+                # a slot from another, so every displaced resident takes its own place back.
+                for holder in sorted(holders - declared):
+                    # The removed holder comes off the books too: the apply that removed it stopped
+                    # its container, and keeping its VRAM would count the reclaimed resident against
+                    # a ghost (two chat models' footprints on a card that holds one).
+                    self._idle_cached.pop(holder, None)
+                    self._lru_order.pop(holder, None)
+                    self._busy_until.pop(holder, None)
+                    self._evicted.pop(holder, None)
+                for resident in list(self._standby):
+                    if resident in self._standby_by_default:
+                        continue                    # the render starts it stopped: stays standby
+                    self.cache_idle(resident, self._standby.pop(resident))
+        for resident, vram in (standby or {}).items():
             vram = float(vram)
-            if resident in self._idle_cached:
+            if resident not in self._idle_cached and resident not in self._evicted and resident not in self._standby:
+                self._standby[resident] = vram
+                changed[resident] = (0.0, vram)
+        for resident, vram in {**footprints, **(standby or {})}.items():
+            vram = float(vram)
+            if resident in self._standby:
+                old = self._standby[resident]
+                if old != vram:
+                    self._standby[resident] = vram
+                    changed.setdefault(resident, (old, vram))
+            elif resident in self._idle_cached:
                 old = self._idle_cached[resident]
                 if old != vram:
                     self._idle_cached[resident] = vram
@@ -197,10 +329,16 @@ class Scheduler:
         RESTART them once the GPU-heavy work drains — the missing half of the media-lease contract.
         """
         evicted = []
-        while self.free_vram_gb < need_gb and self._idle_cached:
-            victim = min(self._idle_cached, key=lambda m: self._lru_order.get(m, 0))
+        while self.free_vram_gb < need_gb:
+            # A held resident is answering a request nothing else can answer: it is not a victim
+            # until its hold runs out (hold_resident), and the job waits at the head of the queue.
+            victims = [m for m in self._idle_cached if not self._busy(m)]
+            if not victims:
+                break
+            victim = min(victims, key=lambda m: self._lru_order.get(m, 0))
             held = self._idle_cached.pop(victim, 0.0)
             self._lru_order.pop(victim, None)
+            self._busy_until.pop(victim, None)
             self._evicted[victim] = held
             evicted.append(victim)
         return evicted
@@ -343,6 +481,9 @@ class Scheduler:
                 for job in self._queue
             ],
             "evicted": dict(self._evicted),
+            # Which residents were stopped for another one's slot. A resident the render starts as
+            # standby that is not listed here had the slot (loaded or evicted) when this was saved.
+            "standby": dict(self._standby),
             "rejected": list(self._rejected),
         }
 
@@ -355,8 +496,32 @@ class Scheduler:
         waits for the usual restore-on-drain. A running lease keeps its remaining TTL; one that
         ran out while the process was down has a deadline in the past, and the next sweep
         completes it.
+
+        Standby residents are adopted as saved: one the render starts as standby that the saved
+        state does not list had the slot, so it is loaded (or evicted, when the state says so) and
+        the resident it replaced is the standby one. A state file from before standby residents has
+        no such list, and the render's defaults stand. A saved name the render declares nowhere —
+        a standby or an evicted one — is ignored, and so is every saved standby name when the
+        render declares no standby resident at all: with nobody to hold a slot from anyone, the
+        residents stay as the render registered them (a removed smart model must not be re-adopted
+        as a ghost across a restart, on either route).
         """
+        declared = (set(self._standby_by_default) | set(self._idle_cached)
+                    | set(self._standby))       # what this startup's render registered
+        if "standby" in snap:
+            saved = {resident: float(vram) for resident, vram in snap["standby"].items()}
+            if self._standby_by_default:
+                for resident in [r for r in self._standby if r not in saved]:
+                    self.cache_idle(resident, self._standby.pop(resident))
+                for resident, vram in saved.items():
+                    if resident not in declared:
+                        continue                    # a model the render no longer declares
+                    self._idle_cached.pop(resident, None)
+                    self._lru_order.pop(resident, None)
+                    self._standby[resident] = vram
         for resident, vram in snap["evicted"].items():
+            if resident not in declared:
+                continue                            # a model the render no longer declares
             self._idle_cached.pop(resident, None)
             self._lru_order.pop(resident, None)
             self._evicted[resident] = float(vram)
@@ -436,5 +601,11 @@ class Scheduler:
             # the media-lease surface: residents currently stopped to free VRAM, awaiting restore
             "idle_cached": {k: round(v, 1) for k, v in self._idle_cached.items()},
             "evicted_residents": {k: round(v, 1) for k, v in self._evicted.items()},
+            # residents stopped because another resident has their slot (not evicted, not leased),
+            # and loaded residents held against eviction while they finish an answer
+            "standby_residents": {k: round(v, 1) for k, v in self._standby.items()},
+            "displaced_residents": self.displaced_residents,
+            "busy_residents": {k: round(v - self._clock, 1) for k, v in self._busy_until.items()
+                               if v > self._clock and k in self._idle_cached},
             "rejected": list(self._rejected),
         }

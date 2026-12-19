@@ -53,6 +53,7 @@ class SchedulerStateStore:
             ],
             "queued": snapshot["queued"],
             "evicted": snapshot["evicted"],
+            "standby": snapshot["standby"],
             "rejected": snapshot["rejected"],
         }
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,7 +86,12 @@ class SchedulerStateStore:
                                   f"this ops-controller reads version {STATE_VERSION}")
         now = self.now_fn()
         try:
+            # `standby` was added without a version change: a file written before it has no such
+            # key, and the scheduler then keeps the standby residents its render registered.
+            standby = ({"standby": {str(name): float(vram) for name, vram in doc["standby"].items()}}
+                       if "standby" in doc else {})
             return {
+                **standby,
                 "running": [
                     {"id": str(job["id"]), "vram_gb": float(job["vram_gb"]), "kind": str(job["kind"]),
                      "est_seconds": float(job["est_seconds"]),

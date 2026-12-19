@@ -216,14 +216,16 @@ def test_a_serving_stand_in_answers_while_the_engine_starts():
     assert summary["state"] == "fallback" and summary["model"]["model"] == "local-chat-cpu"
 
 
-# A second GPU chat model (the smart model) that swaps onto the card: its lease is named after its
-# service and has kind "chat".
+# A second GPU chat model (the smart model) that shares the first one's slot on the card. With the
+# smart model loaded, the scheduler holds no lease: the first model is standby, and displaced.
 SMART_REGISTRY = {**REGISTRY, "local-chat-smart": {
     "id": "local-chat-smart", "kind": "chat", "service": "inference-engine-smart", "gpu_uuid": BIG,
     "device": "gpu", "metrics": {"format": "ninfer-log", "path": "", "port": 8080}, "fallback_for": None,
     "source": {"file": "smart.ninfer"}, "config": {"ctx": 262144}}}
-SMART_WINDOW = {"state": "busy", "running": [{"id": "inference-engine-smart", "kind": "chat", "held_s": 40.0}],
-                "queued": [], "idle_cached": {}, "evicted_residents": {"inference-engine-gpu": 27.5}, "rejected": []}
+SMART_WINDOW = {"state": "idle", "leased": False, "running": [], "queued": [], "rejected": [],
+                "idle_cached": {"inference-engine-smart": 29.3, "inference-engine-embed": 1.0},
+                "evicted_residents": {}, "standby_residents": {"inference-engine-gpu": 27.5},
+                "displaced_residents": ["inference-engine-gpu"]}
 
 
 def _smart_window_engines(status=SMART_WINDOW):
@@ -248,11 +250,17 @@ def test_chat_swapped_out_reads_swapped_and_names_the_model_on_the_gpu():
     assert summary["reason"] == "local-chat takes the GPU back on its next request"
 
 
-def test_a_render_during_a_smart_window_still_reads_lent():
-    # Other GPU work running beside the chat lease: the card is lent, and the CPU model stands in.
-    status = {**SMART_WINDOW, "running": [*SMART_WINDOW["running"], {"id": "gate-comfyui", "kind": "media"}]}
-    engines = {e["model"]: e for e in _smart_window_engines(status)}
+def test_a_render_that_took_the_card_back_from_the_smart_model_reads_lent():
+    # The switch gave the slot back for the render: the first model is evicted for it (and returns
+    # after it), the smart one is standby again, and the CPU model stands in as during any render.
+    status = {"state": "busy", "leased": True, "running": [{"id": "gate-comfyui", "kind": "media"}], "queued": [],
+              "rejected": [], "idle_cached": {}, "evicted_residents": {"inference-engine-gpu": 27.5},
+              "standby_residents": {"inference-engine-smart": 29.3}, "displaced_residents": []}
+    engines = {e["model"]: e for e in console.model_engines(SMART_REGISTRY, containers(
+        inference_engine_gpu={"state": "exited", "status": "Exited (137) now"},
+        inference_engine_smart={"state": "exited", "status": "Exited (137) now"}), status, None, NAMES)}
     assert engines["local-chat"]["state"] == "lent" and engines["local-chat-cpu"]["standing_in"] is True
+    assert engines["local-chat-smart"]["state"] == "stopped"
 
 
 def test_a_stopped_smart_model_does_not_change_who_answers_chat():
@@ -390,6 +398,17 @@ def test_a_model_evicted_for_a_render_is_not_an_alert():
     # the same failure with no render holding the GPU is a real problem
     items = console.build_attention(cards, rows, {"disk_pct": 10, "ram_pct": 10}, IDLE)
     assert [i["title"] for i in items] == ["llama.cpp (GPU) is not responding"]
+
+
+def test_a_model_swapped_out_for_another_is_not_an_alert():
+    # The smart model holds the slot (SMART_WINDOW: no lease, nothing evicted): the fast engine is
+    # standby, its container stopped and its probe failing, all on purpose. Neither reads as a
+    # problem — only the same failure with neither a render nor a swap behind it does.
+    cards = [{"id": "inference-engine-gpu", "ops_service": "inference-engine-gpu", "name": "llama.cpp (GPU)", "ok": False,
+              "error": "[Errno -2] Name or service not known"}]
+    rows = containers(inference_engine_gpu={"state": "exited", "status": "Exited (137) 5 seconds ago"})
+    items = console.build_attention(cards, rows, {"disk_pct": 10, "ram_pct": 10}, SMART_WINDOW)
+    assert items == []
 
 
 def test_a_failed_host_container_is_critical_and_names_its_project():
@@ -810,6 +829,20 @@ def test_service_table_lists_a_catalog_card_whose_container_is_missing_as_stoppe
     cards = [{"id": "n8n", "name": "n8n", "category": "automation", "ops_service": "n8n",
               "open_url": None, "ok": False, "error": "container missing", "background": False}]
     assert console.build_service_table(cards, {})[0]["verdict"] == "stopped"
+
+
+def test_a_swapped_out_resident_reads_lent_and_offers_no_start():
+    # The smart model holds the slot (SMART_WINDOW): the fast engine is displaced, a resident
+    # stopped on purpose like an evicted one. Its row reads away-on-purpose (lent) and offers no
+    # start: LeaseGuard.conflict refuses one with a 409 ("is standby") while another chat model
+    # has the slot.
+    cards = [{"id": "inference-engine-gpu", "name": "llama.cpp (GPU)", "category": "inference",
+              "ops_service": "inference-engine-gpu", "open_url": None, "ok": False,
+              "error": "[Errno -2] Name or service not known", "background": True}]
+    rows = {"inference-engine-gpu": {"id": "inference-engine-gpu", "state": "exited", "health": None,
+                                     "status": "Exited (137) now"}}
+    row = console.build_service_table(cards, rows, SMART_WINDOW)[0]
+    assert row["lent"] is True and row["actions"] == []
 
 
 @pytest.mark.parametrize("verdict, actions", [

@@ -271,3 +271,210 @@ def test_status_reports_lease_held_time():
     s.submit(Job("next", 4, "chat"))
     s.pump()
     assert s.status()["running"][0]["held_s"] == 0.0   # fresh lease starts at zero
+
+
+# --- residents that share a slot (the fast and the smart chat model) ---
+
+FAST, SMART = "inference-engine-gpu", "inference-engine-smart"
+
+
+def _two_chat_models(total=32.0):
+    s = Scheduler(total_vram_gb=total)
+    s.cache_idle(FAST, 27.5)
+    s.register_standby(SMART, 29.3)
+    return s
+
+
+def test_a_standby_resident_holds_no_vram_and_is_not_leased():
+    s = _two_chat_models()
+    assert s.free_vram_gb == 32 - 27.5
+    assert s.standby_residents == {SMART: 29.3}
+    assert s.status()["leased"] is False and s.status()["standby_residents"] == {SMART: 29.3}
+
+
+def test_swapping_residents_moves_the_slot_without_a_lease():
+    s = _two_chat_models()
+    assert s.swap_residents(SMART, FAST) == "swapped"
+    assert s.idle_cached == {SMART: 29.3} and s.standby_residents == {FAST: 27.5}
+    status = s.status()
+    # Nothing is leased and nothing is evicted: the card holds a chat model, as before the swap.
+    assert status["leased"] is False and status["evicted_residents"] == {} and status["running"] == []
+    assert s.swap_residents(SMART, FAST) == "already"
+    assert s.swap_residents(FAST, SMART) == "swapped"
+    assert s.idle_cached == {FAST: 27.5}
+
+
+def test_a_render_evicts_and_restores_whichever_resident_has_the_slot():
+    s = _two_chat_models()
+    s.swap_residents(SMART, FAST)
+    s.submit(Job("gate-comfyui", 20, "media"))
+    admitted, evicted = s.pump()
+    assert admitted == ["gate-comfyui"] and evicted == [SMART]
+    assert s.evicted_residents == {SMART: 29.3} and s.standby_residents == {FAST: 27.5}
+    s.complete("gate-comfyui")
+    assert s.take_restorable() == {SMART: 29.3}
+
+
+def test_a_swap_during_a_render_changes_which_resident_is_restored():
+    s = _two_chat_models()
+    s.submit(Job("gate-comfyui", 20, "media"))
+    s.pump()
+    assert s.swap_residents(SMART, FAST) == "deferred"       # nothing starts while the render has the card
+    assert s.evicted_residents == {SMART: 29.3} and s.standby_residents == {FAST: 27.5}
+    s.complete("gate-comfyui")
+    assert s.take_restorable() == {SMART: 29.3}
+
+
+def test_status_names_the_resident_whose_slot_another_has():
+    s = _two_chat_models()
+    assert s.status()["displaced_residents"] == []           # the smart model is standby by default
+    s.swap_residents(SMART, FAST)
+    assert s.status()["displaced_residents"] == [FAST]
+    restarted = _two_chat_models()                            # a new ops-controller mid-window
+    restarted.load_snapshot(s.snapshot())
+    assert restarted.status()["displaced_residents"] == [FAST]
+    restarted.swap_residents(FAST, SMART)
+    assert restarted.status()["displaced_residents"] == []
+
+
+def test_a_swap_with_work_queued_loads_nothing_and_lets_the_work_run():
+    s = _two_chat_models()
+    s.swap_residents(SMART, FAST)
+    s.hold_resident(SMART, 30)                                # answering: the render waits in the queue
+    s.submit(Job("gate-comfyui", 20, "media"))
+    assert s.pump() == ([], [])
+    assert s.swap_residents(FAST, SMART) == "deferred"       # the fast model is not loaded just to be evicted
+    assert s.idle_cached == {} and s.evicted_residents == {FAST: 27.5} and s.standby_residents == {SMART: 29.3}
+    assert s.pump() == (["gate-comfyui"], [])
+    s.complete("gate-comfyui")
+    assert s.take_restorable() == {FAST: 27.5}
+
+
+def test_a_swap_that_does_not_fit_beside_running_work_is_refused():
+    s = Scheduler(total_vram_gb=32)
+    s.cache_idle(FAST, 20)
+    s.register_standby(SMART, 29.3)
+    s.submit(Job("small", 4, "batch_item"))
+    s.pump()                                                  # fits beside the fast model
+    assert s.swap_residents(SMART, FAST) == "no-room"
+    assert s.idle_cached == {FAST: 20} and s.standby_residents == {SMART: 29.3}
+
+
+def test_swap_rejects_residents_it_does_not_hold():
+    s = _two_chat_models()
+    with pytest.raises(ValueError):
+        s.swap_residents("nobody", FAST)
+    with pytest.raises(ValueError):
+        s.swap_residents(SMART, "nobody")
+
+
+def test_a_busy_resident_is_not_evicted_until_its_hold_runs_out():
+    s = _two_chat_models()
+    s.swap_residents(SMART, FAST)
+    assert s.hold_resident(SMART, 30) is True
+    s.submit(Job("gate-comfyui", 20, "media"))
+    assert s.pump() == ([], [])                               # the render waits for the answer in flight
+    assert s.status()["busy_residents"] == {SMART: 30.0}
+    s.tick(31)
+    assert s.pump() == (["gate-comfyui"], [SMART])            # the hold expired on its own
+    assert s.hold_resident(SMART, 30) is False                # not on the card: nothing to hold
+    assert s.hold_resident(FAST, 30) is False
+
+
+def test_standby_and_busy_survive_a_restart():
+    s = _two_chat_models()
+    s.swap_residents(SMART, FAST)
+    snap = s.snapshot()
+    assert snap["standby"] == {FAST: 27.5}
+    again = _two_chat_models()                               # the next process registers the render's defaults
+    again.load_snapshot(snap)
+    assert again.idle_cached == {SMART: 29.3} and again.standby_residents == {FAST: 27.5}
+
+
+def test_a_snapshot_from_before_standby_residents_keeps_the_registered_defaults():
+    s = _two_chat_models()
+    snap = s.snapshot()
+    del snap["standby"]
+    again = _two_chat_models()
+    again.load_snapshot(snap)
+    assert again.idle_cached == {FAST: 27.5} and again.standby_residents == {SMART: 29.3}
+
+
+def test_footprints_update_a_standby_resident_in_place():
+    s = _two_chat_models()
+    changed = s.update_resident_footprints({FAST: 27.5}, standby={SMART: 30.0})
+    assert changed == {SMART: (29.3, 30.0)} and s.standby_residents == {SMART: 30.0}
+    s.swap_residents(SMART, FAST)
+    # The render's default says the smart model is the standby one; the scheduler keeps who has the slot.
+    changed = s.update_resident_footprints({FAST: 28.0}, standby={SMART: 30.0})
+    assert changed == {FAST: (27.5, 28.0)}
+    assert s.idle_cached == {SMART: 30.0} and s.standby_residents == {FAST: 28.0}
+
+
+def test_a_removed_smart_model_drops_its_ghost_standby_entry():
+    """Removed while standby: the operator drops `smart_model:` and re-renders. The render declares
+    the smart engine nowhere, so its standby entry is a ghost the adoption must drop."""
+    s = _two_chat_models()
+    changed = s.update_resident_footprints({FAST: 27.5}, standby={})
+    assert changed == {SMART: (29.3, 0.0)}
+    assert s.standby_residents == {} and s.displaced_residents == []
+    assert s.idle_cached == {FAST: 27.5}
+
+
+def test_a_removed_smart_model_holding_the_slot_gives_it_back():
+    """Removed while holding the slot: the fast model sits in standby because the smart one had its
+    slot. The render declares the smart engine nowhere, so no resident holds a slot any more and
+    the displaced one reclaims its own place instead of waiting for a swap that cannot come. The
+    removed holder comes off the books too: the card is accounted for ONE chat model."""
+    s = _two_chat_models()
+    assert s.swap_residents(SMART, FAST) == "swapped"
+    assert s.displaced_residents == [FAST]
+    s.update_resident_footprints({FAST: 27.5}, standby={})
+    assert s.standby_residents == {} and s.displaced_residents == []
+    assert s.idle_cached == {FAST: 27.5}
+    assert s.status()["leased"] is False
+
+
+def test_a_state_file_does_not_re_adopt_a_ghost_standby_resident():
+    """The removed model must not come back across a restart either: the previous process saved it
+    as standby (removed while standby), and the re-rendered config declares it nowhere."""
+    s = _two_chat_models()
+    snap = s.snapshot()
+    assert snap["standby"] == {SMART: 29.3}
+    again = Scheduler(total_vram_gb=32.0)
+    again.cache_idle(FAST, 27.5)          # the re-render registers only the fast model
+    again.load_snapshot(snap)
+    assert again.standby_residents == {} and again.displaced_residents == []
+    assert again.idle_cached == {FAST: 27.5}
+
+
+def test_a_state_file_does_not_keep_a_displaced_resident_stopped_when_no_holder_is_declared():
+    """Removed while holding the slot: the saved state stops the fast model because the smart one
+    had its slot. The re-render declares the smart engine nowhere, so nobody holds a slot: the
+    saved standby name is ignored and the fast model stays loaded."""
+    s = _two_chat_models()
+    s.swap_residents(SMART, FAST)
+    snap = s.snapshot()
+    assert snap["standby"] == {FAST: 27.5}
+    again = Scheduler(total_vram_gb=32.0)
+    again.cache_idle(FAST, 27.5)          # the re-render registers only the fast model
+    again.load_snapshot(snap)
+    assert again.standby_residents == {} and again.displaced_residents == []
+    assert again.idle_cached == {FAST: 27.5}
+
+
+def test_a_state_file_does_not_re_adopt_an_evicted_resident_the_render_no_longer_declares():
+    """The same ghost by another route: the previous process saved the smart model EVICTED (a render
+    had the card when the operator removed it). The re-render declares it nowhere, so the saved
+    evicted name is ignored instead of sticking the card "leased" for a restore that can never fit."""
+    s = _two_chat_models()
+    s.swap_residents(SMART, FAST)                       # the smart model holds the slot
+    s.submit(Job("gate-comfyui", 20, "media"))
+    admitted, evicted = s.pump()
+    assert admitted == ["gate-comfyui"] and evicted == [SMART]   # the render evicts the holder
+    snap = s.snapshot()
+    assert snap["evicted"] == {SMART: 29.3}
+    again = Scheduler(total_vram_gb=32.0)
+    again.cache_idle(FAST, 27.5)                        # the re-render registers only the fast model
+    again.load_snapshot(snap)
+    assert again.evicted_residents == {} and again.idle_cached == {FAST: 27.5}

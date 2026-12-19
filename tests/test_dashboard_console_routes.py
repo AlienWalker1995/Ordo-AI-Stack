@@ -815,6 +815,24 @@ def test_switch_is_refused_while_a_render_holds_the_gpu(live):
     ops_call.assert_not_called()
 
 
+def test_switch_is_refused_while_another_chat_model_has_the_gpu_chat_slot(live):
+    # No lease is held (a resident swap is not one), but recreating the GPU chat engine now would
+    # load it beside the chat model that has its slot.
+    swapped = {"gpu": {**IDLE_STATUS["gpu"], "idle_cached": {"inference-engine-smart": 29.3},
+                       "standby_residents": {"inference-engine-gpu": 27.5},
+                       "displaced_residents": ["inference-engine-gpu"]}}
+
+    async def ops_json(path):
+        return swapped if path == "/status" else await fake_ops_json(path)
+
+    with patch.object(routes_console, "_ops_json", side_effect=ops_json), \
+         patch.object(routes_console, "_ops_call", new=AsyncMock()) as ops_call:
+        r = live.post("/api/models/switch", json={"model": "turbo"})
+    assert r.status_code == 409
+    assert "Another chat model has the GPU" in r.json()["detail"]
+    ops_call.assert_not_called()
+
+
 def test_switch_is_refused_when_the_gpu_state_is_unknown(live):
     async def ops_json(path):
         return None if path == "/status" else OPS.get(path)

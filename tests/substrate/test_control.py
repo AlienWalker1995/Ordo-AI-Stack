@@ -170,6 +170,42 @@ def test_heartbeat_route_renews_running_lease(tmp_path):
     assert cp.scheduler.sweep_expired_leases() == []
 
 
+# ── residents that share a slot, over the control plane ──────────────────────────────────────────
+
+def _cp_with_two_chat_models(tmp_path):
+    cp, _ = _cp_with_resident(tmp_path)
+    cp.scheduler.register_standby("inference-engine-smart", 29.3)
+    return cp
+
+
+def test_swap_route_moves_the_slot_and_leaves_nothing_leased(tmp_path):
+    cp = _cp_with_two_chat_models(tmp_path)
+    code, body = cp.route("POST", "/residents/swap",
+                          {"activate": "inference-engine-smart", "replacing": "inference-engine-gpu"})
+    assert code == 200 and body["swap"] == "swapped"
+    assert body["leased"] is False and body["evicted_residents"] == {} and body["running"] == []
+    assert body["idle_cached"] == {"inference-engine-smart": 29.3}
+    assert body["standby_residents"] == {"inference-engine-gpu": 25.0}
+    assert cp.broker.backend.stopped == ["inference-engine-gpu"]
+    assert cp.route("GET", "/status")[1]["gpu"]["standby_residents"] == {"inference-engine-gpu": 25.0}
+
+
+def test_swap_route_refuses_unknown_residents_and_bad_bodies(tmp_path):
+    cp = _cp_with_two_chat_models(tmp_path)
+    assert cp.route("POST", "/residents/swap", {"activate": "inference-engine-smart"})[0] == 400
+    assert cp.route("POST", "/residents/swap", {"activate": "ghost", "replacing": "inference-engine-gpu"})[0] == 404
+
+
+def test_hold_route_keeps_a_loaded_resident_from_eviction(tmp_path):
+    cp = _cp_with_two_chat_models(tmp_path)
+    code, body = cp.route("POST", "/residents/hold", {"id": "inference-engine-gpu", "ttl_s": 30})
+    assert code == 200 and body["busy_residents"] == {"inference-engine-gpu": 30.0}
+    _, after = cp.route("POST", "/jobs", {"id": "render", "vram_gb": 18, "kind": "media"})
+    assert after["evicted_residents"] == {} and [j["id"] for j in after["queued"]] == ["render"]
+    assert cp.route("POST", "/residents/hold", {"id": "inference-engine-smart", "ttl_s": 30})[0] == 404   # standby
+    assert cp.route("POST", "/residents/hold", {"id": "inference-engine-gpu", "ttl_s": 3600})[0] == 400
+
+
 def test_heartbeat_unknown_job_is_404(tmp_path):
     cp, _ = _cp(tmp_path)
     code, body = cp.route("POST", "/jobs/heartbeat", {"id": "ghost"})

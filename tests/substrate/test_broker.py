@@ -1,4 +1,6 @@
 """Broker reconciles scheduler decisions into container start/stop; Docker backend is scoped."""
+import threading
+
 from ordo.control.broker import Broker, DockerBackend, MockBackend
 from ordo.control.scheduler import Job, Scheduler
 
@@ -281,3 +283,93 @@ def test_a_plain_job_is_still_started_not_brought_up():
     b = _broker_with_on_demand_engine()
     b.request(Job("render", 31.8, "media"))
     assert b.backend.compose_up_calls == [] and "render" in b.backend.started
+
+
+# --- residents that share a slot: the fast and the smart chat model ------------------------------------
+
+FAST = "inference-engine-gpu"
+
+
+def _broker_with_two_chat_models():
+    b = _broker_with_on_demand_engine()
+    b.scheduler.register_standby(SMART, 29.3)
+    return b
+
+
+def test_swapping_residents_stops_one_and_brings_up_the_other_without_a_lease():
+    b = _broker_with_two_chat_models()
+    assert b.swap_residents(SMART, FAST) == "swapped"
+    assert b.backend.stopped == [FAST]
+    assert b.backend.compose_up_calls == [SMART]              # on demand: created through compose
+    status = b.scheduler.status()
+    assert status["leased"] is False and status["running"] == [] and status["evicted_residents"] == {}
+    assert b.swap_residents(FAST, SMART) == "swapped"
+    assert b.backend.stopped == [FAST, SMART] and b.backend.started[-1] == FAST
+
+
+def test_a_swap_that_changes_nothing_touches_no_container():
+    b = _broker_with_two_chat_models()
+    assert b.swap_residents(FAST, SMART) == "already"
+    assert b.backend.stopped == [] and b.backend.started == [] and b.backend.compose_up_calls == []
+
+
+def test_a_render_restores_the_smart_model_when_it_had_the_slot():
+    b = _broker_with_two_chat_models()
+    b.swap_residents(SMART, FAST)
+    b.backend.compose_up_calls.clear()
+    b.request(Job("gate-comfyui", 31.8, "media"))
+    assert b.backend.stopped[-1] == SMART
+    b.complete("gate-comfyui")
+    assert b.backend.compose_up_calls == [SMART]              # restored the way it is started
+    assert FAST not in b.backend.started
+
+
+def test_a_swap_during_a_render_starts_nothing_until_the_render_ends():
+    b = _broker_with_two_chat_models()
+    b.request(Job("gate-comfyui", 31.8, "media"))
+    assert b.swap_residents(SMART, FAST) == "deferred"
+    assert b.backend.compose_up_calls == []
+    b.complete("gate-comfyui")
+    assert b.backend.compose_up_calls == [SMART]
+
+
+def test_giving_the_slot_back_for_queued_work_starts_the_work_and_not_the_other_model():
+    b = _broker_with_two_chat_models()
+    b.swap_residents(SMART, FAST)
+    b.hold_resident(SMART, 30)
+    b.request(Job("gate-comfyui", 31.8, "media"))            # waits: the smart model is answering
+    b.backend.started.clear()
+    assert b.swap_residents(FAST, SMART) == "deferred"
+    assert b.backend.stopped[-1] == SMART
+    assert b.backend.started == ["gate-comfyui"]              # the render, and no chat model
+    b.complete("gate-comfyui")
+    assert b.backend.started[-1] == FAST
+
+
+def test_a_swap_waits_for_an_operation_in_progress():
+    b = _broker_with_two_chat_models()
+    held = threading.Thread(target=b.operation_lock.acquire)
+    held.start()
+    held.join()
+    assert b.swap_residents(SMART, FAST) == "busy"            # a recreate has the containers: ask again
+    assert b.scheduler.standby_residents == {SMART: 29.3}
+
+
+def test_a_standby_resident_started_from_outside_is_stopped():
+    """A whole-stack `docker compose up -d` starts every stopped service, the standby chat model
+    included: two chat models on one card."""
+    b = _broker_with_two_chat_models()
+    b.swap_residents(SMART, FAST)
+    b.backend.stopped.clear()
+    b.backend.list_services = lambda: {"services": [{"id": FAST, "state": "running"},
+                                                    {"id": SMART, "state": "running"}]}
+    assert b.enforce_evictions() == [FAST]
+    assert b.backend.stopped == [FAST]
+
+
+def test_a_held_resident_keeps_a_render_waiting():
+    b = _broker_with_two_chat_models()
+    b.swap_residents(SMART, FAST)
+    assert b.hold_resident(SMART, 30) is True
+    b.request(Job("gate-comfyui", 31.8, "media"))
+    assert b.scheduler.queued_ids == ["gate-comfyui"] and SMART not in b.backend.stopped

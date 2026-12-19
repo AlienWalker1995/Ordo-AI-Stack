@@ -508,6 +508,11 @@ async def _switch(body: SwitchBody) -> dict:
     gpu = status.get("gpu") or {}
     if gpu.get("running") or gpu.get("evicted_residents"):
         raise HTTPException(status_code=409, detail="A render has the GPU right now; switch after it finishes")
+    # The same hazard without a lease: another chat model has this one's slot on the card, and the
+    # switch would start this one beside it. The control plane refuses that as well.
+    if gpu.get("displaced_residents"):
+        raise HTTPException(status_code=409, detail="Another chat model has the GPU right now; switch once "
+                                                    "the GPU chat model is back on it")
     # One call: the control plane writes the source, renders, and recreates the changed set. When
     # the apply fails it restores the previous source and re-applies it, and says so in the error.
     code, result = await _ops_call("POST", "/model-config", {"model": body.model})

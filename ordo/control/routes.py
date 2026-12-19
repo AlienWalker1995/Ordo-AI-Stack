@@ -143,6 +143,10 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", Template("/jobs/complete"), lambda cp, r: cp.complete_job(r.body)),
     Route("POST", Template("/jobs/heartbeat"), lambda cp, r: cp.heartbeat_job(r.body)),
     Route("GET", Template("/jobs/history"), lambda cp, r: cp.jobs_history(), always_ok=True),
+    # Residents that share a slot on the card (the fast and the smart chat model). Never exclusive,
+    # like the lease: a swap answers "busy" while a recreate runs instead of waiting for it.
+    Route("POST", Template("/residents/swap"), lambda cp, r: cp.swap_residents(r.body)),
+    Route("POST", Template("/residents/hold"), lambda cp, r: cp.hold_resident(r.body)),
     Route("GET", Template("/doctor"), lambda cp, r: cp.doctor(), always_ok=True),
     Route("GET", Template("/health"), lambda cp, r: cp.health(), always_ok=True),
     Route("GET", Template("/healthz"), lambda cp, r: cp.health(), always_ok=True),

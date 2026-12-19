@@ -109,6 +109,10 @@ DENIED = [
     ("POST", "/comfyui/install-node-requirements"),
     ("POST", "/gpu/assign"),
     ("POST", "/registry/models/local-chat/assign-gpu"),
+    # The slot moves are admin-only: a new route for the agent is a privilege grant
+    # (definitions.md), so granting them must be a deliberate edit, not an accident.
+    ("POST", "/residents/swap"),
+    ("POST", "/residents/hold"),
     ("GET", "/audit"),
     ("GET", "/no-such-route"),
     ("POST", "/services/a/b/restart"),          # a service id is one path segment
