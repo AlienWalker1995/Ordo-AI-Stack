@@ -60,7 +60,8 @@ class StackSource:
                       detected_hardware=self.detected_hardware(source))
 
     def detected_hardware(self, source: Source) -> HardwareProfile | None:
-        """The machine for a `hardware: auto` source, probed once; None for a declared one.
+        """The machine for a `hardware: auto` source, cached once a probe finds the NVIDIA card;
+        None for a declared one.
 
         A render probes the GPUs with nvidia-smi, which takes seconds while a model loads on the
         card, and `GET /status` renders on every call: it answered in up to 28 s, past the 15 s
@@ -70,7 +71,8 @@ class StackSource:
         every vendor's cards and a timed-out nvidia-smi reports none, so on a mixed-vendor host a
         partial probe comes back AMD-only. Kept, it would fail every later render with "needs an
         NVIDIA primary GPU" until the process restarts; returned but not kept, the next render
-        asks again."""
+        asks again. A host that genuinely has no NVIDIA card re-probes every render too; that
+        probe is cheap, an absent nvidia-smi reporting no GPUs at once."""
         if not engine.detects_hardware(source):
             return None
         with self._detect_lock:
