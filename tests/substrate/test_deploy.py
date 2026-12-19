@@ -1259,7 +1259,9 @@ def test_the_switch_is_asked_inside_its_own_container(monkeypatch):
     """No published port and no token: the same `docker exec` path the other gates read through."""
     host = deploy.RealHost(out=Path("out"), project="ordo")
     monkeypatch.setattr(deploy.bringup, "find_running_container", lambda project, service: None)
-    assert host.yield_chat_slot() is False                         # no switch: nothing to ask
+    # No switch: nobody to ask, and not "in use". The wait names the real cause and the way out.
+    with pytest.raises(deploy.GateUnknown, match="chat-switch is not running"):
+        host.yield_chat_slot()
     monkeypatch.setattr(deploy.bringup, "find_running_container", lambda project, service: f"{project}-{service}-1")
     seen = []
 

@@ -856,7 +856,12 @@ class RealHost:
         except bringup.LeaseUnknown as e:
             raise GateUnknown(str(e)) from e
         if container is None:
-            return False
+            # Nobody is using the smart model through a switch that is not running, and nothing but
+            # the switch gives the slot back: say so instead of "in use". A started switch puts the
+            # fast model back by itself.
+            raise GateUnknown(f"{compose.CHAT_SWITCH_SERVICE} is not running while the smart chat model has the "
+                              f"GPU chat slot; start it (`ordo up {compose.CHAT_SWITCH_SERVICE}`) and it gives the "
+                              f"slot back")
         proc = self._docker(["exec", container, "python", "-c", _YIELD_SCRIPT], timeout=YIELD_TIMEOUT_SECONDS)
         try:
             return json.loads(proc.stdout)["yielded"] is True
