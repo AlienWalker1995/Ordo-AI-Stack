@@ -41,7 +41,8 @@ class StackSource:
         self.out_dir = out_dir
         # The digest of the render inputs this process ships (its baked copy, in the image).
         self.substrate_digest = substrate_digest
-        # The machine as probed for a `hardware: auto` source, kept once a probe has found a GPU.
+        # The machine as probed for a `hardware: auto` source, kept once a probe has found the
+        # NVIDIA card this stack pins compute to.
         self._detected_hardware: HardwareProfile | None = None
         self._detect_lock = threading.Lock()
 
@@ -64,14 +65,18 @@ class StackSource:
         A render probes the GPUs with nvidia-smi, which takes seconds while a model loads on the
         card, and `GET /status` renders on every call: it answered in up to 28 s, past the 15 s
         the host's deploy gate waits. The cards this container sees are fixed when it is created,
-        so one probe that found a GPU serves the life of the process. A probe that found none is
-        not kept (it may have timed out), so the next render asks again."""
+        so one trustworthy probe serves the life of the process. A probe is kept only when its
+        primary card is NVIDIA, the vendor this stack pins compute to: `detect()` concatenates
+        every vendor's cards and a timed-out nvidia-smi reports none, so on a mixed-vendor host a
+        partial probe comes back AMD-only. Kept, it would fail every later render with "needs an
+        NVIDIA primary GPU" until the process restarts; returned but not kept, the next render
+        asks again."""
         if not engine.detects_hardware(source):
             return None
         with self._detect_lock:
             if self._detected_hardware is None:
                 probed = engine.detect()
-                if not probed.has_gpu:
+                if not probed.primary_is_nvidia:
                     return probed
                 self._detected_hardware = probed
             return self._detected_hardware

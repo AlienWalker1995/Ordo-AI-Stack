@@ -63,6 +63,20 @@ def test_a_probe_that_found_no_gpu_is_not_kept(tmp_path, monkeypatch):
     assert probes == [2]
 
 
+def test_an_amd_only_probe_is_not_kept(tmp_path, monkeypatch):
+    """A timed-out nvidia-smi reports no NVIDIA cards while detect() still concatenates the AMD
+    ones, so a partial probe comes back AMD-only. Kept, it would pin a mixed-vendor host to AMD
+    and fail every smart-model render until restart; the next render must ask again."""
+    amd_only = HardwareProfile(gpus=(GPU(name="AMD card", vram_gb=16.0, vendor="amd"),),
+                               ram_gb=128.0, cpu_cores=16, platform="linux", arch="x86_64")
+    probes = _count_probes(monkeypatch, [amd_only, MACHINE])
+    source = _source(tmp_path, "auto")
+    assert not source.render().hardware.primary_is_nvidia
+    assert source.render().hardware.primary_gpu.uuid == "GPU-aaaa"
+    assert source.render().hardware.primary_gpu.uuid == "GPU-aaaa"
+    assert probes == [2]
+
+
 def test_declared_hardware_is_never_probed(tmp_path, monkeypatch):
     probes = _count_probes(monkeypatch, [MACHINE])
     declared = {"gpus": [{"name": "Declared", "vram_gb": 24.0, "uuid": "GPU-bbbb"}], "ram_gb": 64}
