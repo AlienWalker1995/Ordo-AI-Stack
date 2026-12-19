@@ -274,6 +274,14 @@ class Scheduler:
             if not (holders & declared):
                 # Nobody the old render started stopped is declared any more: no resident can hold
                 # a slot from another, so every displaced resident takes its own place back.
+                for holder in sorted(holders - declared):
+                    # The removed holder comes off the books too: the apply that removed it stopped
+                    # its container, and keeping its VRAM would count the reclaimed resident against
+                    # a ghost (two chat models' footprints on a card that holds one).
+                    self._idle_cached.pop(holder, None)
+                    self._lru_order.pop(holder, None)
+                    self._busy_until.pop(holder, None)
+                    self._evicted.pop(holder, None)
                 for resident in list(self._standby):
                     if resident in self._standby_by_default:
                         continue                    # the render starts it stopped: stays standby
@@ -489,16 +497,17 @@ class Scheduler:
         Standby residents are adopted as saved: one the render starts as standby that the saved
         state does not list had the slot, so it is loaded (or evicted, when the state says so) and
         the resident it replaced is the standby one. A state file from before standby residents has
-        no such list, and the render's defaults stand. A saved standby name the render declares
-        nowhere is ignored, and so is every saved name when the render declares no standby resident
-        at all: with nobody to hold a slot from anyone, the residents stay as the render registered
-        them (a removed smart model must not be re-adopted as a ghost across a restart).
+        no such list, and the render's defaults stand. A saved name the render declares nowhere —
+        a standby or an evicted one — is ignored, and so is every saved standby name when the
+        render declares no standby resident at all: with nobody to hold a slot from anyone, the
+        residents stay as the render registered them (a removed smart model must not be re-adopted
+        as a ghost across a restart, on either route).
         """
+        declared = (set(self._standby_by_default) | set(self._idle_cached)
+                    | set(self._standby))       # what this startup's render registered
         if "standby" in snap:
             saved = {resident: float(vram) for resident, vram in snap["standby"].items()}
             if self._standby_by_default:
-                declared = (set(self._standby_by_default) | set(self._idle_cached)
-                            | set(self._standby))   # what this startup's render registered
                 for resident in [r for r in self._standby if r not in saved]:
                     self.cache_idle(resident, self._standby.pop(resident))
                 for resident, vram in saved.items():
@@ -508,6 +517,8 @@ class Scheduler:
                     self._lru_order.pop(resident, None)
                     self._standby[resident] = vram
         for resident, vram in snap["evicted"].items():
+            if resident not in declared:
+                continue                            # a model the render no longer declares
             self._idle_cached.pop(resident, None)
             self._lru_order.pop(resident, None)
             self._evicted[resident] = float(vram)

@@ -132,7 +132,8 @@ SMART_CHAT_ENV = {
 SMART_CHAT_MODEL = "local-chat-smart"
 
 # Its compose profile: no profile-less `up` starts it. It is also `restart: "no"` and ON_DEMAND_LABEL'd
-# (ordo/render/stack.py), and its launcher refuses to load without its lease (run-on-demand.sh).
+# (ordo/render/stack.py), and its launcher loads only while ops-controller lists it among the
+# residents holding their place on the card (run-on-demand.sh).
 SMART_CHAT_PROFILE = "smart-chat"
 # The proxy in front of both GPU chat engines that swaps the GPU between them (services/gpu-gate/chat_switch.py).
 CHAT_SWITCH_SERVICE = "chat-switch"

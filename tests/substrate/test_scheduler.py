@@ -424,13 +424,15 @@ def test_a_removed_smart_model_drops_its_ghost_standby_entry():
 def test_a_removed_smart_model_holding_the_slot_gives_it_back():
     """Removed while holding the slot: the fast model sits in standby because the smart one had its
     slot. The render declares the smart engine nowhere, so no resident holds a slot any more and
-    the displaced one reclaims its own place instead of waiting for a swap that cannot come."""
+    the displaced one reclaims its own place instead of waiting for a swap that cannot come. The
+    removed holder comes off the books too: the card is accounted for ONE chat model."""
     s = _two_chat_models()
     assert s.swap_residents(SMART, FAST) == "swapped"
     assert s.displaced_residents == [FAST]
     s.update_resident_footprints({FAST: 27.5}, standby={})
     assert s.standby_residents == {} and s.displaced_residents == []
-    assert s.idle_cached == {SMART: 29.3, FAST: 27.5}
+    assert s.idle_cached == {FAST: 27.5}
+    assert s.status()["leased"] is False
 
 
 def test_a_state_file_does_not_re_adopt_a_ghost_standby_resident():
@@ -459,3 +461,20 @@ def test_a_state_file_does_not_keep_a_displaced_resident_stopped_when_no_holder_
     again.load_snapshot(snap)
     assert again.standby_residents == {} and again.displaced_residents == []
     assert again.idle_cached == {FAST: 27.5}
+
+
+def test_a_state_file_does_not_re_adopt_an_evicted_resident_the_render_no_longer_declares():
+    """The same ghost by another route: the previous process saved the smart model EVICTED (a render
+    had the card when the operator removed it). The re-render declares it nowhere, so the saved
+    evicted name is ignored instead of sticking the card "leased" for a restore that can never fit."""
+    s = _two_chat_models()
+    s.swap_residents(SMART, FAST)                       # the smart model holds the slot
+    s.submit(Job("gate-comfyui", 20, "media"))
+    admitted, evicted = s.pump()
+    assert admitted == ["gate-comfyui"] and evicted == [SMART]   # the render evicts the holder
+    snap = s.snapshot()
+    assert snap["evicted"] == {SMART: 29.3}
+    again = Scheduler(total_vram_gb=32.0)
+    again.cache_idle(FAST, 27.5)                        # the re-render registers only the fast model
+    again.load_snapshot(snap)
+    assert again.evicted_residents == {} and again.idle_cached == {FAST: 27.5}
