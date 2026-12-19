@@ -169,6 +169,7 @@ class Scheduler:
         self._evicted.pop(model_id, None)
 
     @property
+    @_locked
     def displaced_residents(self) -> list[str]:
         """The residents that are standby now and are not by default: another resident has their slot
         (the smart chat model has the fast one's). A whole-stack start would bring them up beside it."""
@@ -249,16 +250,34 @@ class Scheduler:
         An idle-cached resident keeps its place in the LRU order; an evicted one keeps waiting for
         its restore, now measured at its new size. A resident the render declares that this
         scheduler does not hold at all is registered as idle-cached, the way startup registers it.
-        A resident the render no longer declares is left as it is: the apply that removed it stops
-        its container, and nothing here can tell whether that has happened yet.
+        A loaded resident the render no longer declares is left as it is: the apply that removed it
+        stops its container, and nothing here can tell whether that has happened yet.
 
         `standby` are the residents the render starts stopped (they share another resident's slot).
         The render only says how a slot starts: a resident this scheduler already holds keeps its
         place (loaded, evicted or standby) and only its size is updated, whichever dict names it.
+        A STANDBY entry the render declares nowhere is dropped instead: removing `smart_model:` and
+        re-rendering must leave no ghost behind. And a displaced resident whose slot holder(s) the
+        render declares nowhere reclaims its own slot: it is loaded again, the way the render's
+        default would have it, rather than waiting for a swap that can no longer come.
         """
         changed: dict[str, tuple[float, float]] = {}
         if standby is not None:
+            declared = set(footprints) | set(standby)
+            holders = self._standby_by_default      # who held slots before this adoption
             self._standby_by_default = set(standby)
+            for resident in list(self._standby):
+                if resident in declared or resident in self._idle_cached \
+                        or resident in self._running or resident in self._evicted:
+                    continue                        # declared, or loaded anyway: left as it is
+                changed[resident] = (self._standby.pop(resident), 0.0)
+            if not (holders & declared):
+                # Nobody the old render started stopped is declared any more: no resident can hold
+                # a slot from another, so every displaced resident takes its own place back.
+                for resident in list(self._standby):
+                    if resident in self._standby_by_default:
+                        continue                    # the render starts it stopped: stays standby
+                    self.cache_idle(resident, self._standby.pop(resident))
         for resident, vram in (standby or {}).items():
             vram = float(vram)
             if resident not in self._idle_cached and resident not in self._evicted and resident not in self._standby:
@@ -470,16 +489,24 @@ class Scheduler:
         Standby residents are adopted as saved: one the render starts as standby that the saved
         state does not list had the slot, so it is loaded (or evicted, when the state says so) and
         the resident it replaced is the standby one. A state file from before standby residents has
-        no such list, and the render's defaults stand.
+        no such list, and the render's defaults stand. A saved standby name the render declares
+        nowhere is ignored, and so is every saved name when the render declares no standby resident
+        at all: with nobody to hold a slot from anyone, the residents stay as the render registered
+        them (a removed smart model must not be re-adopted as a ghost across a restart).
         """
         if "standby" in snap:
             saved = {resident: float(vram) for resident, vram in snap["standby"].items()}
-            for resident in [r for r in self._standby if r not in saved]:
-                self.cache_idle(resident, self._standby.pop(resident))
-            for resident, vram in saved.items():
-                self._idle_cached.pop(resident, None)
-                self._lru_order.pop(resident, None)
-                self._standby[resident] = vram
+            if self._standby_by_default:
+                declared = (set(self._standby_by_default) | set(self._idle_cached)
+                            | set(self._standby))   # what this startup's render registered
+                for resident in [r for r in self._standby if r not in saved]:
+                    self.cache_idle(resident, self._standby.pop(resident))
+                for resident, vram in saved.items():
+                    if resident not in declared:
+                        continue                    # a model the render no longer declares
+                    self._idle_cached.pop(resident, None)
+                    self._lru_order.pop(resident, None)
+                    self._standby[resident] = vram
         for resident, vram in snap["evicted"].items():
             self._idle_cached.pop(resident, None)
             self._lru_order.pop(resident, None)

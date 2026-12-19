@@ -409,3 +409,53 @@ def test_footprints_update_a_standby_resident_in_place():
     changed = s.update_resident_footprints({FAST: 28.0}, standby={SMART: 30.0})
     assert changed == {FAST: (27.5, 28.0)}
     assert s.idle_cached == {SMART: 30.0} and s.standby_residents == {FAST: 28.0}
+
+
+def test_a_removed_smart_model_drops_its_ghost_standby_entry():
+    """Removed while standby: the operator drops `smart_model:` and re-renders. The render declares
+    the smart engine nowhere, so its standby entry is a ghost the adoption must drop."""
+    s = _two_chat_models()
+    changed = s.update_resident_footprints({FAST: 27.5}, standby={})
+    assert changed == {SMART: (29.3, 0.0)}
+    assert s.standby_residents == {} and s.displaced_residents == []
+    assert s.idle_cached == {FAST: 27.5}
+
+
+def test_a_removed_smart_model_holding_the_slot_gives_it_back():
+    """Removed while holding the slot: the fast model sits in standby because the smart one had its
+    slot. The render declares the smart engine nowhere, so no resident holds a slot any more and
+    the displaced one reclaims its own place instead of waiting for a swap that cannot come."""
+    s = _two_chat_models()
+    assert s.swap_residents(SMART, FAST) == "swapped"
+    assert s.displaced_residents == [FAST]
+    s.update_resident_footprints({FAST: 27.5}, standby={})
+    assert s.standby_residents == {} and s.displaced_residents == []
+    assert s.idle_cached == {SMART: 29.3, FAST: 27.5}
+
+
+def test_a_state_file_does_not_re_adopt_a_ghost_standby_resident():
+    """The removed model must not come back across a restart either: the previous process saved it
+    as standby (removed while standby), and the re-rendered config declares it nowhere."""
+    s = _two_chat_models()
+    snap = s.snapshot()
+    assert snap["standby"] == {SMART: 29.3}
+    again = Scheduler(total_vram_gb=32.0)
+    again.cache_idle(FAST, 27.5)          # the re-render registers only the fast model
+    again.load_snapshot(snap)
+    assert again.standby_residents == {} and again.displaced_residents == []
+    assert again.idle_cached == {FAST: 27.5}
+
+
+def test_a_state_file_does_not_keep_a_displaced_resident_stopped_when_no_holder_is_declared():
+    """Removed while holding the slot: the saved state stops the fast model because the smart one
+    had its slot. The re-render declares the smart engine nowhere, so nobody holds a slot: the
+    saved standby name is ignored and the fast model stays loaded."""
+    s = _two_chat_models()
+    s.swap_residents(SMART, FAST)
+    snap = s.snapshot()
+    assert snap["standby"] == {FAST: 27.5}
+    again = Scheduler(total_vram_gb=32.0)
+    again.cache_idle(FAST, 27.5)          # the re-render registers only the fast model
+    again.load_snapshot(snap)
+    assert again.standby_residents == {} and again.displaced_residents == []
+    assert again.idle_cached == {FAST: 27.5}

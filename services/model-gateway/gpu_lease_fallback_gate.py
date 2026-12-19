@@ -21,7 +21,10 @@ This hook runs on the fallback hop and logs the lease state for observability.
 
 The lease state is read from ops-controller's unauthenticated GET /lease, a JSON answer served
 from memory in milliseconds: {"evicted_residents": [...], "gpu_chat_up": true|false|null,
-"running_jobs": [...]}; this gate reads the first two (running_jobs is the smart chat engine's).
+"running_jobs": [...], "loaded_residents": [...]}; this gate reads the first two.
+"running_jobs" lists the admitted GPU jobs of any kind, and "loaded_residents" the residents
+holding their place on the card now; the on-demand chat engine's launcher reads that last one
+to decide whether to load, not this gate.
 "inference-engine-gpu" in evicted_residents means a render has evicted the GPU chat model, and
 gpu_chat_up false means the chat engine is down. (It does not read /metrics: that scrape runs docker
 and probes the engine, and took longer than the gate's timeout exactly during lease transitions.)
