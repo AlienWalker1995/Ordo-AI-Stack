@@ -414,20 +414,21 @@ def test_only_hermes_and_immich_skip_the_sso_gate_and_their_own_logins_are_confi
 
 
 # The upstream commit HERMES_FILE_ROUTES was read from: the one services/hermes/Dockerfile pins.
-HERMES_FILE_ROUTES_READ_FROM = "3158e0779add50282a6fa69e16e4eb2a26a9a623"
+HERMES_FILE_ROUTES_READ_FROM = "364f6582025d4c9c85690e1030924699f175b02d"
 
 # Every route of the pinned agent image's Webapp that reads, lists or changes files at a path the
 # caller names. Read from upstream's source inside the pinned image (/opt/hermes/hermes_cli):
-# web_routers/files.py and web_routers/git.py, which hold every caller of the two path boundaries
-# in web_server_files.py, `_hosted_fs_read_guard` (preview and git reads) and
+# web_routers/files.py, web_routers/report_export.py (since 1.0.5) and web_routers/git.py, which hold
+# every caller of the two path boundaries in web_server_files.py, `_hosted_fs_read_guard` (preview,
+# export and git reads) and
 # `_resolve_managed_path` (the file manager), and of `_fs_path`, which resolves a path with no
 # boundary at all (most git routes).
 #
 # RE-DERIVE THIS LIST WHENEVER THE AGENT IMAGE PIN CHANGES (the test below fails until you do):
 #   docker run --rm --network none --entrypoint sh <the image services/hermes/Dockerfile pins> -c \
 #     'cd /opt/hermes/hermes_cli && grep -rlE "_hosted_fs_read_guard|_resolve_managed_path|_fs_path" \
-#      --include=*.py . && grep -nE "@router\.(get|head|post|put|patch|delete)" web_routers/files.py web_routers/git.py'
-# A file that is not files.py, git.py or web_server_files.py in the first list, or a route outside
+#      --include=*.py . && grep -nE "@router\.(get|head|post|put|patch|delete)" web_routers/files.py web_routers/report_export.py web_routers/git.py'
+# A file that is not files.py, report_export.py, git.py or web_server_files.py in the first list, or a route outside
 # /api/fs/, /api/files and /api/git/ that takes a path, is a new family: log it in the Caddyfile.
 HERMES_FILE_ROUTES = (
     # Reads through `_hosted_fs_read_guard`: content, listings and metadata.
@@ -437,6 +438,7 @@ HERMES_FILE_ROUTES = (
     "/api/fs/stat",
     "/api/fs/download",
     "/api/files/ticket",                # mints the download ticket; the guard runs when it is minted
+    "/api/fs/export-report/preflight",  # which export formats a previewed report can be written in
     "/api/git/file-diff",
     "/api/git/review/diff",
     "/api/git/review/commit-context",
@@ -451,6 +453,7 @@ HERMES_FILE_ROUTES = (
     "/api/files/upload",
     "/api/files/upload-stream",
     "/api/files/mkdir",
+    "/api/fs/export-report",            # writes a `<stem>-export` folder beside the report it read
     # A path with no read boundary: file names and repository state of any directory.
     "/api/fs/git-root",
     "/api/git/status",
