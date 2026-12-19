@@ -149,8 +149,13 @@ def _served_api_base(kwargs: dict[str, Any]) -> str:
 
 
 def _detect_backend(kwargs: dict[str, Any]) -> str:
-    """Backend service that served the request, from the deployment api_base host
-    (e.g. 'inference-engine-gpu' vs 'inference-engine-cpu' — the failover distinction). '' if unknown."""
+    """The engine (compose service) that served the request: the served deployment's
+    model_info.engine, which every entry in litellm_config.yaml declares. The api_base host is not
+    it once a proxy sits in front of the engines (chat-switch fronts both GPU chat models), so the
+    host is only the fallback for an entry without `engine`. '' if unknown."""
+    engine = str(_deployment_model_info(kwargs).get("engine") or "").strip()
+    if engine:
+        return engine[:64]
     try:
         return (urlparse(_served_api_base(kwargs)).hostname or "")[:64]
     except ValueError:

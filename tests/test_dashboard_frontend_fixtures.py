@@ -161,14 +161,18 @@ def client(dashboard_operator_headers, monkeypatch, tmp_path):
     # service-pressure reaches ops-controller through _ops_request, which needs the token.
     monkeypatch.setattr(dashboard_app, "OPS_CONTROLLER_TOKEN", "fixture-ops-token")
 
-    # GET /api/work: one request running on the CPU fallback (so its prefill is read) and one
-    # finished, so every list in the answer has an element to compare.
+    # GET /api/work: one request running on the CPU fallback (so its prefill is read), one on the
+    # GPU engine (engines are listed only while they have work), and one finished, so every list
+    # in the answer has an element to compare.
     from dashboard import live_work
     store = live_work.WorkStore()
     now = time.time()
     store.started({"call_id": "running", "caller": "hermes", "model_group": "local-chat", "model": CPU_FILE,
                    "deployment": "inference-engine-cpu", "prompt_tokens": 4000, "fallback": True,
                    "started_at": now - 30}, now)
+    store.started({"call_id": "running-gpu", "caller": "hermes", "model_group": "local-chat", "model": GPU_FILE,
+                   "deployment": "inference-engine-gpu", "prompt_tokens": 900, "fallback": False,
+                   "started_at": now - 10}, now)
     store.ended({"call_id": "done", "caller": "hermes", "model_group": "local-chat", "model": GPU_FILE,
                  "deployment": "inference-engine-gpu", "prompt_tokens": 1200, "completion_tokens": 80,
                  "outcome": "ok", "started_at": now - 20, "ended_at": now - 5}, now)

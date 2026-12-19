@@ -19,6 +19,8 @@ const ENGINE_STATE = {
   serving: { tone: 'ok', label: 'Serving' },
   starting: { tone: 'starting', label: 'Starting' },
   lent: { tone: 'warning', label: 'GPU lent' },
+  // Another chat model has the GPU for now; this one swaps back on its next request.
+  swapped: { tone: 'stopped', label: 'Swapped out' },
   stopped: { tone: 'stopped', label: 'Stopped' },
   down: { tone: 'critical', label: 'Down' },
 }
