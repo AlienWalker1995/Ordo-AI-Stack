@@ -10,13 +10,16 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
+from ..render import engine
 from ..render.catalog import Catalog
 from ..render.config import Source
 from ..render.engine import render
 from ..render.extra_catalogs import SNAPSHOT_FILE, recorded_catalogs
+from ..render.hardware import HardwareProfile
 from ..render.plugins import PluginRegistry
 from .responses import error
 
@@ -38,6 +41,9 @@ class StackSource:
         self.out_dir = out_dir
         # The digest of the render inputs this process ships (its baked copy, in the image).
         self.substrate_digest = substrate_digest
+        # The machine as probed for a `hardware: auto` source, kept once a probe has found a GPU.
+        self._detected_hardware: HardwareProfile | None = None
+        self._detect_lock = threading.Lock()
 
     def render(self) -> Any:
         """The render of the source as it is on disk now."""
@@ -49,7 +55,26 @@ class StackSource:
         # reach: merge the cards the host's last render recorded in out/, whatever the source
         # lists now (a changed list takes effect at the next host render).
         recorded = recorded_catalogs(self.out_dir)
-        return render(source, self.catalog, self.registry, extra_service_catalogs=recorded)
+        return render(source, self.catalog, self.registry, extra_service_catalogs=recorded,
+                      detected_hardware=self.detected_hardware(source))
+
+    def detected_hardware(self, source: Source) -> HardwareProfile | None:
+        """The machine for a `hardware: auto` source, probed once; None for a declared one.
+
+        A render probes the GPUs with nvidia-smi, which takes seconds while a model loads on the
+        card, and `GET /status` renders on every call: it answered in up to 28 s, past the 15 s
+        the host's deploy gate waits. The cards this container sees are fixed when it is created,
+        so one probe that found a GPU serves the life of the process. A probe that found none is
+        not kept (it may have timed out), so the next render asks again."""
+        if not engine.detects_hardware(source):
+            return None
+        with self._detect_lock:
+            if self._detected_hardware is None:
+                probed = engine.detect()
+                if not probed.has_gpu:
+                    return probed
+                self._detected_hardware = probed
+            return self._detected_hardware
 
     def startup_render(self, source: Source) -> Any:
         """The render `ordo serve` registers the GPU residents from, before the API is up.
@@ -68,7 +93,8 @@ class StackSource:
             record = self.out_dir / SNAPSHOT_FILE
             if not record.exists():
                 raise
-            rendered = render(source, self.catalog, self.registry, extra_service_catalogs=[])
+            rendered = render(source, self.catalog, self.registry, extra_service_catalogs=[],
+                              detected_hardware=self.detected_hardware(source))
             print(f"[ops-controller] WARNING: starting without the extra service cards recorded in {record}: "
                   f"{failure}. GET /status reports this as render_error, and a model switch or a plugin "
                   "toggle is refused, until `ordo apply` on the host rewrites the record.",

@@ -1034,9 +1034,14 @@ def litellm_google_sso_env(env: dict[str, str], plugins_enabled: list[str], admi
     return sso_env
 
 
-def _resolve_hardware(source: Source) -> HardwareProfile:
-    if source.hardware == "auto" or source.hardware is None:
-        return detect()
+def detects_hardware(source: Source) -> bool:
+    """Whether rendering this source probes the machine (`hardware: auto`) instead of reading a declared one."""
+    return source.hardware == "auto" or source.hardware is None
+
+
+def _resolve_hardware(source: Source, detected: HardwareProfile | None = None) -> HardwareProfile:
+    if detects_hardware(source):
+        return detected if detected is not None else detect()
     return HardwareProfile.from_spec(source.hardware)
 
 
@@ -1045,14 +1050,19 @@ def render(source: Source, catalog: Catalog,
            reserve_gb: float = DEFAULT_VRAM_RESERVE_GB,
            agents: AgentRegistry | None = None,
            dashboards: DashboardRegistry | None = None,
-           extra_service_catalogs: list[dict[str, Any]] | None = None) -> RenderedConfig:
+           extra_service_catalogs: list[dict[str, Any]] | None = None,
+           detected_hardware: HardwareProfile | None = None) -> RenderedConfig:
     """`extra_service_catalogs` is for a render that cannot read the operator's files
     (ops-controller passes the host's record, extra_catalogs.recorded_catalogs); by default the
-    files `source.extra_service_catalogs` names are read here, relative to the checkout."""
+    files `source.extra_service_catalogs` names are read here, relative to the checkout.
+
+    `detected_hardware` is the machine as a caller already probed it, used where the source says
+    `hardware: auto` so a caller that renders often probes once (ordo/control/source.py). A source
+    that declares its hardware ignores it."""
     if extra_service_catalogs is None:
         extra_service_catalogs = extra_catalogs.load_catalogs(source.extra_service_catalogs,
                                                               substrate.PACKAGE_ROOT)
-    hw = _resolve_hardware(source)
+    hw = _resolve_hardware(source, detected_hardware)
     backend, backend_notes = select_backend(hw)
     model, warnings = catalog.resolve(hw, source.model, source.tier, reserve_gb)
     warnings = backend_notes + warnings
