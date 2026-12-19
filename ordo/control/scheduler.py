@@ -251,7 +251,10 @@ class Scheduler:
         its restore, now measured at its new size. A resident the render declares that this
         scheduler does not hold at all is registered as idle-cached, the way startup registers it.
         A loaded resident the render no longer declares is left as it is: the apply that removed it
-        stops its container, and nothing here can tell whether that has happened yet.
+        stops its container, and nothing here can tell whether that has happened yet. Slot holders
+        are the exception: when the reclaim below fires (no holder of the old default set is
+        declared any more), a holder the render declares nowhere comes off the books too, so the
+        resident taking the slot back is not counted against a ghost.
 
         `standby` are the residents the render starts stopped (they share another resident's slot).
         The render only says how a slot starts: a resident this scheduler already holds keeps its
