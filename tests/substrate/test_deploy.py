@@ -30,6 +30,10 @@ class FakeHost:
         self.ancestor = True
         self.leased = False
         self.jobs: list[str] = []
+        # The smart chat model has the fast one's slot, and whether the switch gives it back when asked
+        # (it refuses while the smart model is in use).
+        self.smart_window = False
+        self.smart_window_yields = True
         self.busy: str | None = None
         self.busy_after_build: str | None = None
         self.unknown: str | None = None
@@ -83,6 +87,15 @@ class FakeHost:
         if self.unknown:
             raise deploy.GateUnknown(self.unknown)
         return self.leased
+
+    def chat_slot_displaced(self) -> bool:
+        return self.smart_window
+
+    def yield_chat_slot(self) -> bool:
+        self.calls.append("yield")
+        if self.smart_window_yields:
+            self.smart_window = False
+        return self.smart_window_yields
 
     def running_jobs(self) -> list[str]:
         return self.jobs
@@ -1184,3 +1197,79 @@ def test_the_argv_the_deploy_builds_for_prune_images_parses_in_the_cli(tmp_path,
     monkeypatch.setattr(cli_stack, "cmd_prune_images", lambda args: parsed.update(vars(args)) or 0)
     assert cli.main(argv) == 0
     assert parsed["out"] == str(tmp_path) and parsed["project"] == "ordo"
+
+
+# --- the smart chat model's window --------------------------------------------------------------------
+# The smart chat model keeps the fast one's slot for as long as it is used, which can be all day. That
+# is a resident swap, not a lease, so no lease gate sees it; the apply starts the fast engine, so the
+# deploy takes the slot back first, the way it frees the agent.
+
+def test_an_idle_smart_window_is_handed_back_and_the_deploy_runs(tmp_path):
+    host = FakeHost()
+    host.smart_window = True
+    assert deploy.run_once(host, out=tmp_path, now=1000.0) == 0
+    assert host.calls[:4] == ["yield", "ff", "build", "apply"]
+    assert state(tmp_path)["deployed"] == NEW
+
+
+def test_a_smart_window_in_use_makes_the_deploy_wait(tmp_path, capsys):
+    host = FakeHost()
+    host.smart_window = True
+    host.smart_window_yields = False
+    assert deploy.run_once(host, out=tmp_path, now=1000.0) == 0
+    assert host.calls == ["yield"] and state(tmp_path)["waiting"] == NEW
+    assert "the smart chat model is in use" in capsys.readouterr().out
+
+
+def test_a_busy_agent_in_a_smart_window_is_drained_like_any_busy_agent(tmp_path):
+    """The agent's own turns are what keep the smart model in use: the wait is the agent's, so the
+    drain that keeps a busy agent from starving deploys applies, and the switch is asked only once
+    the agent is idle."""
+    host = FakeHost()
+    host.smart_window = True
+    host.busy = "1 turn(s) in flight"
+    host.idle_when_paused = True
+    deploy.run_once(host, out=tmp_path, now=1000.0)
+    assert host.calls == []                                           # not asked while a turn runs
+    deploy.run_once(host, out=tmp_path, now=1000.0 + deploy.DRAIN_AFTER_SECONDS)
+    assert host.calls == ["pause"]
+    deploy.run_once(host, out=tmp_path, now=1120.0 + deploy.DRAIN_AFTER_SECONDS)
+    assert host.calls[:5] == ["pause", "yield", "ff", "build", "apply"] and "resume" in host.calls
+
+
+def test_a_lease_is_never_cut_for_a_deploy(tmp_path):
+    host = FakeHost()
+    host.leased = host.smart_window = True                            # a render waits behind a smart answer
+    deploy.run_once(host, out=tmp_path, now=1000.0)
+    assert host.calls == []
+
+
+@pytest.mark.parametrize("gpu, displaced", [
+    ({"displaced_residents": ["inference-engine-gpu"]}, True),
+    ({"displaced_residents": []}, False),
+    ({}, False),                                     # an ops-controller without chat residents
+    (None, False),                                   # no ops-controller running
+])
+def test_a_smart_window_is_the_fast_model_out_of_its_slot(monkeypatch, gpu, displaced):
+    monkeypatch.setattr(deploy.bringup, "read_gpu_status", lambda project: gpu)
+    assert deploy.RealHost(out=Path("out"), project="ordo").chat_slot_displaced() is displaced
+
+
+def test_the_switch_is_asked_inside_its_own_container(monkeypatch):
+    """No published port and no token: the same `docker exec` path the other gates read through."""
+    host = deploy.RealHost(out=Path("out"), project="ordo")
+    monkeypatch.setattr(deploy.bringup, "find_running_container", lambda project, service: None)
+    assert host.yield_chat_slot() is False                         # no switch: nothing to ask
+    monkeypatch.setattr(deploy.bringup, "find_running_container", lambda project, service: f"{project}-{service}-1")
+    seen = []
+
+    def docker(args, timeout=60):
+        seen.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout='{"yielded": true}\n', stderr="")
+
+    monkeypatch.setattr(host, "_docker", docker)
+    assert host.yield_chat_slot() is True
+    assert seen[0][:2] == ["exec", "ordo-chat-switch-1"] and "/_chat_switch/yield" in seen[0][-1]
+    monkeypatch.setattr(host, "_docker", lambda args, timeout=60: subprocess.CompletedProcess(args, 0, stdout="", stderr=""))
+    with pytest.raises(deploy.GateUnknown):
+        host.yield_chat_slot()

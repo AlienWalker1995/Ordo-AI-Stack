@@ -67,6 +67,12 @@ def is_leased(gpu: dict) -> bool:
     return bool(gpu["leased"])
 
 
+def displaced_residents(gpu: dict) -> list[str]:
+    """The residents whose slot on the card another resident has (the fast chat model while the smart
+    one is loaded): the scheduler's own verdict. Not a lease, but a start of everything would load both."""
+    return list(gpu.get("displaced_residents") or [])
+
+
 def _holders(gpu: dict) -> str:
     running = ", ".join(f"{job.get('id')} ({job.get('kind')})" for job in gpu.get("running") or []) or "none"
     evicted = ", ".join(sorted(gpu.get("evicted_residents") or {})) or "none"
@@ -109,6 +115,16 @@ def lease_refusal(gpu: dict | None, *, whole_stack: bool, starts: set[str],
             return (f"refusing to recreate {OPS_CONTROLLER_SERVICE} while the GPU is leased ({_holders(gpu)}). "
                     f"The rendered {OPS_CONTROLLER_SERVICE} sets no {SCHEDULER_STATE_KEY}, so the new one "
                     f"would start without the saved lease state. Re-render, or wait for the lease to end.")
+    displaced = displaced_residents(gpu)
+    loaded = ", ".join(sorted(gpu.get("idle_cached") or {})) or "none"
+    if whole_stack and displaced:
+        return (f"refusing a whole-stack bring-up while {', '.join(displaced)} has given the GPU to another "
+                f"model (loaded: {loaded}). It would load both on one card. Wait for the slot to be swapped "
+                f"back (the chat switch does it once the smart model is idle), or name the services you need.")
+    standby = sorted(starts & set(gpu.get("standby_residents") or {}))
+    if standby:
+        return (f"refusing to start {', '.join(standby)}: standby, another model has its slot on the GPU "
+                f"(loaded: {loaded}). The scheduler starts it when the slot is swapped back.")
     evicted = sorted(starts & set(gpu.get("evicted_residents") or {}))
     if evicted:
         return (f"refusing to start {', '.join(evicted)}: evicted by the GPU scheduler to make room "

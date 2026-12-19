@@ -92,6 +92,8 @@ class Scheduler:
         # smart chat model share one). They hold no VRAM and are never restored on their own; only
         # swap_residents moves one back. id -> the vram it holds when loaded.
         self._standby: dict[str, float] = {}
+        # The residents the render starts stopped. Not saved: every start registers them again.
+        self._standby_by_default: set[str] = set()
         self._busy_until: dict[str, float] = {}   # idle-cached resident id -> clock time its hold ends
         self._lru = itertools.count()             # recency counter for cached models
         self._lru_order: dict[str, int] = {}
@@ -166,11 +168,18 @@ class Scheduler:
         # a re-cached resident is no longer "evicted/pending restore"
         self._evicted.pop(model_id, None)
 
+    @property
+    def displaced_residents(self) -> list[str]:
+        """The residents that are standby now and are not by default: another resident has their slot
+        (the smart chat model has the fast one's). A whole-stack start would bring them up beside it."""
+        return sorted(set(self._standby) - self._standby_by_default)
+
     @_locked
     def register_standby(self, model_id: str, vram_gb: float) -> None:
         """A resident that starts out stopped: another resident has its slot. Startup registers the
         render's standby residents here; swap_residents is what loads one."""
         self._standby[model_id] = float(vram_gb)
+        self._standby_by_default.add(model_id)
 
     @_locked
     def swap_residents(self, activate: str, replacing: str) -> str:
@@ -248,6 +257,8 @@ class Scheduler:
         place (loaded, evicted or standby) and only its size is updated, whichever dict names it.
         """
         changed: dict[str, tuple[float, float]] = {}
+        if standby is not None:
+            self._standby_by_default = set(standby)
         for resident, vram in (standby or {}).items():
             vram = float(vram)
             if resident not in self._idle_cached and resident not in self._evicted and resident not in self._standby:
@@ -552,6 +563,7 @@ class Scheduler:
             # residents stopped because another resident has their slot (not evicted, not leased),
             # and loaded residents held against eviction while they finish an answer
             "standby_residents": {k: round(v, 1) for k, v in self._standby.items()},
+            "displaced_residents": self.displaced_residents,
             "busy_residents": {k: round(v - self._clock, 1) for k, v in self._busy_until.items()
                                if v > self._clock and k in self._idle_cached},
             "rejected": list(self._rejected),

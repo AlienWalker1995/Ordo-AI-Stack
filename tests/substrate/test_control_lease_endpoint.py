@@ -60,14 +60,15 @@ def test_lease_is_open_without_a_token(tmp_path):
 def test_not_evicted_and_chat_up(tmp_path):
     plane = _plane(tmp_path, Scheduler(32))
     _probe_answering(plane, True)
-    assert plane.lease_state() == {"evicted_residents": [], "gpu_chat_up": True, "running_jobs": []}
+    assert plane.lease_state() == {"evicted_residents": [], "gpu_chat_up": True, "running_jobs": [],
+                                  "loaded_residents": []}
 
 
 def test_evicted_resident_is_listed(tmp_path):
     plane = _plane(tmp_path, _evicting_scheduler())
     _probe_answering(plane, False)
     assert plane.lease_state() == {"evicted_residents": ["inference-engine-gpu"], "gpu_chat_up": False,
-                                  "running_jobs": ["gate-comfyui"]}
+                                  "running_jobs": ["gate-comfyui"], "loaded_residents": []}
 
 
 def test_chat_up_is_null_before_the_first_probe_and_when_unconfigured(tmp_path):
@@ -80,7 +81,18 @@ def test_lease_served_over_http_matches_the_state(tmp_path):
     _probe_answering(plane, True)
     body = TestClient(plane.app(auth_token=TOKEN)).get("/lease").json()
     assert body == {"evicted_residents": ["inference-engine-gpu"], "gpu_chat_up": True,
-                    "running_jobs": ["gate-comfyui"]}
+                    "running_jobs": ["gate-comfyui"], "loaded_residents": []}
+
+
+def test_the_resident_that_has_the_chat_slot_is_listed(tmp_path):
+    """What an on-demand engine's entrypoint reads before it loads its model (run-on-demand.sh)."""
+    scheduler = Scheduler(32)
+    scheduler.cache_idle("inference-engine-gpu", 27.5)
+    scheduler.register_standby("inference-engine-smart", 29.3)
+    plane = _plane(tmp_path, scheduler)
+    assert plane.lease_state()["loaded_residents"] == ["inference-engine-gpu"]
+    scheduler.swap_residents("inference-engine-smart", "inference-engine-gpu")
+    assert plane.lease_state()["loaded_residents"] == ["inference-engine-smart"]
 
 
 def test_lease_answers_in_milliseconds_with_a_hung_chat_engine(tmp_path):

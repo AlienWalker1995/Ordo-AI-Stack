@@ -43,6 +43,15 @@ class LeaseGuard:
                               "a whole-stack start would restart the evicted residents beside it. "
                               "Name a service, or retry once the lease is released.",
                          lease_holders=holders)
+        displaced = status["displaced_residents"]
+        if service is None and displaced:
+            return error(409, f"{displaced} gave the GPU to another model (loaded: {sorted(status['idle_cached'])}); "
+                              "a whole-stack start would load both on one card. Name a service, or retry "
+                              "once the slot is swapped back.")
+        if service is not None and service in status["standby_residents"]:
+            return error(409, f"{service!r} is standby: another model has its slot on the GPU (loaded: "
+                              f"{sorted(status['idle_cached'])}). Starting it would load both on one card. "
+                              "It is started by a resident swap (POST /residents/swap).")
         if service is not None and service in evicted:
             return error(409, f"{service!r} is evicted for a GPU lease held by {holders}; starting it "
                               "would put two tenants on one card. The scheduler restores it when "
@@ -53,7 +62,7 @@ class LeaseGuard:
         """`conflict` for a raw container name (`<project>-<service>-<n>`)."""
         if not self.scheduler:
             return None
-        for service in self.scheduler.evicted_residents:
+        for service in [*self.scheduler.evicted_residents, *self.scheduler.standby_residents]:
             if re.fullmatch(rf"[\w.-]+-{re.escape(service)}-\d+", container):
                 return self.conflict(service)
         return None

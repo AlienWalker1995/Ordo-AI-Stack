@@ -325,6 +325,18 @@ def test_a_swap_during_a_render_changes_which_resident_is_restored():
     assert s.take_restorable() == {SMART: 29.3}
 
 
+def test_status_names_the_resident_whose_slot_another_has():
+    s = _two_chat_models()
+    assert s.status()["displaced_residents"] == []           # the smart model is standby by default
+    s.swap_residents(SMART, FAST)
+    assert s.status()["displaced_residents"] == [FAST]
+    restarted = _two_chat_models()                            # a new ops-controller mid-window
+    restarted.load_snapshot(s.snapshot())
+    assert restarted.status()["displaced_residents"] == [FAST]
+    restarted.swap_residents(FAST, SMART)
+    assert restarted.status()["displaced_residents"] == []
+
+
 def test_a_swap_with_work_queued_loads_nothing_and_lets_the_work_run():
     s = _two_chat_models()
     s.swap_residents(SMART, FAST)

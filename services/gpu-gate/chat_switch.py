@@ -31,6 +31,12 @@ The switch is the only component that sees both models' traffic, so it owns the 
     back to the fast model at once, without the minimum hold: the render runs, the fast model returns
     after it, and waiting smart requests are served by the next swap.
 
+`POST /_chat_switch/yield` asks for the slot back: `ordo deploy` calls it before it recreates anything,
+because a deploy starts the fast engine and must not find the smart one on the card. An idle smart model
+(nothing in flight or waiting, no request within the busy grace) gives the slot back at once and the
+call answers `{"yielded": true}` when the resident model serves again; a smart model in use keeps it
+(`false`).
+
 So neither side waits forever: each gets the card for at least the minimum hold while it has work, then
 the other side's waiting requests are served.
 
@@ -191,6 +197,7 @@ class Switch:
         self.waiting = dict.fromkeys(MODELS, 0)
         self.failed: dict[str, str] = {}   # model -> why its waiting requests are refused (one swap)
         self.changed = asyncio.Condition()
+        self.yield_requests: list[asyncio.Future[bool]] = []   # callers of /yield waiting for their answer
         self.stats = {"swaps": dict.fromkeys(MODELS, 0), "refused": dict.fromkeys(MODELS, 0),
                       "forced_drains": 0, "yielded_to_gpu_work": 0, "last_swap_seconds": None,
                       "last_error": ""}
@@ -234,6 +241,28 @@ class Switch:
             self.changed.notify_all()
 
     # --- the swap policy ----------------------------------------------------------------------
+    async def yield_slot(self) -> bool:
+        """Give the slot back to the resident model if the smart model is idle. True when the resident
+        model has the slot and serves; False when the smart model is in use and keeps it."""
+        answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        async with self.changed:
+            self.yield_requests.append(answer)
+            self.changed.notify_all()
+        return await answer
+
+    async def _answer_yield_requests(self, now: float) -> None:
+        if self.active == SMART:
+            in_use = (self.draining or self.in_flight[SMART] or self.waiting[SMART]
+                      or now - self.last_activity[SMART] < self.cfg.busy_grace_seconds)
+            if not in_use:
+                LOG.info("asked for the GPU back and the smart model is idle: giving it back")
+                await self._swap_to(RESIDENT)
+        yielded = self.active == RESIDENT and self.ready and not self.unsettled
+        requests, self.yield_requests = self.yield_requests, []
+        for answer in requests:
+            if not answer.done():
+                answer.set_result(yielded)
+
     async def settle(self) -> None:
         """Startup: put the resident model on the card, whatever a previous switch left (requests that
         were in flight died with it). Retried from the loop when ops-controller cannot be asked yet."""
@@ -262,6 +291,9 @@ class Switch:
         if self.unsettled and self.active == RESIDENT and poll_due:
             self.last_queue_check = now
             self.unsettled = not await self._ask_for_resident()
+        if self.yield_requests:
+            await self._answer_yield_requests(now)
+            return
         if self.active == SMART:
             # The smart model has no fallback: hold it on the card while it has the slot, so a render
             # waits for the answers in progress instead of cutting them off.
@@ -542,6 +574,9 @@ def make_app(cfg: SwitchConfig) -> web.Application:
     async def status(request: web.Request) -> web.Response:
         return web.json_response(request.app[SWITCH].status())
 
+    async def yield_slot(request: web.Request) -> web.Response:
+        return web.json_response({"yielded": await request.app[SWITCH].yield_slot()})
+
     async def handler(request: web.Request) -> web.StreamResponse:
         model, _, rest = request.match_info["tail"].partition("/")
         if model not in MODELS:
@@ -566,6 +601,7 @@ def make_app(cfg: SwitchConfig) -> web.Application:
 
     app.router.add_get(f"{CONTROL_PREFIX}/health", health)
     app.router.add_get(f"{CONTROL_PREFIX}/status", status)
+    app.router.add_post(f"{CONTROL_PREFIX}/yield", yield_slot)
     app.router.add_route("*", "/{tail:.*}", handler)
     return app
 

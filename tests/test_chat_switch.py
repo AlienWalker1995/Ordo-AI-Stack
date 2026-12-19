@@ -395,6 +395,42 @@ async def test_back_to_back_requests_keep_the_card_for_the_minimum_hold(harness)
     assert len(ops.swapped_to(FAST)) == 1
 
 
+async def _yield(session, url: str) -> dict:
+    async with session.post(f"{url}{chat_switch.CONTROL_PREFIX}/yield") as r:
+        assert r.status == 200
+        return await r.json()
+
+
+@pytest.mark.asyncio
+async def test_an_idle_smart_model_gives_the_slot_back_when_asked(harness):
+    """`ordo deploy` asks for the slot back before it recreates anything. An idle smart model (nothing in
+    flight or waiting, no request within the busy grace) gives it back at once, without the idle
+    timeout; the answer comes when the resident model is serving again."""
+    url, _, resident, smart, ops = await harness(SWITCH_BUSY_GRACE_S="0.2")
+    async with aiohttp.ClientSession() as s:
+        assert (await _yield(s, url))["yielded"] is True              # the resident already has it
+        assert ops.swapped_to(SMART) == []
+        await _chat(s, url, "smart", "s1")
+        refused = await _yield(s, url)                                 # a request just finished: in use
+        assert refused["yielded"] is False and ops.swapped_to(FAST) == []
+        await asyncio.sleep(0.3)
+        assert (await _yield(s, url))["yielded"] is True
+        assert len(ops.swapped_to(FAST)) == 1 and resident.up and not smart.up
+        assert ops.scheduler.status()["displaced_residents"] == []
+        assert await _chat(s, url, "resident", "r1") == (200, {"model": "resident", "id": "r1"})
+
+
+@pytest.mark.asyncio
+async def test_a_smart_model_with_a_request_in_flight_keeps_the_slot(harness):
+    url, _, _, _, ops = await harness()
+    async with aiohttp.ClientSession() as s:
+        await _chat(s, url, "smart", "s0")
+        long_answer = asyncio.create_task(_chat(s, url, "smart", "s1", seconds=0.5))
+        await asyncio.sleep(0.1)
+        assert (await _yield(s, url))["yielded"] is False
+        assert (await long_answer)[0] == 200 and ops.swapped_to(FAST) == []
+
+
 # --- 4. other GPU work comes first, after the smart answers in progress ---------------------------------
 
 @pytest.mark.asyncio
