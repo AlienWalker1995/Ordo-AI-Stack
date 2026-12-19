@@ -1639,6 +1639,12 @@ class Broker:
             if result == "swapped":
                 self.backend.stop(replacing)
                 self._start_service(activate)
+            elif result == "deferred":
+                # Other work has the card or is next: `replacing` goes down if it was still loaded (a
+                # stop of a stopped container does nothing), and the reconcile admits what was waiting
+                # for it. `activate` starts when that work drains, like any evicted resident.
+                self.backend.stop(replacing)
+                self.reconcile()
             if result in ("swapped", "deferred"):
                 self._persist()
             return result
@@ -1686,11 +1692,13 @@ class Broker:
             self._persist()  # the deadline moved
         return renewed
 
-    def adopt_resident_footprints(self, footprints: dict[str, float]) -> dict[str, tuple[float, float]]:
+    def adopt_resident_footprints(self, footprints: dict[str, float],
+                                  standby: dict[str, float] | None = None) -> dict[str, tuple[float, float]]:
         """Set the scheduler's resident footprints to the render's, under the operation lock, and
-        persist them when any changed (an evicted resident's size is in the state file)."""
+        persist them when any changed (an evicted or standby resident's size is in the state file).
+        `standby` are the residents the render starts stopped (see update_resident_footprints)."""
         with self.operation_lock:
-            changed = self.scheduler.update_resident_footprints(footprints)
+            changed = self.scheduler.update_resident_footprints(footprints, standby)
             if changed:
                 self._persist()
         for resident, (old, new) in sorted(changed.items()):

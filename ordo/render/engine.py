@@ -514,8 +514,11 @@ class RenderedConfig:
         preemptible primary-device residents from here instead of a `--resident-service`
         default, and compose renders an admission gate for each `enforcement: gate` service.
         """
+        # The smart chat engine shares the GPU chat engine's slot: a standby resident beside it.
+        standby = ({compose.SMART_CHAT_SERVICE: (GPU_CHAT_CARD, self.smart.resident_vram_gb)}
+                   if self.smart else None)
         return gpu.inventory(self.hardware, self.plugin_services,
-                             resident_vram_gb=self.resident_vram_gb())
+                             resident_vram_gb=self.resident_vram_gb(), standby=standby)
 
     def service_groups(self, rendered: set[str]) -> list[dict[str, Any]]:
         """The rendered containers that together make up one service, for the dashboard's Services
@@ -659,8 +662,7 @@ class RenderedConfig:
             llamacpp_backend=self.llamacpp_backend,
             inference_engine_gpu_image=self.env["LLAMACPP_IMAGE"],
             chat_backend=self.model.backend,
-            smart_chat=({"image": self.smart.model.backend_image or "", "backend": self.smart.model.backend,
-                         "vram_gb": str(self.smart.resident_vram_gb)}
+            smart_chat=({"image": self.smart.model.backend_image or "", "backend": self.smart.model.backend}
                         if self.smart else None),
             plugin_services=self.plugin_services,
             primary_gpu_uuid=(pri.uuid if pri else None),

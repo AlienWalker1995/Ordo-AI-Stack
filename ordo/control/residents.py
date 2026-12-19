@@ -22,6 +22,12 @@ def footprints(rc: Any) -> dict[str, float]:
     return gpu.primary_residents(rc.gpu_inventory())
 
 
+def standby(rc: Any) -> dict[str, float]:
+    """{service: VRAM when loaded} for every resident the render starts stopped because it shares
+    another resident's slot (the smart chat engine)."""
+    return gpu.standby_residents(rc.gpu_inventory())
+
+
 class ResidentFootprints:
     """Keeps the scheduler's resident footprints equal to what the current render declares.
 
@@ -63,7 +69,7 @@ class ResidentFootprints:
         fingerprint = self._fingerprint()     # before rendering: a change during it is seen next time
         if rc is None:
             rc = self.source.render()
-        changed = self.broker.adopt_resident_footprints(footprints(rc))
+        changed = self.broker.adopt_resident_footprints(footprints(rc), standby(rc))
         self._seen = fingerprint
         return changed
 
@@ -101,6 +107,10 @@ def start_residents(scheduler: Any, broker: Any, residents: ResidentFootprints, 
         for service, vram in footprints(rc).items():
             scheduler.cache_idle(service, vram)
             print(f"[scheduler] resident '{service}' ~{vram:.1f}GB registered as reclaimable", flush=True)
+        for service, vram in standby(rc).items():
+            scheduler.register_standby(service, vram)
+            print(f"[scheduler] resident '{service}' ~{vram:.1f}GB registered as standby (shares a slot)",
+                  flush=True)
         for c in claims:
             degraded = f" -> {c.degraded_service}" if c.degraded_service else ""
             print(f"[scheduler] gpu claim: {c.service:<16} mode={c.mode:<8} "

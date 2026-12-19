@@ -180,8 +180,9 @@ class Scheduler:
 
         Returns what the broker must do:
           "swapped"   `replacing` was loaded: stop it, then start `activate`;
-          "deferred"  `replacing` was evicted for running work: `activate` now waits for the restore
-                      in its place, and nothing starts until that work drains;
+          "deferred"  other work has the card or is queued for it: stop `replacing` if it is still
+                      loaded, and start nothing. `activate` waits for the restore in its place and
+                      starts when that work drains;
           "already"   `activate` has the slot and `replacing` is the standby one: nothing to do;
           "no-room"   `activate` does not fit beside the work running now: nothing changed.
         """
@@ -191,6 +192,16 @@ class Scheduler:
             raise ValueError(f"'{activate}' is not a standby resident")
         vram = self._standby[activate]
         if replacing in self._idle_cached:
+            if self._queue:
+                # Work is waiting for the card (it was waiting for `replacing` to finish an answer).
+                # Loading `activate` only to evict it for that work would cost a model load for
+                # nothing: it takes the slot already evicted, and starts when the work drains.
+                self._standby[replacing] = self._idle_cached.pop(replacing)
+                self._lru_order.pop(replacing, None)
+                self._busy_until.pop(replacing, None)
+                del self._standby[activate]
+                self._evicted[activate] = vram
+                return "deferred"
             if vram > self.free_vram_gb + self._idle_cached[replacing]:
                 return "no-room"
             self._standby[replacing] = self._idle_cached.pop(replacing)

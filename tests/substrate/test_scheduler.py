@@ -325,6 +325,19 @@ def test_a_swap_during_a_render_changes_which_resident_is_restored():
     assert s.take_restorable() == {SMART: 29.3}
 
 
+def test_a_swap_with_work_queued_loads_nothing_and_lets_the_work_run():
+    s = _two_chat_models()
+    s.swap_residents(SMART, FAST)
+    s.hold_resident(SMART, 30)                                # answering: the render waits in the queue
+    s.submit(Job("gate-comfyui", 20, "media"))
+    assert s.pump() == ([], [])
+    assert s.swap_residents(FAST, SMART) == "deferred"       # the fast model is not loaded just to be evicted
+    assert s.idle_cached == {} and s.evicted_residents == {FAST: 27.5} and s.standby_residents == {SMART: 29.3}
+    assert s.pump() == (["gate-comfyui"], [])
+    s.complete("gate-comfyui")
+    assert s.take_restorable() == {FAST: 27.5}
+
+
 def test_a_swap_that_does_not_fit_beside_running_work_is_refused():
     s = Scheduler(total_vram_gb=32)
     s.cache_idle(FAST, 20)

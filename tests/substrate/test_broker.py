@@ -333,6 +333,19 @@ def test_a_swap_during_a_render_starts_nothing_until_the_render_ends():
     assert b.backend.compose_up_calls == [SMART]
 
 
+def test_giving_the_slot_back_for_queued_work_starts_the_work_and_not_the_other_model():
+    b = _broker_with_two_chat_models()
+    b.swap_residents(SMART, FAST)
+    b.hold_resident(SMART, 30)
+    b.request(Job("gate-comfyui", 31.8, "media"))            # waits: the smart model is answering
+    b.backend.started.clear()
+    assert b.swap_residents(FAST, SMART) == "deferred"
+    assert b.backend.stopped[-1] == SMART
+    assert b.backend.started == ["gate-comfyui"]              # the render, and no chat model
+    b.complete("gate-comfyui")
+    assert b.backend.started[-1] == FAST
+
+
 def test_a_swap_waits_for_an_operation_in_progress():
     b = _broker_with_two_chat_models()
     held = threading.Thread(target=b.operation_lock.acquire)

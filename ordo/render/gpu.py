@@ -331,6 +331,10 @@ class GpuClaim:
     preemptible: bool
     yield_strategy: str
     degraded_service: str
+    # A standby resident: it shares the slot of the resident named here and starts out stopped. The
+    # two take turns on the card through the scheduler's resident swap (the fast and the smart chat
+    # model), and a job evicts and restores whichever one has the slot. "" for an ordinary resident.
+    standby_for: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -380,11 +384,16 @@ def inventory(
     *,
     resident_vram_gb: float = 0.0,
     core: dict[str, GpuArbitration] | None = None,
+    standby: dict[str, tuple[str, float]] | None = None,
 ) -> list[GpuClaim]:
     """Every declared GPU claim on this box: core services + the enabled plugins' services.
 
     This is what replaces `--resident-service inference-engine-gpu` and `COMFYUI_GUARDIAN_TARGET`: the
     arbiter no longer knows any service by name, it reads this.
+
+    `standby` is {service: (the resident whose slot it shares, its VRAM when loaded)}: residents the
+    render adds beside a core one (the smart chat engine beside the GPU chat engine). Each is a
+    broker-enforced, preemptible resident on the primary card that starts out stopped.
     """
     core = CORE_GPU_ARBITRATION if core is None else core
     claims: list[GpuClaim] = []
@@ -404,6 +413,11 @@ def inventory(
     for plugin, ps in plugin_services:
         if ps.gpu_arbitration is not None:
             add(ps.name, plugin.id, ps.gpu_arbitration, ps.gpu_arbitration.resolve_vram_gb(hw))
+    for service, (shares_slot_of, vram) in (standby or {}).items():
+        claims.append(GpuClaim(
+            service=service, owner="core", mode="resident", enforcement="broker", device="primary",
+            vram_gb=round(float(vram), 2), est_seconds=0.0, kind="resident", preemptible=True,
+            yield_strategy="stop", degraded_service="", standby_for=shares_slot_of))
     return claims
 
 
@@ -416,9 +430,18 @@ def primary_residents(claims: list[GpuClaim]) -> dict[str, float]:
         residents into the 5090's budget would mis-admit every job;
       * non-preemptible residents — see `pinned_primary_vram_gb`, which removes their VRAM from
         the budget entirely instead, so nothing can ever be admitted into it.
+    Standby residents are not here either (`standby_residents`): they start out stopped.
     """
     return {c.service: c.vram_gb for c in claims
-            if c.mode == "resident" and c.device == "primary" and c.preemptible and c.vram_gb > 0}
+            if c.mode == "resident" and c.device == "primary" and c.preemptible and c.vram_gb > 0
+            and not c.standby_for}
+
+
+def standby_residents(claims: list[GpuClaim]) -> dict[str, float]:
+    """service -> footprint for every standby resident on the primary device: `ordo serve` registers
+    these with the Scheduler as stopped residents that a swap can load."""
+    return {c.service: c.vram_gb for c in claims
+            if c.mode == "resident" and c.device == "primary" and c.standby_for and c.vram_gb > 0}
 
 
 def pinned_primary_vram_gb(claims: list[GpuClaim]) -> float:

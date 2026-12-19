@@ -1,12 +1,18 @@
-"""chat-switch against a stub ops-controller and two stub engines (real HTTP, real proxying).
+"""chat-switch against the real scheduler and broker and two stub engines (real HTTP, real proxying).
+
+ops-controller is the real ordo.control Scheduler and Broker behind the three routes the switch calls
+(POST /residents/swap, POST /residents/hold, GET /status), with a container backend that turns the
+stub engines on and off. So what is tested is the contract between the switch and the scheduler, not
+a hand-written copy of one side.
 
 The properties under test are the swap's requirements (docs/design/heavy-model-window.md):
 
-  1. the resident model is served with no lease, and the smart model only under its lease;
-  2. a swap never cuts an answer off: the model holding the GPU finishes what it is running first;
+  1. both chat models are residents of one slot: a swap takes no lease and evicts nothing;
+  2. a swap never cuts an answer off: the model on the card finishes what it is running first;
   3. neither side waits forever: the waiting side gets the GPU once the holder's minimum hold is over,
      and the smart model gives the GPU back when idle;
-  4. a refused lease is an honest 503 for the smart request, and the resident model keeps serving.
+  4. other GPU work comes first, after the smart answers in progress; resident requests fail over;
+  5. a swap that cannot be had is an honest 503 for the smart request, and the resident model keeps serving.
 """
 from __future__ import annotations
 
@@ -22,13 +28,19 @@ pytest.importorskip("aiohttp")
 import aiohttp  # noqa: E402
 from aiohttp import web  # noqa: E402
 
+from ordo.control.broker import Broker, MockBackend  # noqa: E402
+from ordo.control.gpus import LeaseJobs  # noqa: E402
+from ordo.control.responses import as_response  # noqa: E402
+from ordo.control.scheduler import Job, Scheduler  # noqa: E402
+
 GATE_DIR = Path(__file__).resolve().parents[1] / "services" / "gpu-gate"
 # chat_switch imports its siblings (gate, secret_env) by name, as it does from /app in the image.
 sys.path.insert(0, str(GATE_DIR))
 chat_switch = importlib.import_module("chat_switch")
 
 OPS_TOKEN = "switch-test-token"
-JOB = "inference-engine-smart"
+FAST, SMART = "inference-engine-gpu", "inference-engine-smart"
+RENDER = "gate-comfyui"
 
 
 class StubEngine:
@@ -71,41 +83,67 @@ class StubEngine:
         return app
 
 
-class StubOps:
-    """ops-controller's lease API, behaving as the broker does for the smart engine's lease: admitting it
-    stops the resident engine and starts the smart one; completing it does the reverse."""
+class EngineBackend(MockBackend):
+    """The broker's container backend: starting or stopping an engine's service turns its stub on or off."""
 
-    def __init__(self, resident: StubEngine, smart: StubEngine, *, reject: bool = False, queued_polls: int = 0):
-        # queued_polls: the lease waits behind other work (a render) for this many /status polls.
-        self.resident, self.smart, self.reject, self.queued_polls = resident, smart, reject, queued_polls
-        # Another job (a render) queued: the scheduler admits nothing else and restores no resident until
-        # the test clears it.
-        self.other_queued = False
-        self.other_running = False   # that job admitted: it holds the card until the test ends it
-        self.down = False   # ops-controller stopped or being recreated: every call fails
-        self.filed: list[float] = []
-        self.released: list[float] = []   # completions that ended an admitted lease (not startup cleanup)
-        self.beats: list[float] = []      # heartbeats, so a test can prove the lease is renewed
-        self.running = False
+    def __init__(self, engines: dict[str, StubEngine]):
+        super().__init__({"services": {
+            FAST: {"image": "ordo/ninfer"},
+            SMART: {"image": "ordo/ninfer-all", "restart": "no", "profiles": ["smart-chat"],
+                    "labels": {"ordo.on-demand": "true"}},
+        }})
+        self.engines = engines
 
-    def _admit(self):
-        self.running = True
-        self.resident.up = False
-        self.smart.up = True
+    def start(self, service: str) -> None:
+        super().start(service)
+        if service in self.engines:
+            self.engines[service].up = True
 
-    def _sched(self):
-        if self.reject:
-            return {"running": [], "rejected": [JOB], "queued": []}
-        queued = [{"id": "gate-comfyui"}] if self.other_queued else []
-        if self.filed and not self.running and not self.released_all():
-            queued.append({"id": JOB})
-        running = [{"id": JOB}] if self.running else []
-        if self.other_running:
-            running.append({"id": "gate-comfyui"})
-        return {"running": running, "rejected": [], "queued": queued}
+    def compose_up(self, service: str | None = None) -> None:
+        super().compose_up(service)
+        if service in self.engines:
+            self.engines[service].up = True
 
-    def released_all(self):
-        return len(self.released) >= len(self.filed)
+    def stop(self, service: str) -> None:
+        super().stop(service)
+        if service in self.engines:
+            self.engines[service].up = False
+
+
+class RealOps:
+    """ops-controller's scheduler and broker (the real ones) behind the routes the switch calls, with the
+    serve loop's tick and lease sweep on a timer."""
+
+    def __init__(self, resident: StubEngine, smart: StubEngine):
+        self.scheduler = Scheduler(31.8)
+        self.scheduler.cache_idle(FAST, 27.5)
+        self.scheduler.register_standby(SMART, 29.3)
+        self.backend = EngineBackend({FAST: resident, SMART: smart})
+        self.broker = Broker(self.scheduler, self.backend)
+        self.routes = LeaseJobs(self.broker, self.scheduler)
+        self.down = False              # ops-controller stopped or being recreated: every call fails
+        self.swaps: list[tuple[float, str, str]] = []   # (when, the resident asked for, the answer)
+        self.holds: list[float] = []
+        self._ticker: asyncio.Task | None = None
+
+    def submit_render(self) -> None:
+        self.broker.request(Job(RENDER, 31.8, "media"))
+
+    def end_render(self) -> None:
+        self.broker.complete(RENDER)
+
+    def swapped_to(self, service: str) -> list[float]:
+        """When each swap that gave `service` the slot was answered."""
+        return [when for when, activate, answer in self.swaps if activate == service and answer in ("swapped", "deferred")]
+
+    async def _tick(self) -> None:
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.02)
+            now = time.monotonic()
+            self.scheduler.tick(now - last)
+            last = now
+            self.broker.sweep_leases()
 
     def app(self):
         @web.middleware
@@ -118,42 +156,37 @@ class StubOps:
 
         app = web.Application(middlewares=[require_token])
 
-        async def jobs(request):
+        async def swap(request):
             body = await request.json()
-            assert body["id"] == JOB and body["vram_gb"] == 29.3
-            self.filed.append(time.monotonic())
-            if not self.reject and self.queued_polls == 0 and not (self.other_queued or self.other_running):
-                self._admit()
-            return web.json_response(self._sched())
+            result = self.routes.swap_residents(body)
+            self.swaps.append((time.monotonic(), body.get("activate", ""), result.get("swap", "")))
+            return _as_response(result)
 
-        async def complete(request):
-            assert (await request.json())["id"] == JOB
-            if self.running:
-                self.released.append(time.monotonic())
-                self.running = False
-                self.smart.up = False
-                if self.other_queued:                      # the render is admitted and takes the card
-                    self.other_queued, self.other_running = False, True
-                else:
-                    self.resident.up = True
-            return web.json_response({"running": [], "rejected": []})
-
-        async def heartbeat(_request):
-            self.beats.append(time.monotonic())
-            return web.json_response(self._sched())
+        async def hold(request):
+            self.holds.append(time.monotonic())
+            return _as_response(self.routes.hold_resident(await request.json()))
 
         async def status(_request):
-            if self.filed and not self.running and not self.reject and not self.released_all():
-                self.queued_polls -= 1
-                if self.queued_polls <= 0 and not (self.other_queued or self.other_running):
-                    self._admit()
-            return web.json_response({"gpu": self._sched()})
+            return web.json_response({"gpu": self.scheduler.status()})
 
-        app.router.add_post("/jobs", jobs)
-        app.router.add_post("/jobs/complete", complete)
-        app.router.add_post("/jobs/heartbeat", heartbeat)
+        async def start_ticker(_app):
+            self._ticker = asyncio.create_task(self._tick())
+
+        async def stop_ticker(_app):
+            self._ticker.cancel()
+
+        app.on_startup.append(start_ticker)
+        app.on_cleanup.append(stop_ticker)
+        app.router.add_post("/residents/swap", swap)
+        app.router.add_post("/residents/hold", hold)
         app.router.add_get("/status", status)
         return app
+
+
+def _as_response(result: dict):
+    """The control plane's error() answers carry their HTTP status; anything else is a 200."""
+    status, payload = as_response(dict(result))
+    return web.json_response(payload, status=status)
 
 
 async def _serve(app) -> tuple[str, web.AppRunner]:
@@ -169,9 +202,9 @@ async def harness(monkeypatch):
     """build(**env) -> (switch_url, app, resident, smart, ops)."""
     created = []
 
-    async def build(*, reject: bool = False, queued_polls: int = 0, **env):
+    async def build(**env):
         resident, smart = StubEngine("resident", up=True), StubEngine("smart", up=False)
-        ops = StubOps(resident, smart, reject=reject, queued_polls=queued_polls)
+        ops = RealOps(resident, smart)
         urls = []
         for app in (ops.app(), resident.app(), smart.app()):
             url, runner = await _serve(app)
@@ -179,11 +212,12 @@ async def harness(monkeypatch):
             created.append(runner)
         settings = {
             "SWITCH_RESIDENT_URL": urls[1], "SWITCH_SMART_URL": urls[2],
+            "SWITCH_RESIDENT_SERVICE": FAST, "SWITCH_SMART_SERVICE": SMART,
             "SWITCH_MIN_HOLD_S": "0", "SWITCH_BUSY_GRACE_S": "0", "SWITCH_SMART_IDLE_S": "30", "SWITCH_DRAIN_CAP_S": "30",
-            "SWITCH_READY_TIMEOUT_S": "5", "SWITCH_TICK_S": "0.05", "SWITCH_QUEUE_POLL_S": "0.05",
+            "SWITCH_READY_TIMEOUT_S": "5", "SWITCH_READY_POLL_S": "0.1", "SWITCH_GPU_WAIT_S": "10",
+            "SWITCH_SWAP_RETRY_S": "0.5",
+            "SWITCH_TICK_S": "0.05", "SWITCH_QUEUE_POLL_S": "0.05", "SWITCH_HOLD_TTL_S": "0.6",
             "OPS_CONTROLLER_URL": urls[0], "OPS_CONTROLLER_TOKEN": OPS_TOKEN,
-            "ORDO_LEASE_JOB_ID": JOB, "ORDO_LEASE_VRAM_GB": "29.3",
-            "ORDO_LEASE_ACQUIRE_TIMEOUT_S": "2", "ORDO_LEASE_POLL_S": "0.05", "ORDO_LEASE_HEARTBEAT_S": "60",
             **env,
         }
         for key, value in settings.items():
@@ -213,24 +247,38 @@ async def _until(predicate, timeout: float = 5.0):
         await asyncio.sleep(0.02)
 
 
-# --- 1. each model under its own terms ------------------------------------------------------------
+# --- 1. two residents of one slot ------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_the_resident_model_is_served_without_a_lease(harness):
+async def test_the_resident_model_is_served_without_a_swap(harness):
     url, _, resident, _, ops = await harness()
     async with aiohttp.ClientSession() as s:
         assert await _chat(s, url, "resident", "r1") == (200, {"model": "resident", "id": "r1"})
-    assert resident.answered == ["r1"] and ops.filed == []
+    assert resident.answered == ["r1"] and ops.swapped_to(SMART) == []
 
 
 @pytest.mark.asyncio
-async def test_a_smart_request_takes_the_lease_and_is_answered_by_the_smart_engine(harness):
-    url, app, _, smart, ops = await harness()
+async def test_a_smart_request_swaps_the_slot_and_takes_no_lease(harness):
+    url, app, resident, smart, ops = await harness()
     async with aiohttp.ClientSession() as s:
         assert await _chat(s, url, "smart", "s1") == (200, {"model": "smart", "id": "s1"})
-    assert len(ops.filed) == 1 and smart.answered == ["s1"]
-    status = app[chat_switch.SWITCH].status()
-    assert status["active"] == "smart" and status["lease_held"] is True
+    assert len(ops.swapped_to(SMART)) == 1 and smart.answered == ["s1"] and resident.up is False
+    gpu = ops.scheduler.status()
+    # The whole point: a smart window is not GPU work. Nothing is leased, running, queued or evicted.
+    assert gpu["leased"] is False and gpu["running"] == [] and gpu["queued"] == [] and gpu["evicted_residents"] == {}
+    assert gpu["idle_cached"] == {SMART: 29.3} and gpu["standby_residents"] == {FAST: 27.5}
+    assert app[chat_switch.SWITCH].status()["active"] == "smart"
+
+
+@pytest.mark.asyncio
+async def test_a_new_switch_puts_the_resident_model_back(harness):
+    """A switch that starts while the smart model has the slot (the previous one died mid-window)."""
+    url, app, resident, smart, ops = await harness()
+    async with aiohttp.ClientSession() as s:
+        await _chat(s, url, "smart", "s1")
+        await app[chat_switch.SWITCH].settle()                      # what a starting switch does first
+        assert resident.up is True and smart.up is False
+        assert ops.scheduler.standby_residents == {SMART: 29.3}
 
 
 @pytest.mark.asyncio
@@ -238,7 +286,7 @@ async def test_reads_never_move_the_gpu(harness):
     url, _, _, _, ops = await harness()
     async with aiohttp.ClientSession() as s, s.get(f"{url}/smart/v1/models") as r:
         assert r.status == 503  # the smart engine is down, and the read did not bring it up
-    assert ops.filed == []
+    assert ops.swapped_to(SMART) == []
 
 
 @pytest.mark.asyncio
@@ -259,8 +307,8 @@ async def test_the_resident_answer_in_progress_finishes_before_the_swap(harness)
         smart_request = asyncio.create_task(_chat(s, url, "smart", "s1"))
         assert await long_answer == (200, {"model": "resident", "id": "r-long"})
         assert await smart_request == (200, {"model": "smart", "id": "s1"})
-    # The lease (which stops the resident engine) was filed only after the long answer was done.
-    assert ops.filed[0] >= resident.started[0] + 0.6 - 0.05
+    # The swap (which stops the resident engine) was asked for only after the long answer was done.
+    assert ops.swapped_to(SMART)[0] >= resident.started[0] + 0.6 - 0.05
     assert resident.answered == ["r-long"] and smart.answered == ["s1"]
 
 
@@ -278,7 +326,7 @@ async def test_new_resident_requests_wait_while_a_swap_is_due_and_are_served_aft
         results = await asyncio.gather(first, smart_request, late)
     assert [status for status, _ in results] == [200, 200, 200]
     assert resident.answered == ["r1", "r2"] and smart.answered == ["s1"]
-    assert len(ops.filed) == 1 and len(ops.released) == 1
+    assert len(ops.swapped_to(SMART)) == 1 and len(ops.swapped_to(FAST)) == 1
 
 
 # --- 3. neither side waits forever ----------------------------------------------------------------
@@ -292,7 +340,7 @@ async def test_a_waiting_resident_request_takes_the_gpu_back_after_the_smart_ans
         resident_request = asyncio.create_task(_chat(s, url, "resident", "r1"))
         assert await smart_request == (200, {"model": "smart", "id": "s1"})
         assert await resident_request == (200, {"model": "resident", "id": "r1"})
-    assert len(ops.released) == 1
+    assert len(ops.swapped_to(FAST)) == 1
     assert app[chat_switch.SWITCH].status()["active"] == "resident"
 
 
@@ -302,7 +350,7 @@ async def test_the_minimum_hold_keeps_a_busy_model_on_the_gpu(harness):
     url, _, resident, smart, ops = await harness(SWITCH_MIN_HOLD_S="0.8")
     async with aiohttp.ClientSession() as s:
         await _chat(s, url, "smart", "s1")
-        held_from = ops.filed[0]
+        held_from = ops.swapped_to(SMART)[0]
         smart_stream = asyncio.create_task(_chat(s, url, "smart", "s2", seconds=0.4))
         await _until(lambda: len(smart.started) == 2)
         resident_request = asyncio.create_task(_chat(s, url, "resident", "r1"))
@@ -310,7 +358,7 @@ async def test_the_minimum_hold_keeps_a_busy_model_on_the_gpu(harness):
         assert resident.answered == []          # s2 is running and the hold is not over
         assert await resident_request == (200, {"model": "resident", "id": "r1"})
         await smart_stream
-    assert ops.released[0] >= held_from + 0.4   # not swapped back before s2 finished
+    assert ops.swapped_to(FAST)[0] >= held_from + 0.4   # not swapped back before s2 finished
 
 
 @pytest.mark.asyncio
@@ -318,100 +366,10 @@ async def test_an_idle_smart_model_gives_the_gpu_back(harness):
     url, app, resident, _, ops = await harness(SWITCH_SMART_IDLE_S="0.3")
     async with aiohttp.ClientSession() as s:
         await _chat(s, url, "smart", "s1")
-    await _until(lambda: ops.released and resident.up)
+    await _until(lambda: ops.swapped_to(FAST) and resident.up)
     await _until(lambda: app[chat_switch.SWITCH].status()["ready"])
     assert app[chat_switch.SWITCH].status()["active"] == "resident"
-
-
-# --- 4. a refused lease -----------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_a_refused_lease_is_a_503_and_the_resident_keeps_serving(harness):
-    url, _, resident, _, _ = await harness(reject=True)
-    async with aiohttp.ClientSession() as s:
-        status, body = await _chat(s, url, "smart", "s1")
-        assert status == 503 and body["error"]["type"] == "gpu_swap_refused"
-        assert await _chat(s, url, "resident", "r1") == (200, {"model": "resident", "id": "r1"})
-    assert resident.answered == ["r1"]
-
-
-@pytest.mark.asyncio
-async def test_resident_requests_fail_over_at_once_while_the_smart_lease_waits_behind_other_work(harness):
-    """A render holds the GPU (the resident engine is evicted) and the smart lease is queued behind it: a
-    resident request is refused at once, so the gateway's CPU failover serves it as during any render,
-    instead of waiting out the render."""
-    url, _, resident, smart, ops = await harness(queued_polls=20)   # ~1 s queued at 0.05 s polls
-    resident.up = False                                            # evicted by the render
-    async with aiohttp.ClientSession() as s:
-        smart_request = asyncio.create_task(_chat(s, url, "smart", "s1"))
-        await _until(lambda: ops.filed)
-        started = time.monotonic()
-        status, body = await _chat(s, url, "resident", "r1")
-        assert status == 503 and body["error"]["type"] == "gpu_swap_refused"
-        assert time.monotonic() - started < 0.5
-        assert await smart_request == (200, {"model": "smart", "id": "s1"})
-    assert smart.answered == ["s1"]
-
-
-@pytest.mark.asyncio
-async def test_queued_gpu_work_takes_the_card_after_the_smart_answer_in_progress(harness):
-    """A render queued while the smart model holds the GPU: the running smart answer finishes, then the lease
-    is released at once (no minimum hold, no idle drain). Meanwhile resident requests fail over, and a new
-    smart request waits for the lease behind the render."""
-    url, app, resident, smart, ops = await harness(SWITCH_MIN_HOLD_S="60", SWITCH_SMART_IDLE_S="60")
-    async with aiohttp.ClientSession() as s:
-        await _chat(s, url, "smart", "s0")
-        running = asyncio.create_task(_chat(s, url, "smart", "s1", seconds=0.5))
-        await _until(lambda: len(smart.started) == 2)
-        ops.other_queued = True                                    # a render is submitted
-        await _until(lambda: app[chat_switch.SWITCH].status()["draining"])
-        later = asyncio.create_task(_chat(s, url, "smart", "s2"))
-        assert await running == (200, {"model": "smart", "id": "s1"})   # not cut off
-        await _until(lambda: ops.released)
-        assert ops.released[0] >= smart.started[1] + 0.5 - 0.05   # released only after s1 finished
-        assert smart.answered == ["s0", "s1"]                     # s2 was not admitted on the way out
-        started = time.monotonic()
-        status, _ = await _chat(s, url, "resident", "r1")         # the render holds the card
-        assert status in (502, 503)
-        assert time.monotonic() - started < 2.0                   # failed over at once, not after the render
-        ops.other_running = False                                  # the render ends
-        resident.up = True                                         # ops-controller restores the resident
-        assert await later == (200, {"model": "smart", "id": "s2"})
-    assert len(ops.filed) == 2
-
-
-@pytest.mark.asyncio
-async def test_an_ops_controller_outage_does_not_hold_resident_requests(harness):
-    """Canonically no chat request needs ops-controller to complete. With the smart model on the card and
-    ops-controller down, a resident request is forwarded at once (it fails over to the CPU model, as with the
-    engine stopped) instead of waiting out the ready timeout; the release is retried until it lands, and
-    the resident model then serves again."""
-    url, app, resident, smart, ops = await harness()
-    async with aiohttp.ClientSession() as s:
-        await _chat(s, url, "smart", "s0")
-        ops.down = True
-        started = time.monotonic()
-        status, _ = await _chat(s, url, "resident", "r1")
-        assert status in (502, 503)                    # the stopped engine: the gateway fails over
-        assert time.monotonic() - started < 2.0         # not the 5 s ready timeout
-        assert ops.released == []
-        ops.down = False
-        await _until(lambda: ops.released)              # the release was retried
-        await _until(lambda: resident.up)
-        assert await _chat(s, url, "resident", "r2") == (200, {"model": "resident", "id": "r2"})
-
-
-@pytest.mark.asyncio
-async def test_the_lease_is_heartbeated_while_the_engine_loads(harness):
-    """The step loop parks for the whole swap (_step returns early while swapping), so a slow engine
-    load inside the readiness wait must renew the held lease itself: heartbeats land while the engine
-    loads, instead of the lease running out unattended."""
-    url, app, _, smart, ops = await harness(ORDO_LEASE_HEARTBEAT_S="0.2")
-    smart.loading_until = time.monotonic() + 3.0   # /health answers 503 until then (the load runs long)
-    async with aiohttp.ClientSession() as s:
-        assert await _chat(s, url, "smart", "s1") == (200, {"model": "smart", "id": "s1"})
-    assert ops.beats, "the lease was never renewed while the engine loaded"
-    assert ops.beats[0] < smart.loading_until      # ... and not only after the engine answered
+    assert ops.scheduler.idle_cached == {FAST: 27.5}
 
 
 @pytest.mark.asyncio
@@ -432,14 +390,153 @@ async def test_back_to_back_requests_keep_the_card_for_the_minimum_hold(harness)
         await asyncio.sleep(0.1)
         resident_request = asyncio.create_task(_chat(s, url, "resident", "r1"))
         await caller
-        assert len(ops.filed) == 1 and ops.released == []          # one window, no swap mid-loop
+        assert len(ops.swapped_to(SMART)) == 1 and ops.swapped_to(FAST) == []   # one window, no swap mid-loop
         assert await resident_request == (200, {"model": "resident", "id": "r1"})
-    assert len(ops.released) == 1
+    assert len(ops.swapped_to(FAST)) == 1
+
+
+# --- 4. other GPU work comes first, after the smart answers in progress ---------------------------------
+
+@pytest.mark.asyncio
+async def test_a_render_waits_for_the_smart_answer_then_takes_the_card(harness):
+    """A render queued while the smart model answers: the answer finishes (the switch holds the smart
+    model against eviction), then the slot goes back to the fast model at once (no minimum hold, no idle
+    drain) and the render runs. Meanwhile resident requests fail over, and a new smart request waits."""
+    url, app, resident, smart, ops = await harness(SWITCH_MIN_HOLD_S="60", SWITCH_SMART_IDLE_S="60")
+    async with aiohttp.ClientSession() as s:
+        await _chat(s, url, "smart", "s0")
+        running = asyncio.create_task(_chat(s, url, "smart", "s1", seconds=0.8))
+        await _until(lambda: len(smart.started) == 2)
+        ops.submit_render()
+        await _until(lambda: app[chat_switch.SWITCH].status()["draining"])
+        assert ops.scheduler.queued_ids == [RENDER] and smart.up is True     # held: the render waits
+        later = asyncio.create_task(_chat(s, url, "smart", "s2"))
+        assert await running == (200, {"model": "smart", "id": "s1"})        # not cut off
+        await _until(lambda: ops.scheduler.running_ids == [RENDER])
+        assert FAST not in ops.backend.started                               # not loaded just to be evicted
+        assert smart.answered == ["s0", "s1"]                                # s2 was not admitted on the way out
+        assert smart.up is False and resident.up is False                    # the render has the card alone
+        # The fast model has the slot again and returns after the render: evicted, not standby.
+        assert ops.scheduler.evicted_residents == {FAST: 27.5} and ops.scheduler.standby_residents == {SMART: 29.3}
+        started = time.monotonic()
+        status, _ = await _chat(s, url, "resident", "r1")
+        assert status in (502, 503)
+        assert time.monotonic() - started < 2.0                              # failed over at once
+        ops.end_render()
+        assert await later == (200, {"model": "smart", "id": "s2"})
+    assert len(ops.swapped_to(SMART)) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_render_takes_the_card_from_an_idle_smart_model_at_once(harness):
+    url, app, resident, smart, ops = await harness(SWITCH_MIN_HOLD_S="60", SWITCH_SMART_IDLE_S="60")
+    async with aiohttp.ClientSession() as s:
+        await _chat(s, url, "smart", "s0")
+        ops.submit_render()
+        await _until(lambda: ops.scheduler.running_ids == [RENDER], timeout=3.0)
+        assert smart.up is False
+        ops.end_render()
+        await _until(lambda: resident.up)                                    # the fast model is the one restored
+        assert await _chat(s, url, "resident", "r1") == (200, {"model": "resident", "id": "r1"})
+
+
+@pytest.mark.asyncio
+async def test_a_dead_switch_cannot_keep_a_render_waiting(harness):
+    """The hold is renewed by a live switch and ends on its own: with the switch gone, the render is
+    admitted once the last hold runs out."""
+    url, app, resident, smart, ops = await harness(SWITCH_MIN_HOLD_S="60", SWITCH_SMART_IDLE_S="60")
+    async with aiohttp.ClientSession() as s:
+        await _chat(s, url, "smart", "s0")
+    assert ops.holds, "the smart model was never held"
+    app[chat_switch.LOOP].cancel()                                           # the switch stops renewing
+    ops.submit_render()
+    await _until(lambda: ops.scheduler.running_ids == [RENDER], timeout=3.0)
+
+
+@pytest.mark.asyncio
+async def test_resident_requests_fail_over_at_once_while_the_smart_model_waits_behind_a_render(harness):
+    """A render has the GPU (the fast engine is evicted) and a smart request arrives: the smart model takes
+    the slot and starts when the render ends. A resident request is refused at once meanwhile, so the
+    gateway's CPU failover serves it as during any render, instead of waiting out the render."""
+    url, _, resident, smart, ops = await harness()
+    ops.submit_render()
+    await _until(lambda: resident.up is False)
+    async with aiohttp.ClientSession() as s:
+        smart_request = asyncio.create_task(_chat(s, url, "smart", "s1"))
+        await _until(lambda: ops.swapped_to(SMART))
+        assert ops.swaps[-1][2] == "deferred" and smart.up is False
+        started = time.monotonic()
+        status, body = await _chat(s, url, "resident", "r1")
+        assert status == 503 and body["error"]["type"] == "gpu_swap_refused"
+        assert time.monotonic() - started < 0.5
+        ops.end_render()
+        assert await smart_request == (200, {"model": "smart", "id": "s1"})
+    assert smart.answered == ["s1"]
+
+
+# --- 5. a swap that cannot be had ---------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_swap_that_cannot_be_had_is_a_503_and_the_resident_keeps_serving(harness):
+    """Other work runs beside the fast model and the smart one does not fit with it."""
+    url, _, resident, _, ops = await harness()
+    ops.broker.request(Job("small-job", 4.0, "batch_item"))                 # fits beside the fast model
+    async with aiohttp.ClientSession() as s:
+        status, body = await _chat(s, url, "smart", "s1")
+        assert status == 503 and body["error"]["type"] == "gpu_swap_refused"
+        assert await _chat(s, url, "resident", "r1") == (200, {"model": "resident", "id": "r1"})
+    assert resident.answered == ["r1"] and resident.up is True
+
+
+@pytest.mark.asyncio
+async def test_a_smart_engine_that_never_loads_gives_the_slot_back(harness):
+    url, _, resident, smart, ops = await harness(SWITCH_READY_TIMEOUT_S="0.5")
+    smart.loading_until = time.monotonic() + 60
+    async with aiohttp.ClientSession() as s:
+        status, body = await _chat(s, url, "smart", "s1")
+        assert status == 503 and "did not become ready" in body["error"]["message"]
+        await _until(lambda: resident.up)
+        assert await _chat(s, url, "resident", "r1") == (200, {"model": "resident", "id": "r1"})
+    assert ops.scheduler.idle_cached == {FAST: 27.5}
+
+
+@pytest.mark.asyncio
+async def test_an_ops_controller_outage_does_not_hold_resident_requests(harness):
+    """Canonically no chat request needs ops-controller to complete. With the smart model on the card and
+    ops-controller down, a resident request is forwarded at once (it fails over to the CPU model, as with the
+    engine stopped) instead of waiting out the ready timeout; the swap back is asked again until it lands,
+    and the resident model then serves again."""
+    url, app, resident, smart, ops = await harness()
+    async with aiohttp.ClientSession() as s:
+        await _chat(s, url, "smart", "s0")
+        ops.down = True
+        started = time.monotonic()
+        status, _ = await _chat(s, url, "resident", "r1")
+        assert status in (502, 503)                    # the stopped engine: the gateway fails over
+        assert time.monotonic() - started < 2.0         # not the 5 s ready timeout
+        assert ops.swapped_to(FAST) == []
+        ops.down = False
+        await _until(lambda: ops.swapped_to(FAST))      # the swap back was asked again
+        await _until(lambda: resident.up)
+        assert await _chat(s, url, "resident", "r2") == (200, {"model": "resident", "id": "r2"})
+
+
+@pytest.mark.asyncio
+async def test_the_smart_model_is_held_while_its_engine_loads(harness):
+    """The step loop parks for the whole swap (_step returns early while swapping), so a slow engine
+    load inside the readiness wait must renew the hold itself: a render queued during the load waits
+    for the swap instead of undoing it."""
+    url, app, _, smart, ops = await harness()
+    smart.loading_until = time.monotonic() + 1.5   # /health answers 503 until then (the load runs long)
+    async with aiohttp.ClientSession() as s:
+        assert await _chat(s, url, "smart", "s1") == (200, {"model": "smart", "id": "s1"})
+    during_load = [when for when in ops.holds if when < smart.loading_until]
+    assert len(during_load) >= 2, "the hold was not renewed while the engine loaded"
 
 
 def test_config_refuses_to_start_incomplete(monkeypatch):
-    for key in ("SWITCH_RESIDENT_URL", "SWITCH_SMART_URL", "OPS_CONTROLLER_URL", "OPS_CONTROLLER_TOKEN",
-                "OPS_CONTROLLER_TOKEN_FILE", "ORDO_LEASE_JOB_ID", "ORDO_LEASE_VRAM_GB"):
+    for key in ("SWITCH_RESIDENT_URL", "SWITCH_SMART_URL", "SWITCH_RESIDENT_SERVICE", "SWITCH_SMART_SERVICE",
+                "OPS_CONTROLLER_URL", "OPS_CONTROLLER_TOKEN", "OPS_CONTROLLER_TOKEN_FILE"):
         monkeypatch.delenv(key, raising=False)
     problems = chat_switch.SwitchConfig().validate()
     assert len(problems) == 6
