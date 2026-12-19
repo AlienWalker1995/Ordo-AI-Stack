@@ -59,6 +59,7 @@ model_list:
         over to the CPU deployment (__CPU_MODEL_NAME__) when the scheduler leases the GPU
         to a media render, and recovers automatically once the GPU model is healthy again.
       weights_file: __GPU_WEIGHTS__
+      engine: inference-engine-gpu
       served_by: inference-engine-gpu (__GPU_IMAGE__, RTX 5090)
 
   # Explicit, pickable REAL models so callers/UI see WHICH model they're using, not just the
@@ -101,6 +102,7 @@ model_list:
         weights_file for the exact GGUF; supports_vision reflects whether an mmproj is
         loaded on the GPU server.
       weights_file: __GPU_WEIGHTS__
+      engine: inference-engine-gpu
       served_by: inference-engine-gpu (__GPU_IMAGE__, RTX 5090)
 
   # A STABLE alias for the same GPU deployment. `__GPU_MODEL_NAME__` above is substituted from the
@@ -141,6 +143,7 @@ model_list:
         evicted for a render instead of silently moving to the CPU. See weights_file for the
         exact GGUF; supports_vision reflects whether an mmproj is loaded on the GPU server.
       weights_file: __GPU_WEIGHTS__
+      engine: inference-engine-gpu
       served_by: inference-engine-gpu (__GPU_IMAGE__, RTX 5090)
 
   # The fast chat model by name: the GPU chat model, exactly as local-chat (same server, queue, drops and
@@ -175,6 +178,7 @@ model_list:
         agent and tool work, email and kanban. Fails over to the CPU model while the GPU is
         evicted or down.
       weights_file: __GPU_WEIGHTS__
+      engine: inference-engine-gpu
       served_by: inference-engine-gpu (__GPU_IMAGE__, RTX 5090)
 
   # The smart chat model (ordo.yaml `smart_model:`): the larger model for hard, slow work. It shares the GPU
@@ -211,6 +215,7 @@ model_list:
         from the fast model on demand, so the first request after a while waits for the swap (and for
         answers the fast model is finishing). No CPU failover: it waits for the GPU instead.
       weights_file: __SMART_WEIGHTS__
+      engine: inference-engine-smart
       served_by: inference-engine-smart (through chat-switch, RTX 5090)
 
   - model_name: "__CPU_MODEL_NAME__"
@@ -247,6 +252,7 @@ model_list:
         so failover never truncates a conversation. Only reachable while the opt-in
         cpu-fallback profile (inference-engine-cpu) is running. Slow but survives GPU eviction.
       weights_file: __CPU_WEIGHTS__
+      engine: inference-engine-cpu
       served_by: inference-engine-cpu (stock llama.cpp, CPU-only)
 
   # A STABLE alias for the same CPU deployment. `__CPU_MODEL_NAME__` above is substituted from the
@@ -291,6 +297,7 @@ model_list:
         summarisation, classification, overnight crons. Holds no VRAM, so it runs alongside GPU
         work rather than competing with it. Slow by design, about 17 tok/s.
       weights_file: __CPU_WEIGHTS__
+      engine: inference-engine-cpu
       served_by: inference-engine-cpu (stock llama.cpp, CPU-only)
 
   - model_name: "local-embed"
@@ -320,6 +327,7 @@ model_list:
         Expects task prompts: queries `task: search result | query: `, documents
         `title: <title or none> | text: `.
       weights_file: __EMBED_WEIGHTS__
+      engine: inference-engine-embed
       served_by: inference-engine-embed (stock llama.cpp, RTX 5090)
 
 general_settings:

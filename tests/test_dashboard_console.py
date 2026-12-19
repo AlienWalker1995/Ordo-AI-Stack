@@ -216,6 +216,52 @@ def test_a_serving_stand_in_answers_while_the_engine_starts():
     assert summary["state"] == "fallback" and summary["model"]["model"] == "local-chat-cpu"
 
 
+# A second GPU chat model (the smart model) that swaps onto the card: its lease is named after its
+# service and has kind "chat".
+SMART_REGISTRY = {**REGISTRY, "local-chat-smart": {
+    "id": "local-chat-smart", "kind": "chat", "service": "inference-engine-smart", "gpu_uuid": BIG,
+    "device": "gpu", "metrics": {"format": "ninfer-log", "path": "", "port": 8080}, "fallback_for": None,
+    "source": {"file": "smart.ninfer"}, "config": {"ctx": 262144}}}
+SMART_WINDOW = {"state": "busy", "running": [{"id": "inference-engine-smart", "kind": "chat", "held_s": 40.0}],
+                "queued": [], "idle_cached": {}, "evicted_residents": {"inference-engine-gpu": 27.5}, "rejected": []}
+
+
+def _smart_window_engines(status=SMART_WINDOW):
+    return console.model_engines(SMART_REGISTRY, containers(
+        inference_engine_gpu={"state": "exited", "status": "Exited (137) now"},
+        inference_engine_smart={"state": "running", "health": "healthy", "status": "Up 40 seconds (healthy)"}),
+        status, None, NAMES)
+
+
+def test_a_chat_model_swapped_out_for_another_is_not_lent_and_needs_no_stand_in():
+    engines = {e["model"]: e for e in _smart_window_engines()}
+    assert engines["local-chat"]["state"] == "swapped"
+    assert engines["local-chat"]["reason"] == "GPU with local-chat-smart"
+    assert engines["local-chat-smart"]["state"] == "serving"
+    # The CPU model does not answer for a swapped model: its requests wait for the swap back.
+    assert engines["local-chat-cpu"]["standing_in"] is False
+
+
+def test_chat_swapped_out_reads_swapped_and_names_the_model_on_the_gpu():
+    summary = console.chat_summary(_smart_window_engines(), SMART_WINDOW)
+    assert summary["state"] == "swapped" and summary["model"]["model"] == "local-chat-smart"
+    assert summary["reason"] == "local-chat takes the GPU back on its next request"
+
+
+def test_a_render_during_a_smart_window_still_reads_lent():
+    # Other GPU work running beside the chat lease: the card is lent, and the CPU model stands in.
+    status = {**SMART_WINDOW, "running": [*SMART_WINDOW["running"], {"id": "gate-comfyui", "kind": "media"}]}
+    engines = {e["model"]: e for e in _smart_window_engines(status)}
+    assert engines["local-chat"]["state"] == "lent" and engines["local-chat-cpu"]["standing_in"] is True
+
+
+def test_a_stopped_smart_model_does_not_change_who_answers_chat():
+    engines = console.model_engines(SMART_REGISTRY, containers(
+        inference_engine_smart={"state": "exited", "status": "Exited (143) now"}), IDLE, None, NAMES)
+    assert console.chat_summary(engines, IDLE)["state"] == "primary"
+    assert {e["model"]: e["state"] for e in engines}["local-chat-smart"] == "stopped"
+
+
 def test_unknown_control_plane_state_is_reported_not_guessed():
     assert console.chat_summary([], None)["state"] == "unknown"
 

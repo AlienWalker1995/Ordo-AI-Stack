@@ -12,7 +12,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlparse
 
 # Lock for shared mutable state accessed from both async handlers and background threads
 _state_lock = threading.Lock()
@@ -568,9 +568,9 @@ async def work():
     body = _work_store.snapshot(time.time())
     for engine in body["engines"].values():
         engine["prefill"] = None
-    cpu = body["engines"]["inference-engine-cpu"]
-    # Read the CPU engine only while the fallback is serving something.
-    if cpu["inflight"]:
+    # Read the CPU engine (the one LLAMACPP_CPU_URL names) only while it is serving something.
+    cpu = body["engines"].get(urlparse(LLAMACPP_CPU_URL).hostname or "")
+    if cpu:
         cpu["prefill"] = await _cpu_prefill()
     return body
 

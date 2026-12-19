@@ -198,13 +198,25 @@ def model_engines(registry: dict, containers_by_id: dict, status_gpu: dict | Non
     `rates` is engine (service) -> the ordo_engine_* figures the dashboard reads from Prometheus
     (routes_console._engine_rates); None when they could not be read. An engine that stands in for
     another (`fallback_for`) is marked `standing_in` while the one it covers is not serving.
+
+    A GPU engine stopped to make room is `lent` when other work has the card, and `swapped` when
+    the only thing on the card is another chat model of the registry (a lease of kind "chat", named
+    after that model's service): nothing stands in for a swapped model, its requests wait for the
+    swap back.
     """
     evicted = set((status_gpu or {}).get("evicted_residents") or {})
-    borrowers = [lease_label(j.get("id", ""), names) for j in (status_gpu or {}).get("running", [])]
+    running = (status_gpu or {}).get("running", [])
+    borrowers = [lease_label(j.get("id", ""), names) for j in running]
+    model_by_service = {entry.get("service", ""): model_id for model_id, entry in (registry or {}).items()}
+    chat_holders = [model_by_service.get(j.get("id", "")) for j in running if j.get("kind") == "chat"]
+    swapped_out = bool(running) and len(chat_holders) == len(running) and all(chat_holders)
     engines = []
     for model_id, entry in (registry or {}).items():
         service = entry.get("service", "")
-        if service in evicted:
+        if service in evicted and swapped_out:
+            state = "swapped"
+            reason = f"GPU with {', '.join(chat_holders)}"
+        elif service in evicted:
             state = "lent"
             reason = f"GPU lent to {', '.join(borrowers)}" if borrowers else "GPU lent for a lease"
         else:
@@ -224,9 +236,9 @@ def model_engines(registry: dict, containers_by_id: dict, status_gpu: dict | Non
             "measured": measured,
             "speeds": (rates or {}).get(service) if measured and rates is not None else None,
         })
-    serving = {e["model"] for e in engines if e["state"] == "serving"}
+    answering = {e["model"] for e in engines if e["state"] in ("serving", "swapped")}
     for e in engines:
-        e["standing_in"] = bool(e["fallback_for"]) and e["state"] == "serving" and e["fallback_for"] not in serving
+        e["standing_in"] = bool(e["fallback_for"]) and e["state"] == "serving" and e["fallback_for"] not in answering
     engines.sort(key=lambda e: (_KIND_ORDER.get(e["kind"], 9), bool(e["fallback_for"]), e["model"]))
     return engines
 
@@ -234,13 +246,19 @@ def model_engines(registry: dict, containers_by_id: dict, status_gpu: dict | Non
 def chat_summary(engines: list[dict], status_gpu: dict | None) -> dict:
     """Who answers `local-chat`, the model every consumer calls, right now: its own engine, an
     engine standing in for it, its own engine still starting (after a restart or a model switch:
-    nobody answers yet, but nothing is wrong), or nobody. `model` is the engine record answering,
-    or the one starting, or None."""
+    nobody answers yet, but nothing is wrong), another chat model that has the GPU for now
+    (`swapped`: local-chat's next request swaps it back), or nobody. `model` is the engine record
+    answering, the one starting, the chat model on the GPU, or None."""
     if status_gpu is None:
         return {"state": "unknown", "model": None, "reason": "The control plane did not answer"}
     primary = next((e for e in engines if e["model"] == CHAT_MODEL), None)
     if primary and primary["state"] == "serving":
         return {"state": "primary", "model": primary, "reason": ""}
+    if primary and primary["state"] == "swapped":
+        on_gpu = {j.get("id") for j in status_gpu.get("running", []) if j.get("kind") == "chat"}
+        holder = next((e for e in engines if e["engine"] in on_gpu), None)
+        return {"state": "swapped", "model": holder,
+                "reason": f"{CHAT_MODEL} takes the GPU back on its next request"}
     reason = (primary or {}).get("reason") or f"{CHAT_MODEL} is not serving"
     stand_in = next((e for e in engines if e["standing_in"] and e["fallback_for"] == CHAT_MODEL), None)
     if stand_in:

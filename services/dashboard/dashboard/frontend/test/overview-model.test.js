@@ -191,6 +191,15 @@ describe('kpiTiles', () => {
     const speed = cpu.find((t) => t.key === 'speed')
     expect(speed.value).toBe('13.5')
     expect(speed.sparkline).toBe(SERIES.series['inference-engine-cpu'])
+    // Another chat model has the GPU: not a fallback, and nothing to warn about.
+    const smart = { ...GPU_ENGINE, model: 'local-chat-smart', engine: 'inference-engine-smart' }
+    const swapped = kpiTiles({ ...FULL_OVERVIEW, chat: { state: 'swapped', model: smart, reason: 'local-chat takes the GPU back on its next request' } }, SERIES)
+    const swappedChat = swapped.find((t) => t.key === 'chat')
+    expect(swappedChat.value).toBe('GPU')
+    expect(swappedChat.sub).toBe('local-chat-smart has the GPU')
+    expect(swappedChat.title).toContain('local-chat takes the GPU back on its next request')
+    expect(swappedChat.tone).toBe('fg')
+
     const none = kpiTiles({ ...FULL_OVERVIEW, chat: { state: 'none', model: null, reason: 'no server' } }, SERIES)
     expect(none.find((t) => t.key === 'chat')).toMatchObject({ value: 'Nobody', tone: 'danger', sub: 'no server' })
     // Loading after a restart or a model switch is not an outage.

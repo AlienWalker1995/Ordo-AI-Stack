@@ -36,13 +36,13 @@ def test_a_started_request_is_in_flight_until_it_ends():
     snap = store.snapshot(now=T0 + 10)
     assert [r["call_id"] for r in snap["inflight"]] == ["a"]
     assert snap["inflight"][0]["running_s"] == 10.0
-    assert snap["engines"]["inference-engine-gpu"]["inflight"] == 1
-    assert snap["engines"]["inference-engine-cpu"]["inflight"] == 0
+    # Only engines with work in flight are listed: the store keeps no list of engines.
+    assert snap["engines"] == {"inference-engine-gpu": {"inflight": 1}}
 
     store.ended(_ended("a", ended=T0 + 12), now=T0 + 12)
     snap = store.snapshot(now=T0 + 13)
     assert snap["inflight"] == []
-    assert snap["engines"]["inference-engine-gpu"]["inflight"] == 0
+    assert snap["engines"] == {}
     assert snap["recent"]["callers"][0]["requests"] == 1
 
 
@@ -179,8 +179,7 @@ def test_the_work_view_is_an_open_read(dashboard, monkeypatch):
     body = TestClient(dashboard.app).get("/api/work").json()
     assert body["inflight"] == []
     assert body["recent"] == {"window_s": 300, "callers": []}
-    assert body["engines"] == {"inference-engine-gpu": {"inflight": 0, "prefill": None},
-                               "inference-engine-cpu": {"inflight": 0, "prefill": None}}
+    assert body["engines"] == {}
     assert isinstance(body["generated_at"], float)
     slots.get.assert_not_awaited()
 
