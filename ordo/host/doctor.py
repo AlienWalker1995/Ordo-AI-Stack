@@ -340,7 +340,24 @@ def container_problems(rows: list[dict[str, Any]]) -> list[str]:
     return problems
 
 
+def residents_off_the_card(project: str, *,
+                           read: Callable[[str], dict | None] | None = None) -> frozenset[str]:
+    """The GPU residents the scheduler stopped on purpose: evicted for a lease, or on standby while
+    another resident has their slot (the fast chat engine while the smart one is loaded).
+
+    Empty when the scheduler cannot be read, so no stopped engine is excused on a guess."""
+    read = read or bringup.read_gpu_status
+    try:
+        gpu = read(project)
+    except bringup.LeaseUnknown:
+        return frozenset()
+    if gpu is None:
+        return frozenset()
+    return frozenset(gpu.get("evicted_residents") or {}) | frozenset(gpu.get("standby_residents") or {})
+
+
 def container_health_check(project: str, *, rendered_services: set[str] | frozenset[str],
+                           off_the_card: set[str] | frozenset[str] = frozenset(),
                            settle_seconds: float = CONTAINER_SETTLE_SECONDS,
                            read: Callable[[str], list[dict[str, Any]]] | None = None,
                            sleep: Callable[[float], None] = time.sleep,
@@ -357,7 +374,13 @@ def container_health_check(project: str, *, rendered_services: set[str] | frozen
     stops but does not delete, so its volumes stay) is not judged: it is listed in the report instead.
     Judging it failed every apply after a plugin removal (2026-11-08). A leftover that is still
     running is judged as usual, and a leftover in another non-running state (restarting, dead) is
-    judged too — it is an anomaly, not a benign stopped leftover."""
+    judged too — it is an anomaly, not a benign stopped leftover.
+
+    An exited GPU resident in `off_the_card` (see residents_off_the_card) is not judged either: the
+    scheduler stopped it, so its frozen health status and its exit code describe that stop (the smart
+    chat engine exits 137 when stopped, still unloading its weights). Judging it failed every apply
+    made while the other chat model was loaded (2026-12-20). An engine that crashed while it had the
+    card is not in that set, and one that is still running is judged as usual."""
     # Looked up at call time (not a default argument) so a test can replace the module's reader.
     read = read or read_container_states
     deadline = clock() + settle_seconds
@@ -375,9 +398,14 @@ def container_health_check(project: str, *, rendered_services: set[str] | frozen
     # judged below instead of listed as "stopped".
     leftovers = sorted(r["service"] for r in rows
                        if r["service"] not in rendered_services and r["state"] == "exited" and not r["oneoff"])
-    judged = [r for r in rows if r["service"] not in leftovers]
+    off_card = sorted(r["service"] for r in rows
+                      if r["service"] in off_the_card and r["service"] not in leftovers
+                      and r["state"] == "exited" and not r["oneoff"])
+    judged = [r for r in rows if r["service"] not in leftovers and r["service"] not in off_card]
     leftover_note = (f"; stopped, no longer rendered: {', '.join(leftovers)} (`docker rm` them to clear)"
                      if leftovers else "")
+    if off_card:
+        leftover_note += f"; off the GPU by the scheduler: {', '.join(off_card)}"
     problems = container_problems(judged)
     if problems:
         return False, (f"! containers: {'; '.join(problems)} (read `docker logs ordo-<service>-1`)"

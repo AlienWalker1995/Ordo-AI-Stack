@@ -125,7 +125,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         args.project, int(rc.env["LLAMACPP_CPU_THREADS"]) if cpu_fallback_rendered else None)
     print(cpu_fallback_line)
     containers_ok, containers_line = doctor.container_health_check(
-        args.project, rendered_services=frozenset(rc.compose_dict()["services"]))
+        args.project, rendered_services=frozenset(rc.compose_dict()["services"]),
+        off_the_card=doctor.residents_off_the_card(args.project))
     print(containers_line)
     if args.bundle:
         doctor.write_bundle(bundle, args.bundle)
