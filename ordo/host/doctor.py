@@ -376,10 +376,11 @@ def container_health_check(project: str, *, rendered_services: set[str] | frozen
     running is judged as usual, and a leftover in another non-running state (restarting, dead) is
     judged too — it is an anomaly, not a benign stopped leftover.
 
-    A GPU resident in `off_the_card` (see residents_off_the_card) that exited cleanly is not judged
-    either: the scheduler stopped it, and its frozen health status says nothing. Judging it failed
-    every apply made while the smart chat model was loaded (2026-12-20). One that crashed (a non-zero
-    exit code) or is still running is judged as usual."""
+    An exited GPU resident in `off_the_card` (see residents_off_the_card) is not judged either: the
+    scheduler stopped it, so its frozen health status and its exit code describe that stop (the smart
+    chat engine exits 137 when stopped, still unloading its weights). Judging it failed every apply
+    made while the other chat model was loaded (2026-12-20). An engine that crashed while it had the
+    card is not in that set, and one that is still running is judged as usual."""
     # Looked up at call time (not a default argument) so a test can replace the module's reader.
     read = read or read_container_states
     deadline = clock() + settle_seconds
@@ -399,7 +400,7 @@ def container_health_check(project: str, *, rendered_services: set[str] | frozen
                        if r["service"] not in rendered_services and r["state"] == "exited" and not r["oneoff"])
     off_card = sorted(r["service"] for r in rows
                       if r["service"] in off_the_card and r["service"] not in leftovers
-                      and r["state"] == "exited" and r["exit_code"] == 0 and not r["oneoff"])
+                      and r["state"] == "exited" and not r["oneoff"])
     judged = [r for r in rows if r["service"] not in leftovers and r["service"] not in off_card]
     leftover_note = (f"; stopped, no longer rendered: {', '.join(leftovers)} (`docker rm` them to clear)"
                      if leftovers else "")

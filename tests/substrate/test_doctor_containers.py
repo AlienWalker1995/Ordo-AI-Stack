@@ -134,11 +134,21 @@ def test_a_resident_the_scheduler_took_off_the_card_is_listed_not_judged():
                     "scheduler: inference-engine-gpu")
 
 
-def test_a_resident_off_the_card_that_crashed_is_still_a_problem():
+def test_a_resident_killed_by_its_stop_is_listed_not_judged():
+    """The smart chat engine is still unloading its weights when the stop's grace period ends, so it
+    exits 137 on every swap back to the fast model."""
+    rendered = RENDERED | {"inference-engine-smart"}
+    rows = [_row("inference-engine-smart", state="exited", health="unhealthy", exit_code=137, restart_policy="no")]
+    ok, line = doctor.container_health_check("ordo", rendered_services=rendered, read=lambda p: rows,
+                                             off_the_card=frozenset({"inference-engine-smart"}))
+    assert ok, line
+
+
+def test_an_engine_that_crashed_while_it_had_the_card_is_still_a_problem():
     rendered = RENDERED | {"inference-engine-gpu"}
     rows = [_row("inference-engine-gpu", state="exited", health="unhealthy", exit_code=139)]
     ok, line = doctor.container_health_check("ordo", rendered_services=rendered, read=lambda p: rows,
-                                             off_the_card=frozenset({"inference-engine-gpu"}))
+                                             off_the_card=frozenset({"inference-engine-smart"}))
     assert not ok and "inference-engine-gpu" in line
 
 
