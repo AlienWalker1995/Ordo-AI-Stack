@@ -1,0 +1,1 @@
+- **`HERMES_WORKER_IMAGE` gives disposable workers an operator-selected image.** The Hermes manifest now passes the optional site value to agent-launched workers, so a rebuilt agent image no longer leaves them referring to a pruned, copied image ID. Leave the setting unset to keep inspecting the running agent container.

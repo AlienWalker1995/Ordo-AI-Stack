@@ -622,6 +622,12 @@ A catalog model's `backend_image` replaces the image, never the device wiring. N
 
 **ComfyUI custom-node deps:** The `comfyui` container's startup wrapper installs the `requirements.txt` of every **declared** pack before launching ComfyUI - the repo-owned packs under `services/comfyui/nodes/` and the upstream packs listed in `scripts/comfyui/custom_nodes.json`. Idempotent (pip skips already-satisfied specifiers). A pack that is on the volume but declared in neither gets no dependencies; declare it (add it to `custom_nodes.json` or drop it under `services/comfyui/nodes/`) to get them. Failures on individual files (e.g. malformed pin) are logged as `[deps] WARN failed` and don't block startup. Packs the stack depends on are additionally pinned by commit in `scripts/comfyui/custom_nodes.json`; a drifted pack is moved back to its pinned commit on boot ([ComfyUI application version](#comfyui-application-version)). A dropped-in pack keeps its local changes until you list it there; a pack without `.git` is replaced wholesale on the next boot after listing, so move any downloaded weights out of its directory before listing it.
 
+### Disposable worker images
+
+Set `HERMES_WORKER_IMAGE` under `site:` in `ordo.yaml` to choose the image ref used by disposable workers that support this setting. The Hermes manifest passes the value to the agent explicitly; it is not loaded from the whole environment file. Leave it unset to make those workers inspect the running agent container instead. Workers launched with `--pull=never` must already have the selected image in the local Docker cache, so build or pull a new pin before deploying it.
+
+The value belongs to this installation, not to the public stack source. Keep the operator's tag or digest in `out/ordo.yaml`; the manifest and this template contain only the generic setting and an optional example.
+
 ## Data Persistence Rules
 
 Persistence is split by kind (the Stage-1 rule, 2026-08-07): **state lives on named

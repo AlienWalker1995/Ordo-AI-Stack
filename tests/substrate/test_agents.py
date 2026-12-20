@@ -184,6 +184,18 @@ def test_render_agent_has_user_env_and_healthcheck(tmp_path):
     assert agent["healthcheck"]["start_period"] == "300s"
 
 
+def test_render_agent_forwards_optional_worker_image(tmp_path):
+    source = _src("hermes")
+    image = "ordo/agent-hermes@sha256:" + "1" * 64
+    source.site["HERMES_WORKER_IMAGE"] = image
+    source.validate()
+    rc = render(source, CATALOG, REGISTRY, agents=AGENTS)
+    assert rc.env["HERMES_WORKER_IMAGE"] == image
+    rc.write(tmp_path)
+    c = yaml.safe_load((tmp_path / "docker-compose.yml").read_text())
+    assert c["services"]["agent"]["environment"]["HERMES_WORKER_IMAGE"] == "${HERMES_WORKER_IMAGE:-}"
+
+
 def test_service_healthy_depends_targets_all_have_healthchecks(tmp_path):
     # Live-only failure class: the agent gates on `dashboard: service_healthy` (audit G5), but if
     # the dashboard service renders WITHOUT a healthcheck, that gate is permanently unsatisfiable
