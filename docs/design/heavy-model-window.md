@@ -152,9 +152,9 @@ was deployed. A swap takes no GPU lease: the lease history gained no entry for a
 
 | Case | Result |
 |---|---|
-| Swap to the smart model | 21.6 to 28.0 s over 8 swaps (43.1 s for the first after the deploy) |
-| Swap back to the resident model | 30.6 to 37.1 s over 9 swaps |
-| Resident request while the smart model is answering | the swap waited for the answer in progress (80 s) and cut nothing off |
+| Swap to the smart model | 21.6 to 43.1 s over 13 swaps, median 23.9 s; one more took 225 s waiting behind a GPU job |
+| Swap back to the resident model | 30.6 to 37.1 s over 12 swaps, median 33.7 s |
+| Resident request while the smart model is answering | the swap waited 42 s for the answer in progress and cut nothing off |
 | Smart model idle and another caller waiting | given back before the 5 minute minimum hold, as designed (204 s) |
 | Alternating callers | one swap every 2 to 6 minutes; each caller waits one swap, no faster thrash |
 | GPU job while the resident model has the slot | lease granted 3 s after the submit; resident back 63 s later |
