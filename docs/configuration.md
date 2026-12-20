@@ -39,6 +39,15 @@ Short reference for the env vars, MCP config, and compute overrides you'll touch
 
 See [hermes-agent.md](hermes-agent.md) for the full setup flow.
 
+`agent_mac_address:` in `ordo.yaml` gives the agent container a fixed MAC address on the stack
+network. Docker assigns a new address every time the container is recreated, which invalidates
+software licences bound to the machine's MAC. Unset (the default) leaves the address to Docker.
+Use a locally administered address (first octet `02`), unique on the stack network:
+
+```yaml
+agent_mac_address: 02:00:00:00:00:01
+```
+
 | Variable | Default | Purpose |
 |---|---|---|
 | `ORDO_HERMES_WEBAPP_PORT` | `9119` | Internal port the gateway serves the Hermes Webapp on inside the `agent` container (`ordo-net` only, no host publish; Caddy reverse-proxies it at `${CADDY_TAILNET_HOSTNAME}:8447/`, served at the origin root) |

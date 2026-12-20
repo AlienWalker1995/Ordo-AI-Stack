@@ -53,6 +53,14 @@ def test_render_default_agent_uses_convention_image(tmp_path):
     assert c["services"]["agent"]["image"] == "ordo/agent-hermes:current"   # no build recorded yet
 
 
+def test_render_pins_the_agent_mac_address_from_the_source(tmp_path):
+    source = _src("hermes")
+    source.agent_mac_address = "02:00:00:00:00:01"
+    render(source, CATALOG, REGISTRY, agents=AGENTS).write(tmp_path)
+    c = yaml.safe_load((tmp_path / "docker-compose.yml").read_text())
+    assert c["services"]["agent"]["networks"] == {"ordo-net": {"mac_address": "02:00:00:00:00:01"}}
+
+
 def test_hermes_manifest_declares_gateway_command():
     # the agent-hermes image's default CMD is `hermes --help` (prints usage + exits); the manifest
     # must start the persistent gateway or the container restart-loops. Regression guard for the

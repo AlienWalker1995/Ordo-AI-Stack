@@ -1037,6 +1037,7 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
                    litellm_key_envs: list[str] | None = None,
                    agent_depends_on: dict[str, str] | None = None,
                    agent_healthcheck: dict[str, Any] | None = None,
+                   agent_mac_address: str = "",
                    dashboard: dict[str, Any] | None = None,
                    inference_engine_gpu_image: str | None = None,
                    chat_backend: str = "llama.cpp",
@@ -1146,6 +1147,10 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
         "agent": _svc(agent_img, net=net,
                       depends=["model-gateway", "model-gateway-keys", "ops-controller"]),
     }
+    # A fixed MAC address on the stack network (`agent_mac_address:`). Docker assigns a new one on
+    # every recreate, which invalidates software licences bound to the machine's MAC. Unset -> omitted.
+    if agent_mac_address:
+        svcs["agent"]["networks"] = {net: {"mac_address": agent_mac_address}}
     # The agent image's default CMD may not be the long-lived service (Hermes's is the interactive
     # `hermes`). The manifest's `command` (Hermes: `gateway run`)
     # starts the persistent orchestrator; emit it so the rendered service overrides that default,

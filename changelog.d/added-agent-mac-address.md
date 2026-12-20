@@ -1,0 +1,1 @@
+- **`agent_mac_address:` in `ordo.yaml` gives the agent container a fixed MAC address.** Docker assigns a new address on every recreate, which invalidates software licences bound to the machine's MAC. Unset, the address stays Docker's choice and the rendered compose file is unchanged.

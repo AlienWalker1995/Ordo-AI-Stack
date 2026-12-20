@@ -41,6 +41,19 @@ def test_isolated_no_port_clashes():
         assert nets[0] == "ordo-net" or name.startswith("mcp-"), f"{name} must sit on ordo-net first"
 
 
+def test_agent_mac_address_is_omitted_unless_set():
+    c = compose.render_compose(nvidia_gpu=True, llamacpp_backend=CUDA, compose_profiles=[])
+    assert c["services"]["agent"]["networks"] == ["ordo-net"]
+
+
+def test_agent_mac_address_is_pinned_on_the_stack_network():
+    c = compose.render_compose(nvidia_gpu=True, llamacpp_backend=CUDA, compose_profiles=[],
+                               agent_mac_address="02:00:00:00:00:01")
+    assert c["services"]["agent"]["networks"] == {"ordo-net": {"mac_address": "02:00:00:00:00:01"}}
+    others = {name: svc["networks"] for name, svc in c["services"].items() if name != "agent"}
+    assert all(isinstance(nets, list) for nets in others.values())
+
+
 def test_gpu_reservation_gated_by_hardware():
     with_gpu = compose.render_compose(nvidia_gpu=True, llamacpp_backend=CUDA, compose_profiles=[])
     assert "deploy" in with_gpu["services"]["inference-engine-gpu"]
