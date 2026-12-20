@@ -1,7 +1,7 @@
 # Smart chat model: a second GPU chat model, swapped in on demand
 
 Status: built 2026-12-18 (steps 1-5); reworked 2026-12-19 so both chat models are residents of one
-slot (step 7); live validation pending (step 6).
+slot (step 7); validated live 2026-12-20 (step 6).
 
 ## What callers see
 
