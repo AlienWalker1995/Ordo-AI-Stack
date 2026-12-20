@@ -1,7 +1,7 @@
 # Smart chat model: a second GPU chat model, swapped in on demand
 
 Status: built 2026-12-18 (steps 1-5); reworked 2026-12-19 so both chat models are residents of one
-slot (step 7); live validation pending (step 6).
+slot (step 7); validated live 2026-12-20 (step 6).
 
 ## What callers see
 
@@ -140,8 +140,33 @@ The gateway effort tiers built earlier on this branch are removed.
 4. Done: `chat-switch`, with tests for every rule above against the real scheduler and broker and
    stub engines (`tests/test_chat_switch.py`).
 5. Done: gateway aliases through `chat-switch` (checked against the real gateway image), Hermes grant.
-6. To do: validate live, under real swaps: smart request with resident busy (no answer cut off),
-   resident request during a smart window, alternating callers (no thrash), a render during each
-   state, `chat-switch` restart mid-window. Record the numbers here.
+6. Done (2026-12-20): validated live, under the agent's real traffic on both models. See
+   "Live validation" below.
 7. Done (2026-12-19): both chat models are residents of one slot; the smart lease, and the special
    cases it needed in the deploy, the alerts and the dashboard, are gone.
+
+## Live validation (2026-12-20)
+
+Measured on the running stack with both models in use by the agent, after the shared-slot change
+was deployed. A swap takes no GPU lease: the lease history gained no entry for any of them.
+
+| Case | Result |
+|---|---|
+| Swap to the smart model | 21.6 to 43.1 s over 13 swaps, median 23.9 s; one more took 225 s waiting behind a GPU job |
+| Swap back to the resident model | 30.6 to 37.1 s over 12 swaps, median 33.7 s |
+| Resident request while the smart model is answering | the swap waited 42 s for the answer in progress and cut nothing off |
+| Smart model idle and another caller waiting | given back before the 5 minute minimum hold, as designed (204 s) |
+| Alternating callers | one swap every 2 to 6 minutes; each caller waits one swap, no faster thrash |
+| GPU job while the resident model has the slot | lease granted 3 s after the submit; resident back 63 s later |
+| GPU job while the smart model has the slot | lease granted 11 s after the submit (one answer finished first); the smart model was restored after the job, 78 s end to end |
+| `chat-switch` restarted while the smart model has the slot | answering again after 50 s; the two models were never loaded together |
+
+The GPU job was a CPU-only ComfyUI workflow submitted through the gate, so it took the real lease
+path without loading the card.
+
+Known costs, accepted:
+
+- A `chat-switch` restart puts the resident model back first, so a waiting smart request pays one
+  round trip (the 50 s above) where adopting the loaded model would cost nothing.
+- The smart engine exits 137 on most stops: it is still unloading its weights when the stop's grace
+  period ends. Nothing is lost, and `ordo doctor` does not count it as a failure.
