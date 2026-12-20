@@ -4,7 +4,7 @@ Before this, doctor (and so every `ordo apply`, which ends with it) reported a c
 livesync-bridge and both Langfuse services were unhealthy (2026-10-30)."""
 from __future__ import annotations
 
-from ordo.host import doctor
+from ordo.host import bringup, doctor
 
 RENDERED = frozenset({"couchdb", "caddy", "model-gateway-keys"})
 
@@ -118,3 +118,45 @@ def test_a_dead_leftover_is_judged_not_listed_as_stopped():
     assert not ok, line
     assert "codebase-memory-ui is dead" in line
     assert "stopped, no longer rendered" not in line
+
+
+def test_a_resident_the_scheduler_took_off_the_card_is_listed_not_judged():
+    """The fast chat engine is stopped while the smart one has its slot (and during a render), and keeps
+    the health status it had when it stopped. Judging it failed `ordo apply` whenever the smart model
+    was loaded (2026-12-20)."""
+    rendered = RENDERED | {"inference-engine-gpu", "inference-engine-smart"}
+    rows = [_row("couchdb"), _row("inference-engine-smart"),
+            _row("inference-engine-gpu", state="exited", health="unhealthy")]
+    ok, line = doctor.container_health_check("ordo", rendered_services=rendered, read=lambda p: rows,
+                                             off_the_card=frozenset({"inference-engine-gpu"}))
+    assert ok, line
+    assert line == ("containers: 2 running, none unhealthy, restarting or failed; off the GPU by the "
+                    "scheduler: inference-engine-gpu")
+
+
+def test_a_resident_off_the_card_that_crashed_is_still_a_problem():
+    rendered = RENDERED | {"inference-engine-gpu"}
+    rows = [_row("inference-engine-gpu", state="exited", health="unhealthy", exit_code=139)]
+    ok, line = doctor.container_health_check("ordo", rendered_services=rendered, read=lambda p: rows,
+                                             off_the_card=frozenset({"inference-engine-gpu"}))
+    assert not ok and "inference-engine-gpu" in line
+
+
+def test_a_resident_off_the_card_that_is_running_is_still_judged():
+    rendered = RENDERED | {"inference-engine-gpu"}
+    rows = [_row("inference-engine-gpu", health="unhealthy")]
+    ok, line = doctor.container_health_check("ordo", rendered_services=rendered, read=lambda p: rows,
+                                             off_the_card=frozenset({"inference-engine-gpu"}))
+    assert not ok and "inference-engine-gpu is unhealthy" in line
+
+
+def test_the_residents_off_the_card_are_the_evicted_and_the_standby_ones():
+    gpu = {"evicted_residents": {"inference-engine-gpu": 30.8}, "standby_residents": {"inference-engine-smart": 29.3}}
+    assert doctor.residents_off_the_card("ordo", read=lambda p: gpu) == {"inference-engine-gpu", "inference-engine-smart"}
+
+
+def test_no_resident_is_excused_when_the_scheduler_cannot_be_read():
+    def unreadable(project):
+        raise bringup.LeaseUnknown("docker is down")
+    assert doctor.residents_off_the_card("ordo", read=unreadable) == frozenset()
+    assert doctor.residents_off_the_card("ordo", read=lambda p: None) == frozenset()
