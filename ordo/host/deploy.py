@@ -322,7 +322,7 @@ def _holding(number: int, branch: str) -> str:
 def _rescue(host: Host, state: State, state_path: Path, target: str, now: float) -> str | None:
     """Move changes made on the checkout outside a pull request into one, and reset the checkout
     once that pull request is merged or closed. Returns why the deploy waits, or None when the
-    checkout is back on origin/main."""
+    checkout is back on the deployed commit (origin/main when none is recorded)."""
     replayed = host.replayed_tree(target)
     if replayed == host.target_tree(target):
         _back_on_target(host, state, state_path, target, f"the checkout's changes are already on {REMOTE}/{BRANCH}")
