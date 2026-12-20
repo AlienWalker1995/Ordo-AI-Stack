@@ -34,6 +34,11 @@ if TYPE_CHECKING:
     from .llamacpp_backend import LlamaCppBackend
     from .plugins import Plugin, PluginService
 
+# Unity Personal licenses are bound to the agent container's MAC address
+# (Legacy.MachineBinding validation). A fixed MAC keeps the DSD Editor license valid
+# across container recreates; Docker otherwise assigns a fresh MAC each time.
+AGENT_MAC_ADDRESS = "02:8e:3d:21:c0:05"
+
 # The mandatory 6-service core (from the architecture decisions), plus the agent (added
 # separately below) makes 7 mandatory services total. Caddy/oauth2-proxy is an OPTIONAL
 # remote-access plugin, so it's not here — a local floor install is localhost-only. The
@@ -1146,6 +1151,8 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
         "agent": _svc(agent_img, net=net,
                       depends=["model-gateway", "model-gateway-keys", "ops-controller"]),
     }
+    # Unity Legacy.MachineBinding hashes the container MAC; pin it for license stability.
+    svcs["agent"]["networks"] = {net: {"mac_address": AGENT_MAC_ADDRESS}}
     # The agent image's default CMD may not be the long-lived service (Hermes's is the interactive
     # `hermes`). The manifest's `command` (Hermes: `gateway run`)
     # starts the persistent orchestrator; emit it so the rendered service overrides that default,
