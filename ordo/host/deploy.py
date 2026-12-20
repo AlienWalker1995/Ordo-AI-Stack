@@ -13,8 +13,8 @@ every few minutes (`ordo deploy --install-schedule` registers it). Each run is o
        origin/main as ONE new commit (a three-way merge, so the local history is never published),
        that commit is scanned for secrets, pushed to a `deploy-rescue/` branch and opened as a pull
        request, so it is reviewed like any other change. Deploys hold while that pull request is
-       open; once it is merged or closed the checkout is reset to origin/main (the changes stay on
-       the pull request) and deploying resumes. Changes origin/main already holds need no rescue,
+       open; once it is merged or closed the checkout is reset to the deployed commit (the changes
+       stay on the pull request) and deploying resumes. Changes origin/main already holds need no rescue,
        and local commits that already belong to a pull request follow that pull request instead
      - no GPU lease is held
      - no one-off job container of the project is running (an eval in progress)
@@ -301,10 +301,17 @@ def _clear_rescue(state: State) -> None:
 
 
 def _back_on_target(host: Host, state: State, state_path: Path, target: str, why: str) -> None:
-    host.reset_hard(target)
+    """Drop the checkout's own changes. It goes back to the commit the running stack was deployed
+    from, not ahead to origin/main: containers mount scripts from the checkout, so a checkout ahead
+    of them changes how they start before any gate has passed. The deploy fast-forwards it from
+    there once its gates pass. With no deployed commit on record (or one origin/main no longer
+    holds), origin/main is the only known-good tree."""
+    base = state.deployed if state.deployed and host.is_ancestor(state.deployed, target) else target
+    host.reset_hard(base)
     _clear_rescue(state)
     state.save(state_path)
-    print(f"{why}: the checkout is reset to {REMOTE}/{BRANCH} ({short(target)})")
+    where = f"the deployed commit ({short(base)})" if base != target else f"{REMOTE}/{BRANCH} ({short(target)})"
+    print(f"{why}: the checkout is reset to {where}")
 
 
 def _holding(number: int, branch: str) -> str:
@@ -315,7 +322,7 @@ def _holding(number: int, branch: str) -> str:
 def _rescue(host: Host, state: State, state_path: Path, target: str, now: float) -> str | None:
     """Move changes made on the checkout outside a pull request into one, and reset the checkout
     once that pull request is merged or closed. Returns why the deploy waits, or None when the
-    checkout is back on origin/main."""
+    checkout is back on the deployed commit (origin/main when none is recorded)."""
     replayed = host.replayed_tree(target)
     if replayed == host.target_tree(target):
         _back_on_target(host, state, state_path, target, f"the checkout's changes are already on {REMOTE}/{BRANCH}")
@@ -357,7 +364,7 @@ def _rescue(host: Host, state: State, state_path: Path, target: str, now: float)
         number, branch = state.rescue_pr, state.rescue_branch
         _back_on_target(host, state, state_path, target, f"PR #{number} is {status.lower()}")
         _report(host, f"PR #{number} (changes rescued from the deploy checkout) is {status.lower()}: the "
-                      f"checkout is back on `{REMOTE}/{BRANCH}`; the changes stay on `{branch}`.")
+                      f"checkout no longer holds them; the changes stay on `{branch}`.")
         return None
 
     if now - state.local_tree_since < RESCUE_SETTLE_SECONDS:
@@ -419,7 +426,7 @@ def _open_rescue_pr(host: Host, state: State, state_path: Path, target: str, *, 
             "discarding them. Deploys hold while this pull request is open.\n\n"
             "- **Merge** it to keep the changes.\n"
             "- **Close** it to drop them; they stay on this pull request.\n\n"
-            "Either way the checkout is then reset to `origin/main` and deploying resumes.\n\n"
+            "Either way the checkout then drops them and deploying resumes.\n\n"
             + host.describe_local_changes(target))
     number = host.open_pr(state.rescue_branch, f"Changes found on the deploy checkout ({short(state.rescue_sha)})",
                           body)

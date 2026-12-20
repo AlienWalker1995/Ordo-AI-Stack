@@ -175,11 +175,13 @@ once), pushes it to a `deploy-rescue/<time>` branch and opens a pull request, wh
 review. Deploys hold while it is open. Newer edits update it in place, but never over a commit
 someone else pushed to it (a review fix): those edits get a pull request of their own. Merge it to
 keep the changes, or close it to drop them (they stay on the pull request). Either way the next pass
-resets the checkout to `origin/main` and deploys, but only when the pull request's history still
-holds the rescued commit and the checkout has not changed since.
+resets the checkout to the deployed commit (to `origin/main` when no deploy is on record), but only
+when the pull request's history still holds the rescued commit and the checkout has not changed
+since. The deploy then runs as usual: the checkout is fast-forwarded to `origin/main` once the gates
+pass, never before, because containers mount scripts from the checkout.
 
-Two cases need no rescue. Changes `origin/main` already holds reset the checkout at once. A local
-commit that a pull request already holds (an agent committed here and opened a PR from it) follows
+Two cases need no rescue. Changes `origin/main` already holds reset the checkout at once, to the
+deployed commit. A local commit that a pull request already holds (an agent committed here and opened a PR from it) follows
 that pull request: deploys hold while it is open, and the checkout resets once it is merged or
 closed. Changes that conflict with `origin/main` are reported once and wait for the operator. The
 host's `gh` must be signed in; until it is, the deploy waits and says why.
