@@ -180,8 +180,8 @@ when the pull request's history still holds the rescued commit and the checkout 
 since. The deploy then runs as usual: the checkout is fast-forwarded to `origin/main` once the gates
 pass, never before, because containers mount scripts from the checkout.
 
-Two cases need no rescue. Changes `origin/main` already holds reset the checkout at once, to the deployed commit. A local
-commit that a pull request already holds (an agent committed here and opened a PR from it) follows
+Two cases need no rescue. Changes `origin/main` already holds reset the checkout at once, to the
+deployed commit. A local commit that a pull request already holds (an agent committed here and opened a PR from it) follows
 that pull request: deploys hold while it is open, and the checkout resets once it is merged or
 closed. Changes that conflict with `origin/main` are reported once and wait for the operator. The
 host's `gh` must be signed in; until it is, the deploy waits and says why.
