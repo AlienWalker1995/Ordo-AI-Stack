@@ -71,3 +71,22 @@ def test_wizard_written_source_loads(tmp_path):
     loaded = Source.load(path)
     assert loaded.plugins == ["comfyui"]
     assert loaded.site["CADDY_TAILNET_HOSTNAME"] == "ordo.tail1234.ts.net"
+
+
+def test_agent_mac_address_defaults_to_unset():
+    assert Source.from_dict({}).agent_mac_address == ""
+
+
+def test_agent_mac_address_is_normalised_to_lower_case():
+    assert Source.from_dict({"agent_mac_address": "02:AB:00:00:00:01"}).agent_mac_address == "02:ab:00:00:00:01"
+
+
+@pytest.mark.parametrize("address", ["02:00:00:00:00", "02-00-00-00-00-01", "0200.0000.0001", "zz:00:00:00:00:01"])
+def test_agent_mac_address_rejects_a_malformed_address(address):
+    with pytest.raises(ValueError, match="agent_mac_address.*not a MAC address"):
+        Source.from_dict({"agent_mac_address": address})
+
+
+def test_agent_mac_address_rejects_a_multicast_address():
+    with pytest.raises(ValueError, match="agent_mac_address.*multicast"):
+        Source.from_dict({"agent_mac_address": "01:00:00:00:00:01"})

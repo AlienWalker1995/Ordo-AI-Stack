@@ -34,11 +34,6 @@ if TYPE_CHECKING:
     from .llamacpp_backend import LlamaCppBackend
     from .plugins import Plugin, PluginService
 
-# Unity Personal licenses are bound to the agent container's MAC address
-# (Legacy.MachineBinding validation). A fixed MAC keeps the DSD Editor license valid
-# across container recreates; Docker otherwise assigns a fresh MAC each time.
-AGENT_MAC_ADDRESS = "02:8e:3d:21:c0:05"
-
 # The mandatory 6-service core (from the architecture decisions), plus the agent (added
 # separately below) makes 7 mandatory services total. Caddy/oauth2-proxy is an OPTIONAL
 # remote-access plugin, so it's not here — a local floor install is localhost-only. The
@@ -1042,6 +1037,7 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
                    litellm_key_envs: list[str] | None = None,
                    agent_depends_on: dict[str, str] | None = None,
                    agent_healthcheck: dict[str, Any] | None = None,
+                   agent_mac_address: str = "",
                    dashboard: dict[str, Any] | None = None,
                    inference_engine_gpu_image: str | None = None,
                    chat_backend: str = "llama.cpp",
@@ -1151,8 +1147,10 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
         "agent": _svc(agent_img, net=net,
                       depends=["model-gateway", "model-gateway-keys", "ops-controller"]),
     }
-    # Unity Legacy.MachineBinding hashes the container MAC; pin it for license stability.
-    svcs["agent"]["networks"] = {net: {"mac_address": AGENT_MAC_ADDRESS}}
+    # A fixed MAC address on the stack network (`agent_mac_address:`). Docker assigns a new one on
+    # every recreate, which invalidates software licences bound to the machine's MAC. Unset -> omitted.
+    if agent_mac_address:
+        svcs["agent"]["networks"] = {net: {"mac_address": agent_mac_address}}
     # The agent image's default CMD may not be the long-lived service (Hermes's is the interactive
     # `hermes`). The manifest's `command` (Hermes: `gateway run`)
     # starts the persistent orchestrator; emit it so the rendered service overrides that default,

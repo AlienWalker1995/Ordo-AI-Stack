@@ -140,6 +140,21 @@ def _reject_unknown_keys(where: str, keys: Any, valid: list[str]) -> None:
         raise ValueError(f"{where}: unknown key {key!r} ({hint})")
 
 
+_MAC_ADDRESS = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
+
+
+def _validate_agent_mac_address(address: str) -> None:
+    """`agent_mac_address:` is empty or six colon-separated hex octets naming one interface. A
+    multicast address (odd first octet) cannot be assigned to an interface, so Docker refuses it."""
+    if not address:
+        return
+    if not _MAC_ADDRESS.fullmatch(address):
+        raise ValueError(f"agent_mac_address: {address!r} is not a MAC address (expected six hex octets, "
+                         "for example 02:00:00:00:00:01)")
+    if int(address[:2], 16) & 1:
+        raise ValueError(f"agent_mac_address: {address!r} is a multicast address; the first octet must be even")
+
+
 @dataclasses.dataclass
 class Source:
     hardware: Any = "auto"          # "auto" or an explicit hardware spec dict
@@ -150,6 +165,10 @@ class Source:
     # time). A catalog id of a NInfer model; empty (the default) means none.
     smart_model: str = ""
     agent: str = "hermes"
+    # A fixed MAC address for the agent container on the stack network. Docker assigns a new one on
+    # every recreate, which invalidates software licences bound to the machine's MAC. Empty (the
+    # default) leaves the address to Docker.
+    agent_mac_address: str = ""
     # Control-plane UI (pluggable, like the agent): any `services/<id>/dashboard.yaml`.
     dashboard: str = "dashboard"
     plugins: Any = "auto"           # "auto" or list[str]
@@ -191,6 +210,7 @@ class Source:
             model=str(data.get("model", "auto")),
             smart_model=str(data.get("smart_model") or ""),
             agent=str(data.get("agent", "hermes")),
+            agent_mac_address=str(data.get("agent_mac_address") or "").lower(),
             dashboard=str(data.get("dashboard", "dashboard")),
             plugins=data.get("plugins", "auto"),
             overrides=data.get("overrides") or {},
@@ -207,6 +227,7 @@ class Source:
         valid_tiers = {"auto", "cpu", "low", "medium", "high", "ultra"}
         if self.tier not in valid_tiers:
             raise ValueError(f"tier must be one of {sorted(valid_tiers)}, got {self.tier!r}")
+        _validate_agent_mac_address(self.agent_mac_address)
         if not isinstance(self.overrides, dict):
             raise ValueError("overrides must be a mapping")
         if not isinstance(self.site, dict):

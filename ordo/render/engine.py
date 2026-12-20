@@ -658,6 +658,7 @@ class RenderedConfig:
             litellm_key_envs=[k["env"] for k in self.litellm_keys],
             agent_depends_on=self.hermes.get("agent_depends_on") or None,
             agent_healthcheck=self.hermes.get("agent_healthcheck") or None,
+            agent_mac_address=self.hermes.get("agent_mac_address") or "",
             dashboard=self.dashboard,
             llamacpp_backend=self.llamacpp_backend,
             inference_engine_gpu_image=self.env["LLAMACPP_IMAGE"],
@@ -1206,6 +1207,7 @@ def render(source: Source, catalog: Catalog,
         "agent_derived_env": (list(agent.derived_env) if agent else []),
         "agent_depends_on": (dict(agent.depends_on) if agent else {}),
         "agent_healthcheck": (dict(agent.healthcheck) if agent else {}),
+        "agent_mac_address": source.agent_mac_address,
     }
     model_gateway = {"ctx": ctx, "model_id": "local-chat"}
 
