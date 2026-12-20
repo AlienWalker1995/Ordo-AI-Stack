@@ -599,7 +599,28 @@ def test_a_finished_rescue_resets_the_checkout_and_deploying_resumes(tmp_path, o
     saved = state(tmp_path)
     assert saved["deployed"] == NEW and saved["rescue_pr"] == 0 and saved["local_tree"] == ""
     assert host.notes[1] == (f"PR #500 (changes rescued from the deploy checkout) is {outcome.lower()}: the "
-                             f"checkout is back on `origin/main`; the changes stay on `{BRANCH1}`.")
+                             f"checkout no longer holds them; the changes stay on `{BRANCH1}`.")
+
+
+def test_a_finished_rescue_leaves_the_checkout_on_the_deployed_commit_while_a_gate_holds(tmp_path):
+    """The stack's containers mount scripts from the checkout. Reset to origin/main while a gate still
+    held the deploy, the checkout ran ahead of them: the smart chat engine started with a new launcher
+    its old environment could not satisfy, its swaps failed in a loop, and that loop held the GPU gate
+    the deploy was waiting on (2026-12-20)."""
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "deploy" / "state.json").write_text(json.dumps({"deployed": OLD}), encoding="utf-8")
+    host = rescued(tmp_path)
+    host.head_sha = "local-commit"
+    host.prs[500][0] = "MERGED"
+    host.busy = "1 turn(s) in flight"
+    deploy.run_once(host, out=tmp_path, now=SETTLED + 120)
+    assert "reset" in host.calls and "ff" not in host.calls
+    assert host.head_sha == OLD
+    assert state(tmp_path)["waiting"] == NEW
+    host.busy = None
+    assert deploy.run_once(host, out=tmp_path, now=SETTLED + 240) == 0
+    assert host.calls[-4:] == ["ff", "build", "apply", "resume"]
+    assert host.head_sha == NEW and state(tmp_path)["deployed"] == NEW
 
 
 def test_a_rescue_merged_after_a_review_fix_on_top_is_reset(tmp_path):
