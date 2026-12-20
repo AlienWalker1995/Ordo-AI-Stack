@@ -99,7 +99,8 @@ environment:
   STT_OPENAI_BASE_URL: ${STT_OPENAI_BASE_URL:-http://stt:8000/v1}
   HERMES_MAX_TURNS: ${HERMES_MAX_TURNS:-90}
   # Optional image ref for disposable worker containers launched by the agent. Unset keeps the
-  # agent's own image; set a locally present tag or digest when workers must not follow rebuilds.
+  # agent's own image; `:current` follows rebuilds, so set a locally present fixed tag or digest
+  # when workers must not follow rebuilds.
   HERMES_WORKER_IMAGE: ${HERMES_WORKER_IMAGE:-}
   HERMES_GATEWAY_TIMEOUT: ${HERMES_GATEWAY_TIMEOUT:-3600}
   # Cron idle watchdog (seconds). scheduler.py reads THIS env var (os.getenv HERMES_CRON_TIMEOUT,

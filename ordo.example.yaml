@@ -73,7 +73,8 @@ site:
   # its compose volume fails loud rather than mounting an empty dir over the vault).
   MEMORY_VAULT_PATH: /srv/ordo/data/memory-vault
   # Optional image ref for disposable worker containers launched by the agent. Unset keeps the
-  # agent's own image; set a locally present tag or digest when workers must not follow rebuilds.
+  # agent's own image; `:current` follows rebuilds, so set a locally present fixed tag or digest
+  # when workers must not follow rebuilds.
   # HERMES_WORKER_IMAGE: ordo/agent-hermes:current
   # MEMORY_VAULT_READONLY_DIRS: notes/Canonical   # vault folders (relative, comma-separated) the agent and the
   #                                   # memory-vault MCP get read-only: a write there fails. Each must exist.
