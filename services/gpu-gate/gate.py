@@ -52,8 +52,10 @@ FAILURE BEHAVIOUR (all deliberate)
     * Arbiter restarts -> it adopts the leases it saved to disk, so heartbeats keep succeeding.
       If it lost the lease anyway, a heartbeat 404s and the gate re-acquires rather than letting
       the resident be restored into VRAM the render is still using.
-    * Upstream unreachable while polling -> treated as NOT busy, so a dead upstream drains and
-      releases the card instead of pinning it.
+    * Upstream gone while polling (connection refused) -> treated as NOT busy, so a dead upstream
+      drains and releases the card instead of pinning it.
+    * Upstream answers badly (a timeout, an error status, a body that is not JSON) -> treated as
+      BUSY: it is up and may be rendering, so the card is kept until the max-hold restart below.
     * Upstream WEDGED (alive, still reports outstanding work, making no progress) -> the one case
       the scheduler's TTL cannot catch, because a live gate keeps heartbeating. Capped by
       GATE_MAX_HOLD_SECONDS: residency is released and the condition logged as an alarm, because
@@ -436,19 +438,23 @@ class Residency:
 
     # --- upstream queue -----------------------------------------------------------------
     async def upstream_busy(self) -> bool | None:
-        """Outstanding work upstream? None when the upstream can't be reached.
+        """Outstanding work upstream? None when nothing listens on the upstream's port.
 
-        Unreachable is deliberately NOT treated as busy: a dead upstream must drain and give the
-        card back, not hold it because we cannot see it.
+        A process that is gone holds no VRAM, so it is deliberately NOT treated as busy: the card
+        drains and goes back. A process that is up but does not answer (a timeout, an error
+        status, a body that is not JSON) may be hung with its VRAM loaded, so it IS busy: releasing
+        would restore the resident model beside it. The max-hold restart in watch() ends that.
         """
         try:
             async with self.session.get(self.cfg.upstream + self.cfg.queue_path,
                                         timeout=aiohttp.ClientTimeout(total=10)) as r:
                 if r.status >= 400:
-                    return None
+                    return True
                 payload = await r.json(content_type=None)
-        except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
+        except aiohttp.ClientConnectorError:
             return None
+        except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
+            return True
         return QUEUE_READERS[self.cfg.queue_style](payload) > 0
 
     async def watch(self) -> None:
