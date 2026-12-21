@@ -239,6 +239,6 @@ if [ -f "$GAMEPLAY_MANIFEST" ] && ! as_hermes test -w "$GAMEPLAY_MANIFEST"; then
     chown hermes:hermes "$GAMEPLAY_MANIFEST" && chmod 664 "$GAMEPLAY_MANIFEST" || true
 fi
 
-# Two-way sync of SOUL/memories with the Obsidian vault. Best effort: a vault outage must not stop
-# the agent.
+# Two-way sync of the memory files (not SOUL.md) with the Obsidian vault. Best effort: a vault
+# outage must not stop the agent.
 timeout 60 /command/s6-setuidgid hermes "$HERMES_PYTHON" /opt/ordo/vault_federate.py || echo "[ordo] vault federation skipped" >&2
