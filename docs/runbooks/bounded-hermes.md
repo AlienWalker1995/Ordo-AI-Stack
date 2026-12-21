@@ -11,7 +11,7 @@ socket. `ops-controller` serves it a guarded one on the `docker-guard` volume; t
 |---|---|---|
 | `run`, `build`, `compose`, `exec`, `cp`, `logs`, networks | `--privileged`, added capabilities (`NET_ADMIN` is allowed), devices (`/dev/net/tun` is allowed), host namespaces, `seccomp=unconfined` | Ask the operator |
 | Host folders under the code folder (`CODE_ROOT`, `/c/dev`) | Any other host path, `/opt/data` and `/tmp` included (they are not host folders) | `--mount type=volume,src=ordo_hermes-home,dst=/x,volume-subpath=...` |
-| `exec` in other containers | `exec`, `cp` and `export` in a container that can reach the host (it holds the Docker socket or is privileged) | Its API, or the ops tools |
+| `exec` in other containers | `exec`, `cp` and `export` in a container with a right a container of yours could not be created with (privileged, a host namespace, an added capability or device, a host folder outside the code folder) | Its API, or the ops tools |
 | A container pinned to another card with `CUDA_VISIBLE_DEVICES=<full uuid>` | Any other GPU container without a lease | Take a lease, then `--label ordo.lease=<lease id>`; no `--restart`. It is stopped when the lease ends, before the model returns |
 | Removing volumes it created | Removing any other volume; `volume prune`, `container prune` | Ask the operator |
 | Reading its own container's and `ops-controller`'s logs and settings | Changing or entering either | The operator, from the host |

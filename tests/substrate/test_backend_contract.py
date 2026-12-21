@@ -37,6 +37,7 @@ from contract_projects import (
     contract_containers,
     docker_available,
     parse_created,
+    remove_containers_started_outside_compose,
     remove_project,
     remove_stale_projects,
     stale_projects,
@@ -92,6 +93,17 @@ class FakeHarness:
     def attached(self, service: str) -> bool:
         return self.backend.network_attached(service)
 
+    def run_leased(self, lease: str) -> str:
+        name = f"{self.project}-leased-{lease}"
+        self.backend.lease_containers[name] = {"lease": lease, "state": "running"}
+        return name
+
+    def leases_on_engine(self) -> list[str]:
+        return [c["lease"] for c in self.backend.lease_containers.values()]
+
+    def leased_state(self, name: str) -> str:
+        return self.backend.lease_containers[name]["state"]
+
 
 class DockerHarness:
     kind = "docker"
@@ -119,6 +131,7 @@ class DockerHarness:
 
     def down(self) -> None:
         self.compose("down", "--volumes", "--remove-orphans", "--timeout", "1")
+        remove_containers_started_outside_compose(self.project)
 
     def container(self, service: str) -> str:
         return f"{self.project}-{service}-1"
@@ -133,6 +146,25 @@ class DockerHarness:
         proc = subprocess.run(["docker", "exec", self.container(service), "ls", "/sys/class/net"],
                               capture_output=True, text=True, timeout=30)
         return proc.returncode == 0 and "eth0" in proc.stdout.split()
+
+    def run_leased(self, lease: str) -> str:
+        """A container started outside compose, as the agent starts one under a lease. The project
+        label makes `down --remove-orphans` (and the killed-run cleanup) remove it."""
+        name = f"{self.project}-leased-{lease}"
+        subprocess.run(["docker", "run", "-d", "--init", "--name", name, "--label", f"ordo.lease={lease}",
+                        "--label", f"com.docker.compose.project={self.project}",
+                        "--label", "com.docker.compose.service=leased", "--label", "com.docker.compose.oneoff=False",
+                        BUSYBOX, "sleep", "86400"], check=True, capture_output=True, timeout=120)
+        return name
+
+    def leases_on_engine(self) -> list[str]:
+        proc = subprocess.run(["docker", "ps", "--filter", "label=ordo.lease", "--format", '{{.Label "ordo.lease"}}'],
+                              check=True, capture_output=True, text=True, timeout=30)
+        return proc.stdout.split()
+
+    def leased_state(self, name: str) -> str:
+        return subprocess.run(["docker", "inspect", "-f", "{{.State.Status}}", name],
+                              check=True, capture_output=True, text=True, timeout=30).stdout.strip()
 
 
 @pytest.fixture(scope="session")
@@ -545,6 +577,15 @@ def test_start_of_a_running_service_changes_nothing(unchanged):
     before = _container_id(unchanged.backend, "web")
     unchanged.backend.start("web")
     assert _state(unchanged.backend, "web") == "running" and _container_id(unchanged.backend, "web") == before
+
+
+def test_the_containers_of_ended_leases_are_stopped_and_the_others_kept(harness):
+    ended = harness.run_leased(f"{harness.project}-ended")
+    live = harness.run_leased(f"{harness.project}-live")
+    # Every other lease on the engine counts as running, so a real job on this machine is left alone.
+    running = [lease for lease in harness.leases_on_engine() if lease != f"{harness.project}-ended"]
+    harness.backend.stop_ended_lease_containers(running)
+    assert (harness.leased_state(ended), harness.leased_state(live)) == ("exited", "running")
 
 
 def test_a_project_qualified_name_acts_on_the_service(harness):

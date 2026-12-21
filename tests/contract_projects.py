@@ -81,6 +81,15 @@ def remove_project(project: str) -> None:
     """Take a contract project down by its compose labels (no compose file needed)."""
     subprocess.run(["docker", "compose", "-p", project, "down", "--volumes", "--remove-orphans", "--timeout", "1"],
                    capture_output=True, text=True, timeout=180)
+    remove_containers_started_outside_compose(project)
+
+
+def remove_containers_started_outside_compose(project: str) -> None:
+    """`compose down` leaves a container it did not create (`docker run` with the project's label)."""
+    listed = subprocess.run(["docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={project}"],
+                            capture_output=True, text=True, timeout=30)
+    if ids := listed.stdout.split():
+        subprocess.run(["docker", "rm", "-f", *ids], capture_output=True, text=True, timeout=60)
 
 
 def remove_stale_projects(max_age: timedelta = STALE_PROJECT_AGE) -> list[str]:

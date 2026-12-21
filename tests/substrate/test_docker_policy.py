@@ -140,9 +140,19 @@ def test_a_gpu_container_needs_a_running_lease():
     ({"Mounts": [{"Type": "bind", "Source": "C:\\"}]}, True),
     ({"Mounts": [{"Type": "bind", "Source": "/run/desktop/mnt/host/c/"}]}, True),
     ({"Mounts": [{"Type": "bind", "Source": "/run/desktop/mnt/host/c/dev/x"}], "HostConfig": {}}, False),
+    # Whatever a container could not be created with, it cannot be entered with either.
+    *[({"HostConfig": {mode: "host"}}, True)
+      for mode in ("NetworkMode", "PidMode", "IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode")],
+    ({"HostConfig": {"NetworkMode": "ordo_default", "CgroupnsMode": "private", "IpcMode": "private"}}, False),
+    ({"HostConfig": {"CapAdd": ["NET_ADMIN"], "Devices": [{"PathOnHost": "/dev/net/tun"}]}}, False),
+    ({"HostConfig": {"CapAdd": ["CAP_NET_BROADCAST"]}}, True),
+    ({"HostConfig": {"Devices": [{"PathOnHost": "/dev/kmsg"}]}}, True),
+    ({"Mounts": [{"Type": "bind", "Source": "/etc"}]}, True),
+    ({"Mounts": [{"Type": "bind", "Source": "/run/desktop/mnt/host/d/backups/key"}]}, True),
+    ({"Mounts": [{"Type": "volume", "Source": "/var/lib/docker/volumes/x/_data"}]}, False),
 ])
 def test_a_container_that_reaches_the_host_is_recognised(inspected, enters_host):
-    assert (policy.extra_rights(inspected) is not None) is enters_host
+    assert (policy.extra_rights(inspected, "/c/dev") is not None) is enters_host
 
 
 def test_a_memory_volume_is_allowed():

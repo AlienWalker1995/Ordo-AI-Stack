@@ -439,18 +439,21 @@ def is_protected(inspected: Mapping[str, Any], project: str) -> bool:
             and labels.get("com.docker.compose.service") in PROTECTED_SERVICES)
 
 
-def extra_rights(inspected: Mapping[str, Any]) -> str | None:
-    """What makes this container a way to the host, or None: whoever can enter it has the same."""
+def extra_rights(inspected: Mapping[str, Any], code_folder: str) -> str | None:
+    """What makes this container a way to the host, or None: whoever can enter it has the same. It is
+    judged by the create-time checks, so a container the agent could not create, it cannot enter."""
     host = inspected.get("HostConfig") or {}
     if host.get("Privileged"):
         return "it is privileged"
-    if any(host.get(key) == "host" for key in ("PidMode", "UsernsMode")):
-        return "it shares a host namespace"
-    added = {str(cap).upper().removeprefix("CAP_") for cap in host.get("CapAdd") or []}
-    if added & {"ALL", "SYS_ADMIN", "SYS_MODULE", "SYS_PTRACE", "SYS_RAWIO", "DAC_READ_SEARCH", "BPF"}:
-        return "it has added capabilities"
-    for mount in inspected.get("Mounts") or []:
-        source = host_folder(str(mount.get("Source") or ""))
-        if mount.get("Type") == "bind" and (re.fullmatch(r"/([A-Za-z])?", source) or re.search(r"docker[^/]*\.sock", source)):
-            return "it holds the Docker socket or the host's file system"
+    binds = [str(m.get("Source") or "") for m in inspected.get("Mounts") or [] if m.get("Type") == "bind"]
+    checks = [(_check_capabilities, host.get("CapAdd")),
+              (_check_devices, [{"pathonhost": d.get("PathOnHost")} for d in host.get("Devices") or []]),
+              *[(_check_namespace, host.get(mode)) for mode in
+                ("NetworkMode", "PidMode", "IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode")],
+              *[(lambda source, folder, _: subpath_of(source, folder), source) for source in binds]]
+    for check, value in checks:
+        try:
+            check(value, code_folder, lambda _name: None)   # sharing another container's namespace is judged at create
+        except Refused as refused:
+            return str(refused).split(". ", 1)[0]
     return None

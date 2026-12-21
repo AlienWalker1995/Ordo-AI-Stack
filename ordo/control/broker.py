@@ -424,6 +424,8 @@ class MockBackend:
         self.container_restart_calls: list[str] = []
         self.inspect_requests: list[str] = []
         self.inspect_result: dict | None = None
+        # Containers started outside compose under a lease (LEASE_LABEL): name -> {"lease", "state"}.
+        self.lease_containers: dict[str, dict[str, str]] = {}
         # project -> {container name: (row, raw inspect)}; see ordo/control/managed.py
         self.foreign: dict[str, dict[str, tuple[dict, dict]]] = {}
         self.foreign_log_requests: list[tuple[str, str, int, str | None]] = []
@@ -580,7 +582,9 @@ class MockBackend:
             self._halt(container)
 
     def stop_ended_lease_containers(self, running: list[str]) -> None:
-        pass
+        for container in self.lease_containers.values():
+            if container["lease"] not in running:
+                container["state"] = "exited"
 
     def restart(self, service: str) -> None:
         self.restarted.append(service)

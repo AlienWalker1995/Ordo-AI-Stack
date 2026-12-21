@@ -144,7 +144,7 @@ class DockerGuard:
             raise Refused(f"{shown} is your own container or the control plane, which the operator changes from the "
                           "host. You may inspect it and read its logs; use the ops tools for the stack.")
         if action in ("container.exec", "container.attach", "container.copy", "container.update"):
-            if why := policy.extra_rights(inspected):
+            if why := policy.extra_rights(inspected, self.code_folder):
                 raise Refused(f"{shown} can reach the host ({why}), so entering it is not available to you. "
                               "Use its own API, or ask the operator.")
         if action == "container.start" and policy.wants_gpu(inspected.get("HostConfig")):
@@ -200,7 +200,7 @@ class DockerGuard:
         policy.check_host_config(host_config, code_folder=self.code_folder, ordinary=names.append)
         for name in names:
             inspected = await self.inspect(name)
-            if policy.extra_rights(inspected) or policy.is_protected(inspected, self.project):
+            if policy.extra_rights(inspected, self.code_folder) or policy.is_protected(inspected, self.project):
                 raise Refused(f"{name[:100]} can reach the host or is protected, so a container cannot share its "
                               "namespaces or volumes")
 
