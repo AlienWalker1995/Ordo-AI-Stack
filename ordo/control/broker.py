@@ -834,6 +834,22 @@ START_CONFIRM_S = 10.0     # bound for confirming a started container is actuall
 RESTART_START_RETRY_BACKOFF_S = 5.0
 
 
+class DockerCommandFailed(subprocess.CalledProcessError):
+    """A docker command that exited non-zero, with docker's own reason in its message: callers report
+    str(e), and CalledProcessError's message stops at the exit status."""
+
+    def __str__(self) -> str:
+        return f"{super().__str__()} {(self.stderr or '').strip()}".rstrip()
+
+
+def _docker_output(argv: list[str]) -> str:
+    """stdout of a docker read; DockerCommandFailed when docker cannot answer."""
+    proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+    if proc.returncode != 0:
+        raise DockerCommandFailed(proc.returncode, argv, output=proc.stdout, stderr=proc.stderr)
+    return proc.stdout
+
+
 class ContainerLifecycleError(RuntimeError):
     """A stop/start cycle could not guarantee its end state: the container was still running
     after the exit-event-race bound, or it failed to come up after `docker start`. Carries the
@@ -883,12 +899,10 @@ class DockerBackend:
         this project. Uses the compose labels so the `-1` replica suffix is handled exactly. A docker
         that cannot answer raises: read as "no container", a stop would leave a model on the card."""
         service = self._guard(service)
-        proc = subprocess.run(
+        output = _docker_output(
             ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={self.project}",
-             "--filter", f"label=com.docker.compose.service={service}", "--format", "{{.Names}}"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=True,
-        )
-        names = [n for n in proc.stdout.splitlines() if n.strip()]
+             "--filter", f"label=com.docker.compose.service={service}", "--format", "{{.Names}}"])
+        names = [n for n in output.splitlines() if n.strip()]
         return names[0] if names else None
 
     @staticmethod
@@ -1088,15 +1102,13 @@ class DockerBackend:
     def _project_ps(self, project: str | None = None) -> list[dict]:  # pragma: no cover - needs real docker
         """Every container of a compose project (this one by default) as {service, name, state,
         status, image}."""
-        proc = subprocess.run(
+        output = _docker_output(
             ["docker", "ps", "-a", "--no-trunc",
              "--filter", f"label=com.docker.compose.project={project or self.project}",
              "--format",
-             "{{.Label \"com.docker.compose.service\"}}\t{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t{{.ID}}"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=True,
-        )
+             "{{.Label \"com.docker.compose.service\"}}\t{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t{{.ID}}"])
         rows = []
-        for line in proc.stdout.splitlines():
+        for line in output.splitlines():
             parts = line.split("\t")
             if len(parts) == 6 and parts[0]:
                 rows.append({"service": parts[0], "name": parts[1], "state": parts[2], "status": parts[3],
@@ -1194,11 +1206,8 @@ class DockerBackend:
         Harmonising either of these is a dashboard-facing change and belongs in its own slice, not
         smuggled into a port whose whole promise is that nothing user-facing moves.
         """
-        proc = subprocess.run(
-            ["docker", "ps", "-a", "--format", self.CONTAINER_PS_FORMAT],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=True,
-        )
-        return [row for line in proc.stdout.splitlines() if (row := self.container_row(line))]
+        output = _docker_output(["docker", "ps", "-a", "--format", self.CONTAINER_PS_FORMAT])
+        return [row for line in output.splitlines() if (row := self.container_row(line))]
 
     # `docker ps` columns for list_containers, in the order container_row reads them.
     CONTAINER_PS_FORMAT = ("{{.Names}}\t{{.State}}\t{{.Image}}\t{{.Label \"com.docker.compose.project\"}}"
@@ -1773,7 +1782,12 @@ class Broker:
         try:
             expired = self.scheduler.sweep_expired_leases()
             for job_id in expired:
-                self.backend.stop(job_id)  # best-effort: ensure the stranded job's container is down
+                try:
+                    self.backend.stop(job_id)  # best-effort: ensure the stranded job's container is down
+                except (subprocess.SubprocessError, ContainerLifecycleError, OSError) as e:
+                    # The job is already ended in the books: one stop that fails must not skip the
+                    # other expired jobs, their history records, the reconcile or the save.
+                    logger.error("sweep: could not stop %s's container (%s)", job_id, e)
                 if self.history:
                     self.history.ended(job_id, "swept")
             changed = self.reconcile()

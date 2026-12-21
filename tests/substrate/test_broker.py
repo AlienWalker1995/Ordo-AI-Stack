@@ -475,7 +475,7 @@ def docker_that_fails(monkeypatch):
     lambda backend: backend.list_containers(),
 ])
 def test_a_failed_docker_lookup_is_an_error_and_not_an_empty_answer(docker_that_fails, call):
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(subprocess.CalledProcessError, match="the engine is busy"):   # says why
         call(docker_that_fails)
 
 
@@ -490,3 +490,23 @@ def test_a_failed_listing_never_confirms_that_an_evicted_model_stopped(docker_th
     with pytest.raises(subprocess.CalledProcessError):
         broker.enforce_evictions()
     assert confirmed == []
+
+
+def test_a_failed_stop_in_the_sweep_still_stops_and_records_the_other_expired_leases(tmp_path):
+    from ordo.control.lease_history import LeaseHistory
+
+    class FirstStopFails(MockBackend):
+        def stop(self, service):
+            if service == "first":
+                raise subprocess.CalledProcessError(1, ["docker", "ps"], stderr="the engine is busy")
+            super().stop(service)
+
+    hist = LeaseHistory(tmp_path / "h.jsonl", now_fn=lambda: 42.0)
+    sched = Scheduler(32)
+    b = Broker(sched, FirstStopFails(), history=hist)
+    b.request(Job("first", 10, "media"))
+    b.request(Job("second", 10, "media"))
+    sched.tick(4000)
+    assert sorted(b.sweep_leases()) == ["first", "second"]
+    assert "second" in b.backend.stopped
+    assert sorted(r["id"] for r in hist.tail() if r["outcome"] == "swept") == ["first", "second"]
