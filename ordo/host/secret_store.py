@@ -67,7 +67,7 @@ ISSUED_ELSEWHERE: dict[str, str] = {
 # sign-in token) can be rotated by name.
 INTERNAL_ROTATION: tuple[str, ...] = (
     "LITELLM_MASTER_KEY", "LITELLM_DB_PASSWORD", "OPS_CONTROLLER_TOKEN", "OPS_CONTROLLER_TOKEN_HERMES",
-    "THROUGHPUT_RECORD_TOKEN",
+    "THROUGHPUT_RECORD_TOKEN", "ORCHESTRATION_MCP_TOKEN",
     "OAUTH2_PROXY_COOKIE_SECRET", "HERMES_API_SERVER_KEY",
     "LANGFUSE_DB_PASSWORD", "LANGFUSE_CLICKHOUSE_PASSWORD", "LANGFUSE_REDIS_AUTH",
     "LANGFUSE_MINIO_SECRET", "LANGFUSE_NEXTAUTH_SECRET",
@@ -118,6 +118,8 @@ SECRET_GENERATORS: dict[str, Any] = {
     # Hermes' own ops-controller token: the `hermes` principal, a route allowlist
     # (ordo/control/principals.py). Rotatable (`ordo secrets rotate --internal`).
     "OPS_CONTROLLER_TOKEN_HERMES": lambda: _secrets.token_urlsafe(32),
+    # What the model gateway presents to the orchestration MCP server (services/orchestration).
+    "ORCHESTRATION_MCP_TOKEN": lambda: _secrets.token_urlsafe(32),
     # The local operator's dashboard sign-in while the edge is off (services/dashboard/dashboard.yaml).
     "DASHBOARD_LOCAL_LOGIN_TOKEN": lambda: _secrets.token_urlsafe(32),
     "OAUTH2_PROXY_COOKIE_SECRET": _cookie_secret,
