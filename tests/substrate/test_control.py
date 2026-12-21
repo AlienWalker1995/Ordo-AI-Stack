@@ -119,11 +119,37 @@ def test_a_lease_id_cannot_name_a_service(tmp_path):
         code, body = cp.route("POST", route, {"id": "caddy", "vram_gb": 0})
         assert code == 400 and "service" in body["error"], route
     assert cp.broker.backend.stopped == [] and cp.broker.backend.started == []
+    # The backend drops the project prefix (and a replica number), so these name the same service.
+    for alias in ("ordo-caddy", "ordo-caddy-1"):
+        for route in ("/jobs", "/jobs/complete"):
+            assert cp.route("POST", route, {"id": alias, "vram_gb": 0})[0] == 400, (alias, route)
+    # A name docker would read as an option is no service name and no lease id.
+    assert cp.route("POST", "/jobs", {"id": "--force", "vram_gb": 0})[0] == 400
+    assert cp.broker.backend.stopped == [] and cp.broker.backend.started == []
     # The id is read the same way by every lease route: padded, it still names the service, and an
     # empty one is refused (it was admitted, and no route could release it).
     assert cp.route("POST", "/jobs", {"id": " caddy ", "vram_gb": 0})[0] == 400
     assert cp.route("POST", "/jobs", {"id": "  ", "vram_gb": 0})[0] == 400
     assert cp.route("GET", "/status")[1]["gpu"]["running"] == []
+
+
+def test_an_evicted_resident_is_refused_by_its_container_name_too(tmp_path):
+    """The backend accepts `<project>-<service>-<n>`; the lease check compared only the bare name,
+    so the container's name started the evicted engine beside the render."""
+    cp, _ = _cp(tmp_path)
+    cp.broker.backend.compose_doc = {"services": {"inference-engine-gpu": {}}}
+    cp.broker.scheduler.cache_idle("inference-engine-gpu", 25)
+    assert cp.route("POST", "/jobs", {"id": "render", "vram_gb": 30})[0] == 200
+    cp.broker.backend.started.clear()
+    confirm = {"confirm": True}
+    for name in ("inference-engine-gpu", "ordo-inference-engine-gpu", "ordo-inference-engine-gpu-1"):
+        for verb in (cp.service_start, cp.service_restart, cp.service_recreate):
+            assert verb(name, confirm).get("lease_holders") == ["render"], (name, verb)
+        assert cp.lifecycle.compose_up({**confirm, "service": name}).get("lease_holders") == ["render"], name
+    assert cp.broker.backend.started == [] and cp.broker.backend.compose_up_calls == []
+    # An option is no service: it must not reach `docker compose up`.
+    assert "error" in cp.lifecycle.compose_up({**confirm, "service": "--force-recreate"})
+    assert cp.broker.backend.compose_up_calls == []
 
 
 def test_a_lease_named_for_an_on_demand_service_starts_it(tmp_path):

@@ -19,7 +19,7 @@ import yaml
 from ..render import gpu_live
 from ..render.served_models import models_by_gpu, served_models
 from ..render.stack import on_demand_services
-from .broker import Broker
+from .broker import Broker, compose_service_name
 from .responses import error
 from .scheduler import Job, Scheduler
 
@@ -62,7 +62,12 @@ class LeaseJobs:
             compose = self.broker.backend.rendered_compose()
         except (OSError, yaml.YAMLError) as e:
             return error(503, f"cannot read the rendered compose to check the lease id: {e}")
-        if job_id in (compose.get("services") or {}) and job_id not in on_demand_services(compose):
+        try:
+            # The name the backend would act on: it also accepts `<project>-<service>[-<n>]`.
+            service = compose_service_name(self.broker.backend.project, job_id)
+        except ValueError as e:
+            return error(400, str(e))
+        if service in (compose.get("services") or {}) and job_id not in on_demand_services(compose):
             return error(400, f"a lease id cannot name a service ({job_id!r})")
         return None
 
