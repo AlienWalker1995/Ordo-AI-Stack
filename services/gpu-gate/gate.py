@@ -95,6 +95,7 @@ from typing import Any
 
 import aiohttp
 from aiohttp import web
+from yarl import URL
 
 from secret_env import read_secret
 
@@ -533,10 +534,12 @@ class Residency:
 
 # --- proxy ----------------------------------------------------------------------------------
 
-def _is_submit(cfg: Config, request: web.Request) -> bool:
-    if request.method.upper() not in cfg.submit_methods:
+def _is_submit(cfg: Config, method: str, target: URL) -> bool:
+    """Judged on the URL that is forwarded, never on the caller's spelling: building it resolves
+    `..` segments, so `/x/../prompt` is the submission the upstream will see."""
+    if method.upper() not in cfg.submit_methods:
         return False
-    path = request.path.rstrip("/") or "/"
+    path = target.path.rstrip("/") or "/"
     return any(path == p.rstrip("/") or path == p for p in cfg.submit_paths)
 
 
@@ -628,13 +631,14 @@ def make_app(cfg: Config) -> web.Application:
     async def handler(request: web.Request) -> web.StreamResponse:
         residency = request.app[RESIDENCY]
         session = request.app[SESSION]
-        target = cfg.upstream + request.rel_url.raw_path
+        url = cfg.upstream + request.rel_url.raw_path
         if request.rel_url.raw_query_string:
-            target += "?" + request.rel_url.raw_query_string
+            url += "?" + request.rel_url.raw_query_string
+        target = URL(url)
 
         # THE GATE. Residency is taken BEFORE the submission is forwarded, so the upstream never
         # begins GPU work on a card it has not been granted. Everything else is a plain proxy.
-        if _is_submit(cfg, request):
+        if _is_submit(cfg, request.method, target):
             try:
                 await residency.acquire(reason=f"{request.method} {request.path}")
             except LeaseDenied as e:
@@ -642,7 +646,7 @@ def make_app(cfg: Config) -> web.Application:
                 return _denied_response(e)
 
         if request.headers.get("Upgrade", "").lower() == "websocket":
-            return await _proxy_ws(request, target.replace("http", "ws", 1), session)
+            return await _proxy_ws(request, str(target).replace("http", "ws", 1), session)
 
         headers = {k: v for k, v in request.headers.items()
                    if k.lower() not in HOP_BY_HOP and k.lower() != "host"}

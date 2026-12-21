@@ -1,0 +1,1 @@
+- **The GPU gate decides on the path it forwards.** It compared the caller's spelling of the path with the submit paths, while the HTTP client resolves `..` segments before it sends, so a submission could reach the upstream without a lease. Both now use the one resolved URL.
