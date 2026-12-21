@@ -16,8 +16,7 @@ from typing import Any
 
 from ..render.stack import lifecycle_group
 from . import logs
-from .broker import (SELF_REFERENTIAL_SERVICES, Broker, NoContainer, SelfReferentialService,
-                     lifecycle_service_name)
+from .broker import SELF_REFERENTIAL_SERVICES, Broker, NoContainer, SelfReferentialService, lifecycle_service_name
 from .responses import CONFIRM_REQUIRED, confirmed, error
 from .scheduler import Scheduler
 
