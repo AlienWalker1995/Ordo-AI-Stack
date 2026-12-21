@@ -22,7 +22,6 @@ Short reference for the env vars, MCP config, and compute overrides you'll touch
 | `DEFAULT_MODEL` | `local-chat` | Canonical model alias used by Open WebUI, Hermes, and LiteLLM |
 | `OPS_CONTROLLER_TOKEN` | *(empty)* | Bearer token the dashboard, Hermes' `OpsClient` and `comfyui-mcp` send to `ops-controller` (and `mcp-orchestration` sends to the dashboard's protected routes); each refuses to call it while the value is empty (`ordo init` generates one). Set as a secret in `out/secrets.env` |
 | `HF_TOKEN` | *(empty)* | Hugging Face token for gated model downloads; set as a secret in `out/secrets.env` |
-| `GITHUB_PERSONAL_ACCESS_TOKEN` | *(empty)* | GitHub token passed to `comfyui` as `GITHUB_TOKEN` for ComfyUI-Manager custom-node fetches; optional; set as a secret in `out/secrets.env` |
 | `LOCAL_INPUT_COST_PER_TOKEN` | `0` | Electricity-derived $/token for local model prompt input, computed by the render engine from `ordo.yaml`'s `cost:` block (see [Local Model Cost](#local-model-cost) below): never hand-set |
 | `LOCAL_OUTPUT_COST_PER_TOKEN` | `0` | Electricity-derived $/token for local model output, same source as above |
 
