@@ -579,9 +579,10 @@ def run_once(host: Host, *, out: Path, now: float | None = None) -> int:
     state_path = deploy_dir / "state.json"
     try:
         state = State.load(state_path)
-    except ValueError as e:
-        # A damaged file (a power loss mid-write) would crash every pass. Set it aside and start
-        # clean: the next deploy is a full apply, which changes nothing that is already current.
+    except (ValueError, OSError) as e:
+        # A damaged file (a power loss mid-write), or one that cannot be read at all, would crash
+        # every pass. Set it aside and start clean: the next deploy is a full apply, which changes
+        # nothing that is already current.
         aside = state_path.with_name(f"{state_path.name}.unreadable-{int(now)}")
         os.replace(state_path, aside)
         state = State()

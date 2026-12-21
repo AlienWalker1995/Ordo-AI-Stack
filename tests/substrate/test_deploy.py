@@ -1065,6 +1065,20 @@ def test_a_damaged_state_file_is_set_aside_and_reported(tmp_path):
     assert state(tmp_path)["updated_at"]
 
 
+def test_an_unreadable_state_file_is_set_aside_and_reported(tmp_path):
+    """An unreadable state file raises OSError, not ValueError: every pass must still set it
+    aside and start clean, like the damaged-file cases above."""
+    host = FakeHost()
+    deploy.run_once(host, out=tmp_path, now=T0)
+    path = tmp_path / "deploy" / "state.json"
+    path.unlink()
+    path.mkdir()                                        # a directory is unreadable even for root
+    assert deploy.run_once(host, out=tmp_path, now=T0 + 60) == 0
+    assert any("state file" in note for note in host.notes)
+    assert list(path.parent.glob("state.json.unreadable-*"))
+    assert state(tmp_path)["updated_at"]
+
+
 def test_a_newer_commit_is_drained_for_after_a_drain_was_given_up(tmp_path):
     host = _busy_host()
     deploy.run_once(host, out=tmp_path, now=T0)
