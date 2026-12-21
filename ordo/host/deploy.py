@@ -212,6 +212,7 @@ class State:
     # (it is not drained for again; a newer commit is).
     drain_since: float = 0.0
     drain_abandoned: str = ""
+    drain_target: str = ""          # the commit the running drain was started for
     drain_reclaimed: bool = False   # this drain already reclaimed the running kanban tasks
     # Since when the stack has been behind origin/main with a deploy waiting: unlike waiting_since, a
     # newer commit does not restart it, so steady merges cannot postpone the drain forever.
@@ -236,6 +237,8 @@ class State:
             doc = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return cls()
+        if not isinstance(doc, dict):
+            raise ValueError("the state file does not hold a JSON object")
         fields = {field.name for field in dataclasses.fields(cls)}
         return cls(**{key: value for key, value in doc.items() if key in fields})
 
@@ -243,7 +246,10 @@ class State:
         self.updated_at = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(dataclasses.asdict(self), indent=2) + "\n", encoding="utf-8")
+        with tmp.open("w", encoding="utf-8") as f:
+            f.write(json.dumps(dataclasses.asdict(self), indent=2) + "\n")
+            f.flush()
+            os.fsync(f.fileno())   # a power loss must not leave an empty file behind the rename
         os.replace(tmp, path)
 
 
@@ -449,11 +455,12 @@ def _drain(host: Host, state: State, state_path: Path, target: str, reason: str,
                 return _reclaim_kanban(host, state, state_path, target, reason)
             return f"{reason}; draining since {_clock(state.drain_since)}: new work is paused until the deploy runs"
         _release_drain(host, state, state_path)
-        state.drain_abandoned = target
-        state.save(state_path)
-        _report(host, f"Deploy of `{short(target)}` gave up draining the agent after "
-                      f"{DRAIN_MAX_SECONDS // 60} min ({reason}); new work is resumed and the deploy waits "
-                      f"for an idle agent.")
+        if not state.drain_since:   # lifted: a failed lift keeps the drain recorded, retried next pass
+            state.drain_abandoned = target
+            state.save(state_path)
+            _report(host, f"Deploy of `{short(target)}` gave up draining the agent after "
+                          f"{DRAIN_MAX_SECONDS // 60} min ({reason}); new work is resumed and the deploy waits "
+                          f"for an idle agent.")
         return reason
     waited = now - state.behind_since if state.behind_since else 0.0
     if not agent_only or waited < DRAIN_AFTER_SECONDS or state.drain_abandoned == target:
@@ -467,6 +474,7 @@ def _drain(host: Host, state: State, state_path: Path, target: str, reason: str,
     except GateUnknown as e:
         return f"{reason}; the agent could not be paused for a drain: {e}"
     state.drain_since = now
+    state.drain_target = target
     state.save(state_path)
     _report(host, f"Deploy of `{short(target)}` has waited {int(waited // 60)} min on a busy agent: new cron, "
                   f"kanban and chat work is paused until in-flight work finishes and the deploy runs.")
@@ -570,11 +578,40 @@ def run_once(host: Host, *, out: Path, now: float | None = None) -> int:
     now = time.time() if now is None else now
     deploy_dir = out / "deploy"
     state_path = deploy_dir / "state.json"
-    state = State.load(state_path)
+    try:
+        state = State.load(state_path)
+    except (ValueError, OSError) as e:
+        # A damaged file (a power loss mid-write), or one that cannot be read at all, would crash
+        # every pass. Set it aside and start clean: the next deploy is a full apply, which changes
+        # nothing that is already current.
+        aside = state_path.with_name(f"{state_path.name}.unreadable-{int(now)}")
+        os.replace(state_path, aside)
+        state = State()
+        state.save(state_path)
+        # The lost state may have recorded a drain: its pause would hold the agent's new work for good.
+        try:
+            paused = host.agent_pause()
+            lifted = paused is not None and paused.startswith(DRAIN_REASON)
+            if lifted:
+                host.resume_agent()
+            pause_note = " A drain's pause on the agent was lifted." if lifted else ""
+        except GateUnknown as unknown:   # not `e`: leaving this block would unbind the error reported below
+            pause_note = f" The agent's pause could not be checked ({unknown}): run `hermes resume` if it is paused."
+        _report(host, f"Deploy: the state file was unreadable ({e}) and was set aside as `{aside.name}`. "
+                      f"Deploys continue from a clean state.{pause_note}")
 
     try:
         target = host.fetch()
     except GateUnknown as e:
+        if state.drain_since and now - state.drain_since >= DRAIN_MAX_SECONDS:
+            _release_drain(host, state, state_path)   # the drain's time cap holds through an outage too
+            if not state.drain_since:                 # lifted: as in _drain, not retried for that commit
+                state.drain_abandoned = state.drain_target
+                state.save(state_path)
+                named = f" of `{short(state.drain_target)}`" if state.drain_target else ""
+                _report(host, f"Deploy{named} gave up draining the agent after "
+                              f"{DRAIN_MAX_SECONDS // 60} min (origin/{BRANCH} could not be fetched: {e}); "
+                              f"new work is resumed.")
         return _wait(host, state, state_path, UNFETCHED, f"origin/{BRANCH} could not be fetched: {e}", now)
     if target in (state.deployed, state.failed):
         _release_drain(host, state, state_path)
@@ -911,7 +948,8 @@ class RealHost:
     def agent_pause(self) -> str | None:
         container = self._agent_container()
         if container is None:
-            return None
+            # Not "not paused": the pause file lives in the agent's volume and outlasts the container.
+            raise GateUnknown("the agent container is not running")
         proc = self._docker(["exec", container, "python3", "-c", _AGENT_PAUSE_SCRIPT])
         try:
             report = json.loads(proc.stdout)

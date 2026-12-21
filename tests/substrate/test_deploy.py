@@ -990,6 +990,144 @@ def test_a_drain_that_takes_too_long_is_given_up_and_not_retried_for_that_commit
     assert host.calls == ["pause", "resume"]
 
 
+def test_a_give_up_at_the_cap_is_recorded_once_the_drain_is_really_lifted(tmp_path):
+    """The agent container is down when the drain hits its cap: recording the give-up and reporting
+    "new work is resumed" before the pause can actually be lifted made every later pass repeat the
+    false report until the lift succeeded."""
+    host = _busy_host()
+    deploy.run_once(host, out=tmp_path, now=T0)
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT)
+    assert host.paused is not None
+
+    def container_down() -> str | None:
+        raise deploy.GateUnknown("the agent container is not running")
+
+    reader, host.agent_pause = host.agent_pause, container_down
+    cap = DRAIN_AT + deploy.DRAIN_MAX_SECONDS
+    deploy.run_once(host, out=tmp_path, now=cap)
+    assert state(tmp_path)["drain_since"] == DRAIN_AT   # the lift failed: nothing was given up
+    assert state(tmp_path)["drain_abandoned"] == ""
+    assert not any("gave up draining" in note for note in host.notes)
+
+    host.agent_pause = reader                          # the container is back: the lift works
+    deploy.run_once(host, out=tmp_path, now=cap + 120)
+    assert host.paused is None and state(tmp_path)["drain_since"] == 0.0
+    assert state(tmp_path)["drain_abandoned"] == NEW
+    assert host.calls == ["pause", "resume"]
+    assert sum("gave up draining" in note for note in host.notes) == 1
+    deploy.run_once(host, out=tmp_path, now=cap + 240)  # a later pass does not repeat it
+    assert sum("gave up draining" in note for note in host.notes) == 1
+
+
+def test_a_drain_is_given_up_on_time_while_the_remote_cannot_be_fetched(tmp_path):
+    """The fetch runs before the drain's clock is read, so an outage kept the agent paused for as
+    long as it lasted."""
+    host = _busy_host()
+    deploy.run_once(host, out=tmp_path, now=T0)
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT)
+    assert host.paused is not None
+
+    def unreachable() -> str:
+        raise deploy.GateUnknown("could not resolve host")
+
+    host.fetch = unreachable
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT + deploy.DRAIN_MAX_SECONDS)
+    assert host.paused is None and state(tmp_path)["drain_since"] == 0.0
+    assert state(tmp_path)["drain_abandoned"] == NEW   # recorded at drain start, marked here
+    assert any("gave up draining" in note for note in host.notes)
+    del host.fetch                                    # the remote is back, the agent still busy:
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT + deploy.DRAIN_MAX_SECONDS + 120)
+    assert host.paused is None, "the same commit was drained for a second time"
+
+
+def test_a_drain_given_up_in_an_outage_reports_without_a_commit_when_state_recorded_none(tmp_path):
+    """A state file from before the drain target was recorded holds a drain but no target: the
+    outage release still lifts and reports, without naming a commit."""
+    host = _busy_host()
+    deploy.run_once(host, out=tmp_path, now=T0)
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT)
+    assert host.paused is not None
+    (tmp_path / "deploy" / "state.json").write_text(
+        json.dumps({"drain_since": DRAIN_AT}), encoding="utf-8")   # old-format state
+
+    def unreachable() -> str:
+        raise deploy.GateUnknown("could not resolve host")
+
+    host.fetch = unreachable
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT + deploy.DRAIN_MAX_SECONDS)
+    assert host.paused is None and state(tmp_path)["drain_since"] == 0.0
+    assert any("gave up draining" in note and "``" not in note for note in host.notes)
+
+
+def test_a_drain_stays_recorded_while_the_agent_container_is_down(tmp_path):
+    """With no agent container the pause cannot be read. Reading that as "not paused" forgot the
+    drain, and the pause file was still there when the agent came back: paused for good."""
+    host = _busy_host()
+    deploy.run_once(host, out=tmp_path, now=T0)
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT)
+    drain_since = state(tmp_path)["drain_since"]
+
+    def container_down() -> str | None:
+        raise deploy.GateUnknown("the agent container is not running")
+
+    reader, host.agent_pause = host.agent_pause, container_down
+    host.target = OLD   # nothing left to deploy: the drain is released
+    saved = state(tmp_path)
+    saved["deployed"] = OLD
+    (tmp_path / "deploy" / "state.json").write_text(json.dumps(saved), encoding="utf-8")
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT + 120)
+    assert state(tmp_path)["drain_since"] == drain_since
+    host.agent_pause = reader
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT + 240)
+    assert host.paused is None and state(tmp_path)["drain_since"] == 0.0
+
+
+def test_the_real_host_cannot_read_the_pause_of_an_agent_that_is_down(monkeypatch):
+    host = _probe_host(monkeypatch, "", container=None)
+    with pytest.raises(deploy.GateUnknown):
+        host.agent_pause()
+
+
+def test_a_damaged_state_file_is_set_aside_and_reported(tmp_path):
+    """A power loss can leave the state file empty. Every pass then crashed on it, with nothing
+    sent to the operator."""
+    host = FakeHost()
+    deploy.run_once(host, out=tmp_path, now=T0)
+    path = tmp_path / "deploy" / "state.json"
+    path.write_text("", encoding="utf-8")
+    host.paused = f"{deploy.DRAIN_REASON} for {NEW[:12]}"   # the lost state had a drain running
+    assert deploy.run_once(host, out=tmp_path, now=T0 + 120) == 0
+    assert host.paused is None, "the drain's pause outlived the state that recorded it"
+    assert any("state file" in note for note in host.notes)
+    assert list(path.parent.glob("state.json.unreadable-*"))
+    assert state(tmp_path)["updated_at"]
+    def container_down() -> str | None:
+        raise deploy.GateUnknown("the agent container is not running")
+
+    host.agent_pause = container_down                    # damaged while the agent is down:
+    path.write_text("", encoding="utf-8")                # still set aside and reported
+    assert deploy.run_once(host, out=tmp_path, now=T0 + 180) == 0
+    assert any("could not be checked" in note and "hermes resume" in note for note in host.notes)
+    del host.agent_pause
+    path.write_text("null", encoding="utf-8")            # valid JSON that is not a state
+    assert deploy.run_once(host, out=tmp_path, now=T0 + 240) == 0
+    assert state(tmp_path)["updated_at"]
+
+
+def test_an_unreadable_state_file_is_set_aside_and_reported(tmp_path):
+    """An unreadable state file raises OSError, not ValueError: every pass must still set it
+    aside and start clean, like the damaged-file cases above."""
+    host = FakeHost()
+    deploy.run_once(host, out=tmp_path, now=T0)
+    path = tmp_path / "deploy" / "state.json"
+    path.unlink()
+    path.mkdir()                                        # a directory is unreadable even for root
+    assert deploy.run_once(host, out=tmp_path, now=T0 + 60) == 0
+    assert any("state file" in note for note in host.notes)
+    assert list(path.parent.glob("state.json.unreadable-*"))
+    assert state(tmp_path)["updated_at"]
+
+
 def test_a_newer_commit_is_drained_for_after_a_drain_was_given_up(tmp_path):
     host = _busy_host()
     deploy.run_once(host, out=tmp_path, now=T0)
