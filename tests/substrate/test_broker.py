@@ -313,6 +313,39 @@ def test_a_swap_that_changes_nothing_touches_no_container():
     assert b.backend.stopped == [] and b.backend.started == [] and b.backend.compose_up_calls == []
 
 
+def test_an_evicted_resident_is_reported_as_stopping_until_its_stop_is_confirmed():
+    """The job is marked running before `docker stop` of the resident returns. The gate reads
+    `stopping_residents` and does not forward work while a resident may still be on the card."""
+    b = _broker_with_two_chat_models()
+    seen_during_the_stop = []
+    real_stop = b.backend.stop
+
+    def failing_stop(service):
+        seen_during_the_stop.append(b.scheduler.status()["stopping_residents"])
+        raise RuntimeError("docker is not answering")
+
+    b.backend.stop = failing_stop
+    try:
+        b.request(Job("gate-comfyui", 31.8, "media"))
+    except RuntimeError:
+        pass
+    assert seen_during_the_stop == [[FAST]]
+    status = b.scheduler.status()
+    assert [job["id"] for job in status["running"]] == ["gate-comfyui"]
+    assert status["stopping_residents"] == [FAST]             # the stop failed: it may still be loaded
+
+    b.backend.stop = real_stop
+    b.backend.list_services = lambda: {"services": [{"id": FAST, "state": "running"}]}
+    assert b.enforce_evictions() == [FAST]                    # the guard stops it,
+    assert b.scheduler.status()["stopping_residents"] == []   # and that confirms it
+
+
+def test_a_stop_that_returns_confirms_the_eviction():
+    b = _broker_with_two_chat_models()
+    b.request(Job("gate-comfyui", 31.8, "media"))
+    assert b.backend.stopped == [FAST] and b.scheduler.status()["stopping_residents"] == []
+
+
 def test_a_render_restores_the_smart_model_when_it_had_the_slot():
     b = _broker_with_two_chat_models()
     b.swap_residents(SMART, FAST)
