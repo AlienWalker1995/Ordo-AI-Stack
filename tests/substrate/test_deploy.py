@@ -990,6 +990,35 @@ def test_a_drain_that_takes_too_long_is_given_up_and_not_retried_for_that_commit
     assert host.calls == ["pause", "resume"]
 
 
+def test_a_give_up_at_the_cap_is_recorded_once_the_drain_is_really_lifted(tmp_path):
+    """The agent container is down when the drain hits its cap: recording the give-up and reporting
+    "new work is resumed" before the pause can actually be lifted made every later pass repeat the
+    false report until the lift succeeded."""
+    host = _busy_host()
+    deploy.run_once(host, out=tmp_path, now=T0)
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT)
+    assert host.paused is not None
+
+    def container_down() -> str | None:
+        raise deploy.GateUnknown("the agent container is not running")
+
+    reader, host.agent_pause = host.agent_pause, container_down
+    cap = DRAIN_AT + deploy.DRAIN_MAX_SECONDS
+    deploy.run_once(host, out=tmp_path, now=cap)
+    assert state(tmp_path)["drain_since"] == DRAIN_AT   # the lift failed: nothing was given up
+    assert state(tmp_path)["drain_abandoned"] == ""
+    assert not any("gave up draining" in note for note in host.notes)
+
+    host.agent_pause = reader                          # the container is back: the lift works
+    deploy.run_once(host, out=tmp_path, now=cap + 120)
+    assert host.paused is None and state(tmp_path)["drain_since"] == 0.0
+    assert state(tmp_path)["drain_abandoned"] == NEW
+    assert host.calls == ["pause", "resume"]
+    assert sum("gave up draining" in note for note in host.notes) == 1
+    deploy.run_once(host, out=tmp_path, now=cap + 240)  # a later pass does not repeat it
+    assert sum("gave up draining" in note for note in host.notes) == 1
+
+
 def test_a_drain_is_given_up_on_time_while_the_remote_cannot_be_fetched(tmp_path):
     """The fetch runs before the drain's clock is read, so an outage kept the agent paused for as
     long as it lasted."""

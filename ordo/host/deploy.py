@@ -455,11 +455,12 @@ def _drain(host: Host, state: State, state_path: Path, target: str, reason: str,
                 return _reclaim_kanban(host, state, state_path, target, reason)
             return f"{reason}; draining since {_clock(state.drain_since)}: new work is paused until the deploy runs"
         _release_drain(host, state, state_path)
-        state.drain_abandoned = target
-        state.save(state_path)
-        _report(host, f"Deploy of `{short(target)}` gave up draining the agent after "
-                      f"{DRAIN_MAX_SECONDS // 60} min ({reason}); new work is resumed and the deploy waits "
-                      f"for an idle agent.")
+        if not state.drain_since:   # lifted: a failed lift keeps the drain recorded, retried next pass
+            state.drain_abandoned = target
+            state.save(state_path)
+            _report(host, f"Deploy of `{short(target)}` gave up draining the agent after "
+                          f"{DRAIN_MAX_SECONDS // 60} min ({reason}); new work is resumed and the deploy waits "
+                          f"for an idle agent.")
         return reason
     waited = now - state.behind_since if state.behind_since else 0.0
     if not agent_only or waited < DRAIN_AFTER_SECONDS or state.drain_abandoned == target:
