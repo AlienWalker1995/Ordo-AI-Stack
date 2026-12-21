@@ -135,15 +135,15 @@ def get_workflow_version(
 def promote_workflow_version(data_dir: Path, workflow_id: str, version: int) -> bool:
     with _connect(data_dir) as conn:
         now = _now_iso()
-        # Demote any previously promoted versions for this workflow
-        conn.execute(
-            "UPDATE workflow_versions SET promoted_at=NULL WHERE workflow_id=? AND promoted_at IS NOT NULL",
-            (workflow_id,),
-        )
         result = conn.execute(
             "UPDATE workflow_versions SET promoted_at=? WHERE workflow_id=? AND version=?",
             (now, workflow_id, version),
         )
+        if result.rowcount > 0:  # a version that does not exist must not demote the promoted one
+            conn.execute(
+                "UPDATE workflow_versions SET promoted_at=NULL WHERE workflow_id=? AND version!=?",
+                (workflow_id, version),
+            )
         conn.commit()
     return result.rowcount > 0
 
