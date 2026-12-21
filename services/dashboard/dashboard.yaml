@@ -39,7 +39,7 @@ healthcheck:
   start_period: 30s
 # Secrets it reads, each a file under /run/secrets read with secret_env.read_secret: the control-plane
 # token (sent to ops-controller, and accepted from internal callers on the dashboard's protected
-# routes), the throughput token it checks on /api/throughput/record (must match model-gateway's),
+# routes), the throughput token it checks on /api/work/events (must match model-gateway's),
 # and the LiteLLM master key under MODEL_GATEWAY_API_KEY, the name the code reads.
 secret_files:
   - OPS_CONTROLLER_TOKEN
@@ -62,7 +62,7 @@ environment:
   QDRANT_URL: http://qdrant:6333
   # On-disk model dir (mounted below): the Models page scans GGUF_MODELS_DIR.
   GGUF_MODELS_DIR: /gguf-models
-  # Dashboard state (orchestration jobs, throughput samples) — staged V2 data tree.
+  # Dashboard state (workflow versions, dismissed attention items): staged V2 data tree.
   # V1 defaults DASHBOARD_DATA_PATH to ./data/dashboard under /app (not writable by appuser); pin it
   # to the mounted /data/dashboard so startup mkdir succeeds.
   DASHBOARD_DATA_PATH: /data/dashboard

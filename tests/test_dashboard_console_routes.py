@@ -101,11 +101,6 @@ RATES = {"inference-engine-gpu": {"generation_tps": 160.2, "output_tps": 0.0, "c
 SERVED = {"gpu": None, "cpu": CPU_FILE, "embed": EMBED_FILE}
 DISK = [{"name": GPU_FILE, "size": 1}, {"name": CPU_FILE, "size": 2}, {"name": EMBED_FILE, "size": 3},
         {"name": "vision.gguf", "size": 4}, {"name": "spare.gguf", "size": 5}]
-THROUGHPUT = {"models": {GPU_FILE: {"p50": 22.2}, CPU_FILE: {"p50": 2.7}},
-              "roles": {"gpu-chat": {"p50": 48.6, "n": 512, "first_ts": 1760000000,
-                                     "last_ts": 1760086400, "model": GPU_FILE},
-                        "cpu-fallback": {"p50": 2.7, "n": 3, "first_ts": 1760050000,
-                                         "last_ts": 1760086000, "model": CPU_FILE}}}
 HISTORY = {"r1": {"status": {"status_str": "success", "messages": [["execution_success", {"timestamp": 400000}]]},
                   "outputs": {"9": {"audio": [{"filename": "song.mp3", "subfolder": "audio", "type": "output"}]}}}}
 
@@ -1092,12 +1087,6 @@ def test_the_model_scan_lists_ninfer_artifacts_beside_ggufs(tmp_path, monkeypatc
     (tmp_path / "notes.txt").write_bytes(b"z")
     monkeypatch.setattr(dashboard_app, "_GGUF_MODELS_DIR", tmp_path)
     assert [m["name"] for m in dashboard_app._scan_gguf_models()] == ["a.gguf", "qwen3_8_27b_nvfp4.ninfer"]
-
-
-def test_the_pin_alias_matches_the_gateway_for_both_engines():
-    import dashboard.app as dashboard_app
-    assert dashboard_app._gateway_pin_alias("Qwen3.8-27B-Q6_K.gguf") == "qwen3.8-27b-q6_k"
-    assert dashboard_app._gateway_pin_alias("qwen3_8_27b_nvfp4.ninfer") == "qwen3_8_27b_nvfp4"
 
 
 def test_a_ninfer_artifact_can_be_deleted_but_other_files_cannot(live, tmp_path):

@@ -128,7 +128,7 @@ def test_secrets_env_example_generated_keys_only(tmp_path):
 
 def test_throughput_record_token_is_not_a_required_secret():
     """THROUGHPUT_RECORD_TOKEN must NOT be demanded as a required secret: there is no SOPS source
-    that can supply it, and the dashboard only enforces it "when set" (the /api/throughput/record
+    that can supply it, and the dashboard only enforces it "when set" (the /api/work/events
     route is open when the var is empty). Requiring it would list an unfulfillable key in
     secrets.env.example and fail a secrets-completeness preflight for a key nothing can provide."""
     rc = _dual()

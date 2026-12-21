@@ -27,7 +27,7 @@ Reference for where data lives, how it moves, and what survives a restart / rebu
 | `data/ops-controller/audit.log` | Privileged-action audit log | JSONL (append-only) |
 | `data/ops-controller/scheduler-state.json` | GPU scheduler lease and eviction state (running leases with wall-clock deadlines, queue, evicted residents), rewritten atomically on every transition and adopted by the next ops-controller at startup (`SCHEDULER_STATE_PATH`) | JSON (versioned) |
 | `qdrant-data` named volume | Vector DB storage (RAG profile) | Qdrant native |
-| `data/dashboard/` | Throughput samples, benchmarks, job tracking | JSON |
+| `data/dashboard/` | Workflow versions, dismissed attention items | JSON |
 | `hermes-home` named volume | Hermes agent brain (sessions, config, skills, cron) | JSON / SQLite / YAML |
 | `comfyui-output` named volume | Generated media (renders); `comfyui` writes it at `/root/ComfyUI/output`, the agent reads and moves files at `/workspace/data/comfyui-output`, the dashboard lists it at `/comfyui-output` (RO). Not a host directory: see [ComfyUI outputs](#comfyui-outputs) | mixed |
 | `comfyui-app` named volume | ComfyUI app tree + custom nodes - app version pinned by `COMFYUI_APP_REF`, declared node packs pinned by `scripts/comfyui/custom_nodes.json`, both reconciled on boot ([configuration.md](configuration.md#comfyui-application-version)) | mixed |
@@ -249,7 +249,7 @@ Hermes keeps its own state in the `hermes-home` named volume (mounted at `/home/
 | `data/rag-input/` | RAG drop zone | yes | yes |
 | `data/ops-controller/` | Audit log | yes | yes |
 | `litellm-db-data` volume | LiteLLM Postgres (virtual keys, teams, spend) | yes | yes |
-| `data/dashboard/` | Throughput / benchmarks | yes | yes |
+| `data/dashboard/` | Workflow versions, dismissed attention items | yes | yes |
 
 ### Ephemeral
 

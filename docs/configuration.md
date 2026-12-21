@@ -642,7 +642,7 @@ Host bind mounts (reachable from Windows):
 | `data/rag-input/` | Drop files here for `rag-ingestion` |
 | `data/ops-controller/` | Audit logs |
 | *(none)* | MCP config is no longer host-bind state: `ordo render` writes `out/mcp/servers.json` and `out/model-gateway/mcp_servers.yaml` |
-| `data/dashboard/` | Dashboard throughput / benchmark data |
+| `data/dashboard/` | Dashboard workflow versions and dismissed attention items |
 | `models/gguf/` | Optional host copy of GGUFs (`ordo fetch --models-dir`, the native path); not mounted by services |
 
 Named volumes (state; back up via a helper container, see [data.md](data.md)):

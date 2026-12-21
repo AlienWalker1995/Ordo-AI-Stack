@@ -8,7 +8,7 @@ status (per target for PROBE and EDGE) so GET /api/diagnostics can answer what i
 
 Details are short by contract: callers pass a one-line summary without tokens, headers or bodies;
 record_failure truncates to _DETAIL_MAX characters. The ring and the status map are process-local
-(the dashboard runs as a single uvicorn process, like the throughput store in app.py).
+(the dashboard runs as a single uvicorn process).
 """
 from __future__ import annotations
 

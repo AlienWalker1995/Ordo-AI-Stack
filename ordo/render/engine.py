@@ -110,7 +110,7 @@ CORE_SECRET_KEYS: tuple[str, ...] = (
     # internal callers of its protected routes send OPS_CONTROLLER_TOKEN (dashboard/auth.py).
     # Without the edge, the dashboard manifest's `local_login_secret` is added by render() below.
     # NB: THROUGHPUT_RECORD_TOKEN is intentionally NOT required. The dashboard only enforces it
-    # "when set" (dashboard/app.py): the /api/throughput/record route is open when the var is empty.
+    # "when set" (dashboard/app.py): the /api/work/events route is open when the var is empty.
     # It stays an OPTIONAL var: `ordo secrets set THROUGHPUT_RECORD_TOKEN --generate` hardens the
     # internal route, and materialize carries it into secrets.env whenever the store holds it.
     "HF_TOKEN",                   # Hugging Face (gated model pulls)

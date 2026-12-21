@@ -273,33 +273,6 @@ class TestOpsControllerBearer:
 
 
 # --------------------------------------------------------------------------- #
-# /api/throughput/record keeps its own X-Throughput-Token (model-gateway callback)
-# --------------------------------------------------------------------------- #
-
-
-class TestThroughputRecordAuth:
-    def test_throughput_record_rejects_missing_token(self, from_other_container, monkeypatch):
-        monkeypatch.setenv("THROUGHPUT_RECORD_TOKEN", "tp-secret")
-        r = from_other_container.post("/api/throughput/record", json={})
-        assert r.status_code == 401
-        assert "X-Throughput-Token" in r.json()["detail"]
-
-    def test_throughput_record_rejects_wrong_token(self, from_other_container, monkeypatch):
-        monkeypatch.setenv("THROUGHPUT_RECORD_TOKEN", "tp-secret")
-        r = from_other_container.post(
-            "/api/throughput/record", json={}, headers={"X-Throughput-Token": "wrong"}
-        )
-        assert r.status_code == 401
-
-    def test_throughput_record_accepts_correct_token(self, from_other_container, monkeypatch):
-        monkeypatch.setenv("THROUGHPUT_RECORD_TOKEN", "tp-secret")
-        r = from_other_container.post(
-            "/api/throughput/record", json={}, headers={"X-Throughput-Token": "tp-secret"}
-        )
-        assert r.status_code != 401
-
-
-# --------------------------------------------------------------------------- #
 # The peer address the edge check reads must be the real TCP peer
 # --------------------------------------------------------------------------- #
 

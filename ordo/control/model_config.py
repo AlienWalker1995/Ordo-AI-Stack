@@ -37,8 +37,8 @@ class ModelConfig:
         return {
             "source_model": src.model,           # what the source asks for ("auto" or an id)
             "active_model": rc.model.id,          # what best-fit/override actually resolved to
-            # The GGUF the resolved model serves. Consumers that key by file (throughput
-            # attribution, the dashboard's installed check) need this, not the catalog id.
+            # The GGUF the resolved model serves. Consumers that key by file (the dashboard's
+            # installed check) need this, not the catalog id.
             "active_file": rc.model.file,
             # The vision projector llama.cpp loads beside it (a bare file name, like active_file).
             "active_mmproj": mmproj.rsplit("/", 1)[-1] or None,
