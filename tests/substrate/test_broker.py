@@ -454,3 +454,27 @@ def test_a_held_resident_keeps_a_render_waiting():
     assert b.hold_resident(SMART, 30) is True
     b.request(Job("gate-comfyui", 31.8, "media"))
     assert b.scheduler.queued_ids == ["gate-comfyui"] and SMART not in b.backend.stopped
+
+
+@pytest.mark.parametrize("end", ["complete", "expire"])
+def test_the_agents_containers_of_a_lease_stop_before_the_model_comes_back(end):
+    order = []
+
+    class Ordered(MockBackend):
+        def stop_lease_containers(self, job_id):
+            order.append(f"stop the containers of {job_id}")
+
+        def start(self, service):
+            order.append(f"start {service}")
+
+    sched = Scheduler(32)
+    broker = Broker(sched, Ordered())
+    sched.cache_idle("inference-engine-gpu", 28)
+    broker.request(Job(id="render", vram_gb=30, est_seconds=1))
+    order.clear()
+    if end == "complete":
+        broker.complete("render")
+    else:
+        sched.tick(10_000_000)
+        broker.sweep_leases()
+    assert order == ["stop the containers of render", "start inference-engine-gpu"]

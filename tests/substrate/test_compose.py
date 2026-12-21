@@ -370,11 +370,17 @@ def test_mcp_healthcheck_defaults_to_the_renderer_probe_unless_overridden():
     assert searxng != expected and searxng["test"][1] == "node"
 
 
-def test_only_ops_controller_the_agent_and_the_log_proxy_mount_the_docker_socket():
+def test_the_agent_gets_the_guarded_docker_socket_and_not_the_engines():
     c = render(_dual_gpu_src(plugins="auto"), CATALOG, REGISTRY).compose_dict()
     with_sock = sorted(n for n, s in c["services"].items()
                        if any("/var/run/docker.sock" in v for v in s.get("volumes", []) or []))
-    assert with_sock == ["agent", "docker-socket-proxy", "ops-controller"]
+    assert with_sock == ["docker-socket-proxy", "ops-controller"]
+    assert "docker-guard:/run/docker-guard:ro" in c["services"]["agent"]["volumes"]
+    ops = c["services"]["ops-controller"]
+    assert "docker-guard:/run/docker-guard" in ops["volumes"]
+    assert ops["environment"]["DOCKER_GUARD_SOCKET"] == "/run/docker-guard/docker.sock"
+    # The folder the agent's containers may mount is the one the agent itself has at /c/dev.
+    assert f'{ops["environment"]["DOCKER_GUARD_CODE_FOLDER"]}:/c/dev' in c["services"]["agent"]["volumes"]
 
 
 def test_the_log_proxy_is_read_only_and_reachable_by_alloy_alone():

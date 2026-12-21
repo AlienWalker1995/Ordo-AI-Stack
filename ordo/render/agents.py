@@ -50,9 +50,7 @@ class Agent:
     # subprocesses leave. False for an image that brings its own PID-1 init (Hermes: s6-overlay),
     # which Docker's init would displace.
     init: bool = True
-    # Supplementary groups (compose `group_add`). Hermes needs `["0"]` (root group) so the
-    # unprivileged `hermes` user can reach the root:root docker.sock (mode 660) it mounts — the
-    # same pattern the control plane uses. Empty -> compose omits it.
+    # Supplementary groups (compose `group_add`). Empty -> compose omits it.
     group_add: tuple[str, ...] = ()
     volumes: tuple[str, ...] = ()    # bind/volume specs (src:dst[:ro]); ${VAR} refs pass through
     environment: dict[str, str] = dataclasses.field(default_factory=dict)  # non-secret env

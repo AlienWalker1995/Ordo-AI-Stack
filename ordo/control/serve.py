@@ -21,6 +21,7 @@ from ..render.plugins import PluginRegistry
 from ..secret_env import SecretFileError, read_secret
 from . import principals
 from .comfyui_reclaim import SWEEP_SECONDS as COMFYUI_RECLAIM_SECONDS
+from .gpus import gpu_indexes
 from .metrics import immutable_changes_loop
 
 # How often ops-controller looks for netns members a Docker daemon restart left stopped
@@ -154,6 +155,18 @@ def cmd_serve(args: argparse.Namespace) -> int:  # pragma: no cover - binds a so
 
     if cp.comfyui_reclaim is not None:
         threading.Thread(target=_comfyui_reclaim_loop, daemon=True, name="comfyui-reclaim").start()
+
+    # The agent's Docker socket (ordo/control/docker_guard.py), at the path the render sets.
+    guard_socket = os.environ.get("DOCKER_GUARD_SOCKET", "").strip()
+    if guard_socket:
+        from .docker_guard import DockerGuard
+        from .managed import gpu_refusal
+
+        DockerGuard(project=args.project,
+                    code_folder=os.environ.get("DOCKER_GUARD_CODE_FOLDER", "").strip(),
+                    running_leases=lambda: sched.running_ids,
+                    gpu_refusal=lambda raw: gpu_refusal(raw, cp._leased_gpu_uuid(), gpu_indexes()),
+                    audit=cp.auditor.sink).start(Path(guard_socket))
 
     try:
         # A file under /run/secrets (OPS_CONTROLLER_TOKEN_FILE, the rendered delivery), else the env var.

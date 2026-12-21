@@ -1,7 +1,7 @@
 """Hermes' Docker access, checked against the running stack.
 
-The agent container (`agent`) has the host Docker socket, and its unprivileged hermes user can use
-it: operator-granted on 2026-08-09, with guardrails in its prompt (docs/design/hermes-owns-docker.md).
+The agent container (`agent`) has the control plane's guarded Docker socket, and its unprivileged hermes
+user can use it: it runs containers, and cannot reach the host through them (docs/runbooks/bounded-hermes.md).
 The Hermes Webapp (web UI and desktop apps) is served by the gateway in the same container, so its
 sessions have the same access. It reaches ops-controller.
 
@@ -66,20 +66,33 @@ def gateway() -> str:
     return GATEWAY
 
 
-def test_hermes_agent_has_the_docker_socket(gateway: str):
-    """By design (docs/design/hermes-owns-docker.md): Hermes operates the host's Docker."""
-    r = _docker_exec(gateway, "test", "-S", "/var/run/docker.sock")
-    assert r.returncode == 0, "the agent lost /var/run/docker.sock; Hermes can no longer run Docker"
+def _docker_as_hermes(gateway: str, *arguments: str) -> subprocess.CompletedProcess:
+    return _docker_exec(gateway, "/command/s6-setuidgid", "hermes", "docker", *arguments)
 
 
-def test_hermes_user_can_use_the_docker_socket(gateway: str):
-    """The socket is root:root mode 660 on Docker Desktop. The image's boot (upstream's s6 stage2)
-    adds the hermes user to the socket's group, and the gateway runs as that user, so the check is
-    a real Docker call made as hermes, the way the gateway makes it."""
-    r = _docker_exec(gateway, "/command/s6-setuidgid", "hermes",
-                     "docker", "version", "--format", "{{.Server.Version}}")
-    assert r.returncode == 0 and r.stdout.strip(), (
-        f"the hermes user cannot use /var/run/docker.sock: {r.stderr.strip()!r}")
+def test_hermes_can_run_a_container(gateway: str):
+    """A real Docker call made as the hermes user, the way the gateway makes it."""
+    image = _inspect(gateway)["Config"]["Image"]
+    r = _docker_as_hermes(gateway, "run", "--rm", "--network", "none", "--entrypoint", "echo", image, "it works")
+    assert r.stdout.strip() == "it works", f"Hermes can no longer run Docker: {r.stderr.strip()!r}"
+
+
+@pytest.mark.parametrize("arguments", [
+    ("run", "--rm", "-v", "/:/host", "IMAGE", "true"),
+    ("run", "--rm", "-v", "/var/run/docker.sock:/s", "IMAGE", "true"),
+    ("run", "--rm", "--privileged", "IMAGE", "true"),
+    ("exec", f"{COMPOSE_PROJECT_NAME}-ops-controller-1", "id"),
+    ("restart", GATEWAY),
+    ("volume", "rm", f"{COMPOSE_PROJECT_NAME}_hermes-home"),
+])
+def test_hermes_cannot_reach_the_host_or_end_the_stack(gateway: str, arguments):
+    image = _inspect(gateway)["Config"]["Image"]
+    r = _docker_as_hermes(gateway, *(image if a == "IMAGE" else a for a in arguments))
+    assert r.returncode != 0 and "refused by the Ordo Docker guard" in r.stderr, r.stdout + r.stderr
+
+
+def test_hermes_does_not_hold_the_engines_socket(gateway: str):
+    assert not [m for m in _inspect(gateway)["Mounts"] if m["Source"].endswith(".sock")]
 
 
 def test_the_gateway_serves_the_webapp(gateway: str):

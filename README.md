@@ -201,11 +201,13 @@ With remote access on, every UI is published only through the front door, behind
 - **No host ports on services:** with the edge on, only the edge proxy publishes host ports; everything else lives on the project network. With the edge off (the fresh-install default), Open WebUI (`127.0.0.1:8443`) and the dashboard (`127.0.0.1:8444`) publish on loopback only.
 - **Secret management:** SOPS + age. One encrypted store in a private repo (`site: SECRETS_SOURCE`); `ordo secrets materialize` decrypts it **on the host only** into the gitignored `out/secrets.env`, and `ordo secrets set|rotate` change it. Plaintext never enters this repo or a log. Never synthesize placeholder secret values to clear an error: `ordo secrets list` names what is missing. Full notes: [SECURITY.md](SECURITY.md) · [docs/runbooks/secrets.md](docs/runbooks/secrets.md).
 - **What the default agent can reach on your machine:** the agent (Hermes) is an AI assistant that runs commands by itself, and it starts with both `ordo up --core` and `--all`. Its manifest, [`services/hermes/agent.yaml`](services/hermes/agent.yaml), gives its container:
-  - the host's Docker socket (`/var/run/docker.sock`). Through it the agent can start, stop and remove any container on the machine, and a container it starts can mount any host folder. The manifest states that the limits on this are instructions to the agent, not enforcement.
+  - Docker, through a guard in the control plane. It can run, build and `exec`, use Compose, and stop or remove other containers on the machine. The guard refuses containers that could reach the host (privileged, host namespaces, host folders other than the code folder), GPU containers without a lease, deleting volumes it did not create, and changing its own container or the control plane.
   - a host folder, read-write, at `/c/dev` inside the container. The folder is the one named by `site: CODE_ROOT` in `out/ordo.yaml`; when that key is unset it is the host path `/c/dev`.
   - the stack's data folder (`DATA_PATH`), read-write, at `/workspace/data`.
 
-  There is no `ordo.yaml` switch that removes the Docker socket or the code folder mount. `CODE_ROOT` only changes which folder is mounted. Removing either is an edit to that manifest, or a different agent (`agent:` in `ordo.yaml`, see [docs/agents.md](docs/agents.md)).
+  The code folder is the wider of the two: whatever the host runs from that folder, the agent can change. Keep the checkout the stack deploys from, and anything else the host executes, outside it if that matters to you.
+
+  There is no `ordo.yaml` switch that removes Docker or the code folder mount. `CODE_ROOT` only changes which folder is mounted. Removing either is an edit to that manifest, or a different agent (`agent:` in `ordo.yaml`, see [docs/agents.md](docs/agents.md)).
 
 ## Architecture
 

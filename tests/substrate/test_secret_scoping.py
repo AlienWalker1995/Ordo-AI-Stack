@@ -74,7 +74,7 @@ FILE_SPEC: dict[str, set[str]] = {
 }
 # Secrets still delivered in the environment (`KEY: ${KEY}`), each for a stated reason: the
 # software has no file variant (langfuse, couchdb, searxng, open-webui, the oauth2-proxy and
-# Hermes dashboard OIDC client ids), or the reader is the agent's image, which holds the Docker socket and
+# Hermes dashboard OIDC client ids), or the reader is the agent's image, which holds
 # the /c/dev mirror (so a file would hide nothing from it) and whose docker-exec'd CLI and skills
 # read these by name. Moving one to FILE_SPEC is the goal; adding one here needs a reason.
 ENV_SPEC: dict[str, set[str]] = {
