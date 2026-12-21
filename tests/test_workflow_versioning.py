@@ -277,6 +277,16 @@ def test_promote_nonexistent_version_returns_404(client: TestClient):
     assert "not found" in r.json()["detail"].lower()
 
 
+def test_promoting_a_missing_version_keeps_the_promoted_one(client: TestClient, db_dir: Path):
+    client.post("/api/orchestration/workflows/save", json={"workflow_id": "wf-keep", "workflow": _make_workflow("v1")})
+    client.post("/api/orchestration/workflows/wf-keep/promote?version=1")
+    assert client.post("/api/orchestration/workflows/wf-keep/promote?version=99").status_code == 404
+
+    from dashboard.orchestration_db import get_workflow_version
+
+    assert get_workflow_version(db_dir, "wf-keep", 1)["promoted_at"] is not None
+
+
 def test_rollback_nonexistent_version_returns_404(client: TestClient):
     """Rolling back to a non-existent version returns 404."""
     r = client.post("/api/orchestration/workflows/wf-nope/rollback?to_version=99")
