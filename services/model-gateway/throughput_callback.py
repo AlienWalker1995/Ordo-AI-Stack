@@ -1,18 +1,13 @@
-"""LiteLLM custom callback — posts per-completion throughput samples to the
-Ordo dashboard at /api/throughput/record.
+"""LiteLLM custom callback: reports live work to the Ordo dashboard at /api/work/events.
 
 Wired in `litellm_config.yaml` as:
     litellm_settings:
       callbacks: ["throughput_callback.throughput_recorder_instance"]
 
-The dashboard's `/api/throughput/record` endpoint accepts:
-    {model, output_tokens_per_sec, ttft_ms, service, alias?, backend?}
+Never raises into the inference path: telemetry failures are logged at WARN and
+swallowed so a dashboard outage cannot break /v1/chat.
 
-This callback fires after every successful completion and POSTs a fire-and-
-forget sample. Never raises into the inference path — telemetry failures are
-logged at WARN and swallowed so a dashboard outage cannot break /v1/chat.
-
-It also reports live work to the dashboard's `/api/work/events` (same token): a `started`
+It posts (with the X-Throughput-Token header) a `started`
 event when LiteLLM hands a request to an engine (the sync `log_pre_api_call` hook; LiteLLM
 1.100.1 never calls `async_log_pre_api_call`) and an `ended` event from the success and
 failure hooks (a stream ends at its final success event). Each attempt is one pair, so a
@@ -26,7 +21,6 @@ import logging
 import os
 import threading
 import time
-from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -39,7 +33,6 @@ from litellm.integrations.custom_logger import CustomLogger
 logger = logging.getLogger("throughput_recorder")
 
 DASHBOARD_URL = os.environ.get("DASHBOARD_URL", "http://dashboard:8080").rstrip("/")
-RECORD_PATH = "/api/throughput/record"
 WORK_EVENTS_PATH = "/api/work/events"
 TOKEN = os.environ.get("THROUGHPUT_RECORD_TOKEN", "").strip()
 TIMEOUT = float(os.environ.get("THROUGHPUT_POST_TIMEOUT_SEC", "1.5"))
@@ -177,9 +170,9 @@ def _detect_alias(kwargs: dict[str, Any]) -> str:
 def _resolve_model(kwargs: dict[str, Any], response_obj: Any) -> str:
     """Identify the model that ACTUALLY served the completion.
 
-    Truth source: the served deployment's model_info.weights_file — the exact GGUF,
-    entrypoint-substituted from the same .env the llama-server reads — so samples
-    key by real model, never by a routing alias like `local-chat` (which conflates
+    Truth source: the served deployment's model_info.weights_file: the exact GGUF,
+    entrypoint-substituted from the same .env the llama-server reads, so events
+    name the real model, never a routing alias like `local-chat` (which conflates
     every model ever active behind it, CPU failover included). Falls back to the
     legacy response/kwargs naming when the router info is missing; telemetry is
     never dropped over attribution."""
@@ -199,105 +192,6 @@ def _resolve_model(kwargs: dict[str, Any], response_obj: Any) -> str:
     return chosen.split(":")[0][:256]
 
 
-def _ttft_ms_from_kwargs(kwargs: dict[str, Any], start_time: Any) -> float:
-    """Compute time-to-first-token in milliseconds if LiteLLM exposed it."""
-    start_stream = kwargs.get("completion_start_time")
-    if not start_stream or not start_time:
-        return 0.0
-    try:
-        if isinstance(start_stream, datetime) and isinstance(start_time, datetime):
-            return max(0.0, (start_stream - start_time).total_seconds() * 1000.0)
-    except Exception:
-        pass
-    return 0.0
-
-
-def _duration_sec(start_time: Any, end_time: Any) -> float:
-    if isinstance(start_time, datetime) and isinstance(end_time, datetime):
-        return max(0.0, (end_time - start_time).total_seconds())
-    try:
-        return max(0.0, float(end_time) - float(start_time))
-    except Exception:
-        return 0.0
-
-
-def _engine_timings(response_obj: Any) -> dict[str, Any]:
-    """The llama.cpp-style `timings` block the engine returned (llama.cpp and NInfer both send it)."""
-    if isinstance(response_obj, dict):
-        timings = response_obj.get("timings")
-    else:
-        timings = getattr(response_obj, "timings", None)
-    return timings if isinstance(timings, dict) else {}
-
-
-# Streamed replies need their own clock. The gateway assembles the chunks into one response and
-# drops the engine's `timings` (sent on the final chunk), and LiteLLM's completion_start_time is
-# the first chunk of any kind: NInfer sends an empty role chunk the moment a request is queued, so
-# "first chunk to end" still counted minutes of waiting. The streaming iterator hook records, per
-# litellm_call_id, the final chunk's timings and when the first token-bearing chunk arrived; the
-# success logger takes them out. Bounded, so streams that never log success cannot pile up.
-_STREAM_OBSERVATIONS: OrderedDict[str, dict[str, Any]] = OrderedDict()
-_MAX_STREAM_OBSERVATIONS = 1024
-
-
-def _chunk_carries_tokens(chunk: Any) -> bool:
-    """True for a chunk with generated output: content, reasoning or a tool call."""
-    for choice in getattr(chunk, "choices", None) or []:
-        delta = getattr(choice, "delta", None)
-        if delta is None:
-            continue
-        if (getattr(delta, "content", None) or getattr(delta, "reasoning_content", None)
-                or getattr(delta, "tool_calls", None)):
-            return True
-    return False
-
-
-def _observe_stream_chunk(call_id: str, chunk: Any, now: datetime) -> None:
-    observation = _STREAM_OBSERVATIONS.get(call_id)
-    if observation is None:
-        observation = _STREAM_OBSERVATIONS[call_id] = {}
-        while len(_STREAM_OBSERVATIONS) > _MAX_STREAM_OBSERVATIONS:
-            _STREAM_OBSERVATIONS.popitem(last=False)
-    if "first_token" not in observation and _chunk_carries_tokens(chunk):
-        observation["first_token"] = now
-    timings = _engine_timings(chunk)
-    if timings:
-        observation["timings"] = timings
-
-
-def _predicted_per_second(timings: dict[str, Any]) -> float | None:
-    try:
-        predicted = float(timings.get("predicted_per_second") or 0)
-    except (TypeError, ValueError):
-        return None
-    return predicted if predicted > 0 else None
-
-
-def _generation_tokens_per_sec(response_obj, kwargs, completion_tokens: int, end_time: Any) -> float | None:
-    """How fast the engine generated, excluding time spent queued and reading the prompt.
-
-    Dividing by the whole request time instead reported a 206 tok/s engine as 17 tok/s while
-    requests waited minutes in its queue. In order: the engine's own `predicted_per_second` on the
-    response, then on the stream's final chunk, then tokens over first-token-bearing-chunk to end.
-    None of those: no sample, rather than one that mostly measures waiting.
-    """
-    # Take the observation out before any early return: whichever timing source wins, the
-    # stream's entry leaves the bounded map exactly once.
-    observation = _STREAM_OBSERVATIONS.pop(str(kwargs.get("litellm_call_id") or ""), None) or {}
-    predicted = _predicted_per_second(_engine_timings(response_obj))
-    if predicted:
-        return predicted
-    predicted = _predicted_per_second(observation.get("timings") or {})
-    if predicted:
-        return predicted
-    first_token = observation.get("first_token")
-    if isinstance(first_token, datetime) and isinstance(end_time, datetime):
-        generating = (end_time - first_token).total_seconds()
-        if generating > 0:
-            return completion_tokens / generating
-    return None
-
-
 def _usage(response_obj: Any) -> dict[str, Any]:
     """The response's token usage as a dict ({} when the response carries none)."""
     if isinstance(response_obj, dict):
@@ -311,35 +205,6 @@ def _usage(response_obj: Any) -> dict[str, Any]:
             "prompt_tokens": getattr(u, "prompt_tokens", 0),
         }
     return {}
-
-
-def _build_payload(kwargs, response_obj, start_time, end_time) -> dict[str, Any] | None:
-    duration = _duration_sec(start_time, end_time)
-    if duration <= 0:
-        return None
-    usage = _usage(response_obj)
-    completion_tokens = int(usage.get("completion_tokens") or 0)
-    if completion_tokens <= 0:
-        return None
-    model = _resolve_model(kwargs, response_obj)
-    if not model:
-        return None
-    tokens_per_sec = _generation_tokens_per_sec(response_obj, kwargs, completion_tokens, end_time)
-    if tokens_per_sec is None:
-        return None
-    payload = {
-        "model": model,
-        "output_tokens_per_sec": round(tokens_per_sec, 2),
-        "service": _detect_service(kwargs),
-        "ttft_ms": round(_ttft_ms_from_kwargs(kwargs, start_time), 1),
-    }
-    alias = _detect_alias(kwargs)
-    backend = _detect_backend(kwargs)
-    if alias:
-        payload["alias"] = alias
-    if backend:
-        payload["backend"] = backend
-    return payload
 
 
 # --- live work events (/api/work/events) ---
@@ -470,60 +335,19 @@ def _headers() -> dict[str, str]:
 
 
 class ThroughputRecorder(CustomLogger):
-    """LiteLLM CustomLogger — posts samples to the dashboard.
+    """LiteLLM CustomLogger: posts live work events to the dashboard.
 
     Both sync and async hooks are implemented so the recorder works whether
     LiteLLM dispatches via the sync or async code path.
     """
 
-    async def async_post_call_streaming_iterator_hook(self, user_api_key_dict, response, request_data):
-        """Pass every chunk through unchanged, noting when generation really started."""
-        call_id = str((request_data or {}).get("litellm_call_id") or "")
-        async for chunk in response:
-            if call_id:
-                try:
-                    _observe_stream_chunk(call_id, chunk, datetime.now())
-                except Exception as exc:  # telemetry must never break a stream
-                    logger.debug("throughput_recorder could not observe a chunk: %s", exc)
-            yield chunk
-
     async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
         await self._post_ended(kwargs, response_obj, start_time, end_time, failed=False)
-        payload = _build_payload(kwargs, response_obj, start_time, end_time)
-        if not payload:
-            return
-        try:
-            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-                await client.post(
-                    f"{DASHBOARD_URL}{RECORD_PATH}", json=payload, headers=_headers()
-                )
-        except Exception as exc:
-            logger.warning("throughput_recorder async post failed: %s", exc)
 
     def log_success_event(self, kwargs, response_obj, start_time, end_time):
         self._fire(self._post_ended(kwargs, response_obj, start_time, end_time, failed=False))
-        payload = _build_payload(kwargs, response_obj, start_time, end_time)
-        if not payload:
-            return
-        # Fire from a background task so we never block the request thread.
-        try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                loop.create_task(self._post_async(payload))
-                return
-        except RuntimeError:
-            pass
-        try:
-            httpx.post(
-                f"{DASHBOARD_URL}{RECORD_PATH}",
-                json=payload,
-                headers=_headers(),
-                timeout=TIMEOUT,
-            )
-        except Exception as exc:
-            logger.warning("throughput_recorder sync post failed: %s", exc)
 
-    async def _post_async(self, payload: dict[str, Any], path: str = RECORD_PATH) -> None:
+    async def _post_async(self, payload: dict[str, Any], path: str) -> None:
         try:
             async with httpx.AsyncClient(timeout=TIMEOUT) as client:
                 await client.post(

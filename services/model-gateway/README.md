@@ -166,7 +166,7 @@ handshake; these are two separate OAuth round-trips against the same client.
 - `add_callbacks.py`: appends the plugin-dependent logging callbacks named in
   `LITELLM_EXTRA_CALLBACKS` (today `langfuse_otel`) to `litellm_settings.callbacks`; a callback
   whose credentials are unset is skipped with a warning.
-- `throughput_callback.py` - posts per-completion tok/s + TTFT samples to the dashboard.
+- `throughput_callback.py` - posts live work events (a request started or ended on an engine) to the dashboard.
 - `bootstrap_keys.py`: idempotent LiteLLM virtual-key provisioning from the rendered
   `out/model-gateway/keys.json` (runs as the `model-gateway-keys` one-shot).
 

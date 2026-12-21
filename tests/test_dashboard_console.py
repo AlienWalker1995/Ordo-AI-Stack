@@ -1,7 +1,7 @@
 """Pure builders behind the dashboard's Overview, Services and Models pages.
 
 Everything here takes plain dicts shaped like the live payloads (control-plane /status,
-/services and /registry/models; the dashboard's hardware stats and throughput store; ComfyUI's
+/services and /registry/models; the dashboard's hardware stats; ComfyUI's
 /queue and /history), so the behaviour that matters is pinned without any network:
 
 * the GPU card says who holds each card, and when a render borrows the resident model's GPU
@@ -610,7 +610,6 @@ DISK = [
     {"name": "old-experiment.gguf", "size": 5_000_000_000},
 ]
 SERVED = {"gpu": GPU_FILE, "cpu": CPU_FILE, "embed": EMBED_FILE}
-THROUGHPUT = {"models": {GPU_FILE: {"p50": 22.2, "sample_count": 500}, CPU_FILE: {"p50": 2.7, "sample_count": 217}}}
 
 
 

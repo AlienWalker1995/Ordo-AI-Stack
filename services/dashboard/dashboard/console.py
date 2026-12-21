@@ -1,8 +1,8 @@
 """Pure builders for the dashboard's Overview, Services and Models pages.
 
 Every function here takes plain dicts in the shapes the live sources return (control-plane
-/status, /services and /registry/models; the dashboard's own hardware stats and throughput
-store; ComfyUI's /history; llama-server's /v1/models) and returns what a page
+/status, /services and /registry/models; the dashboard's own hardware stats;
+ComfyUI's /history; llama-server's /v1/models) and returns what a page
 renders. No I/O: routes_console.py fetches, these decide. That split is what lets the rules
 that matter (a render borrowing the GPU is not an outage, a finished job is not a failure, an
 in-use model file cannot be deleted) be tested without a running stack.
@@ -501,7 +501,7 @@ def merge_activity(leases: list[dict], audit: list[dict], renders: list[dict], l
 # ---------------------------------------------------------------------------------------------
 
 # The model files the GPU chat service can load: llama.cpp GGUFs and NInfer artifacts. One list, so the
-# disk scan, the gateway pin alias and the delete guard agree.
+# disk scan and the delete guard agree.
 CHAT_MODEL_SUFFIXES = (".gguf", ".ninfer")
 
 

@@ -102,6 +102,8 @@ RETIRED = [
     ("POST", "/api/mcp/add"),
     ("POST", "/api/mcp/remove"),
     ("GET", "/api/orchestration/gpu/history"),
+    # the throughput sample store: the model gateway wrote it and nothing read it
+    ("POST", "/api/throughput/record"),
 ]
 
 

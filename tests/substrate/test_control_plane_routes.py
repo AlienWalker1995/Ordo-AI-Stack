@@ -56,7 +56,7 @@ def test_get_model_config_returns_200_with_config_fields(tmp_path):
 
 
 def test_get_model_config_names_the_file_being_served(tmp_path):
-    """Consumers that key by GGUF file (throughput attribution, the dashboard's installed check)
+    """Consumers that key by GGUF file (the dashboard's installed check)
     need the served file, not only the catalog id; guessing it from the id is what went wrong."""
     cp, _ = _cp(tmp_path, model="qwen3.8-27b-turbo-fable-q6")
     code, body = cp.route("GET", "/model-config")

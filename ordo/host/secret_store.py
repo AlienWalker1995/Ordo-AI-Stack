@@ -158,7 +158,7 @@ SECRET_GENERATORS: dict[str, Any] = {
     # holder of this key can run Hermes with its full toolset - so it is minted strong here and
     # stays internal to the project network. Rotatable (`ordo secrets rotate --internal`).
     "HERMES_API_SERVER_KEY": lambda: _secrets.token_urlsafe(32),
-    # The dashboard's throughput-record bearer. Optional (the route is open while it is unset), so
+    # The token the dashboard checks on /api/work/events. Optional (the route is open while it is unset), so
     # no render requires it; listed so a store that holds one can rotate it.
     "THROUGHPUT_RECORD_TOKEN": lambda: _secrets.token_hex(32),
 }
