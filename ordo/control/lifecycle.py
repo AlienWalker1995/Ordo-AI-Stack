@@ -16,7 +16,8 @@ from typing import Any
 
 from ..render.stack import lifecycle_group
 from . import logs
-from .broker import Broker, NoContainer, SelfReferentialService, lifecycle_service_name
+from .broker import (SELF_REFERENTIAL_SERVICES, Broker, NoContainer, SelfReferentialService,
+                     lifecycle_service_name)
 from .responses import CONFIRM_REQUIRED, confirmed, error
 from .scheduler import Scheduler
 
@@ -315,6 +316,10 @@ class Lifecycle:
             return error(503, "no broker configured")
         if not confirmed(body):
             return error(400, CONFIRM_REQUIRED)
+        project = re.escape(self.broker.backend.project)
+        for service in SELF_REFERENTIAL_SERVICES:
+            if re.fullmatch(rf"{project}-{re.escape(service)}-\d+", name):
+                return self.refusal(service)
         try:
             members = self.container_members(name)
         except LifecycleGroupUnknown as e:
