@@ -1,4 +1,5 @@
 """Broker reconciles scheduler decisions into container start/stop; Docker backend is scoped."""
+import subprocess
 import threading
 
 import pytest
@@ -454,3 +455,38 @@ def test_a_held_resident_keeps_a_render_waiting():
     assert b.hold_resident(SMART, 30) is True
     b.request(Job("gate-comfyui", 31.8, "media"))
     assert b.scheduler.queued_ids == ["gate-comfyui"] and SMART not in b.backend.stopped
+
+
+@pytest.fixture
+def docker_that_fails(monkeypatch):
+    """Every docker call answers with an error, as a busy or restarting engine does."""
+    def run(argv, check=False, **_):
+        answered = subprocess.CompletedProcess(argv, 1, stdout="", stderr="the engine is busy")
+        if check:
+            answered.check_returncode()
+        return answered
+    monkeypatch.setattr("ordo.control.broker.subprocess.run", run)
+    return DockerBackend(project="ordo")
+
+
+@pytest.mark.parametrize("call", [
+    lambda backend: backend.stop("inference-engine-gpu"),
+    lambda backend: backend.list_services(),
+    lambda backend: backend.list_containers(),
+])
+def test_a_failed_docker_lookup_is_an_error_and_not_an_empty_answer(docker_that_fails, call):
+    with pytest.raises(subprocess.CalledProcessError):
+        call(docker_that_fails)
+
+
+def test_a_failed_listing_never_confirms_that_an_evicted_model_stopped(docker_that_fails):
+    sched = Scheduler(32)
+    sched.cache_idle("inference-engine-gpu", 28)
+    broker = Broker(sched, MockBackend())
+    broker.request(Job(id="render", vram_gb=30))
+    confirmed = []
+    sched.confirm_stopped = confirmed.append
+    broker.backend = docker_that_fails
+    with pytest.raises(subprocess.CalledProcessError):
+        broker.enforce_evictions()
+    assert confirmed == []

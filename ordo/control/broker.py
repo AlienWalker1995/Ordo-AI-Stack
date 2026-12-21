@@ -880,12 +880,13 @@ class DockerBackend:
 
     def _resolve(self, service: str) -> str | None:  # pragma: no cover - needs real docker
         """Compose service name -> running/stopped container name, or None if the service isn't in
-        this project. Uses the compose labels so the `-1` replica suffix is handled exactly."""
+        this project. Uses the compose labels so the `-1` replica suffix is handled exactly. A docker
+        that cannot answer raises: read as "no container", a stop would leave a model on the card."""
         service = self._guard(service)
         proc = subprocess.run(
             ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={self.project}",
              "--filter", f"label=com.docker.compose.service={service}", "--format", "{{.Names}}"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=True,
         )
         names = [n for n in proc.stdout.splitlines() if n.strip()]
         return names[0] if names else None
@@ -1092,7 +1093,7 @@ class DockerBackend:
              "--filter", f"label=com.docker.compose.project={project or self.project}",
              "--format",
              "{{.Label \"com.docker.compose.service\"}}\t{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t{{.ID}}"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=True,
         )
         rows = []
         for line in proc.stdout.splitlines():
@@ -1195,7 +1196,7 @@ class DockerBackend:
         """
         proc = subprocess.run(
             ["docker", "ps", "-a", "--format", self.CONTAINER_PS_FORMAT],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=True,
         )
         return [row for line in proc.stdout.splitlines() if (row := self.container_row(line))]
 

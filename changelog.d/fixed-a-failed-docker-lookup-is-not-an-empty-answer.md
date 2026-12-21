@@ -1,0 +1,1 @@
+- **A failed Docker lookup is an error, not "no such container".** ops-controller ignored a failed `docker ps`. `stop` then did nothing and reported success, and the lease timer took an evicted model for stopped, so GPU work could start beside a model that was still on the card. Both now fail and are tried again on the next tick.
