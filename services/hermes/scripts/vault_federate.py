@@ -1,9 +1,13 @@
 """Two-way federation between Hermes memory files and the Obsidian vault.
 
-Reconciles volume-side files (~/.hermes/SOUL.md, memories/*.md) with their
-materialized vault notes using a content-hash manifest. Operator (vault)
-wins conflicts; agent versions are preserved, never silently lost; SOUL.md
-is never deleted. Stdlib only. Must never raise to its caller.
+Reconciles volume-side memory files (memories/MEMORY.md, memories/USER.md)
+with their materialized vault notes using a content-hash manifest. Operator
+(vault) wins conflicts; agent versions are preserved, never silently lost.
+Stdlib only. Must never raise to its caller.
+
+SOUL.md is not federated: a soul is built from reviewed fragments by the
+operator's soul build, and a vault note (which the agent can edit) must never
+become a second way to change it.
 
 Introduced in #181.
 """
@@ -39,12 +43,12 @@ def content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def decide(pair: PairState, *, is_soul: bool) -> str:
+def decide(pair: PairState) -> str:
     if pair.volume_locked:
         return "skip_locked"
     vol, note, synced = pair.volume_text, pair.vault_text, pair.synced_hash
     # A blank vault note (0 bytes or whitespace-only) is treated as absent so it
-    # routes into the quarantine/restore_soul paths instead of a destructive pull
+    # routes into the quarantine path instead of a destructive pull
     # that would overwrite the agent's volume copy with nothing.
     if note is not None and note.strip() == "":
         note = None
@@ -53,7 +57,7 @@ def decide(pair: PairState, *, is_soul: bool) -> str:
     if note is None:
         if vol is not None and synced is None:
             return "push"
-        return "restore_soul" if is_soul else "quarantine"
+        return "quarantine"
     if vol is None:
         return "pull"
     hv, hn = content_hash(vol), content_hash(note)
@@ -73,7 +77,6 @@ class Pair:
     name: str
     volume: pathlib.Path
     vault: pathlib.Path
-    is_soul: bool = False
 
 
 def _read(path: pathlib.Path) -> str | None:
@@ -138,7 +141,7 @@ def sync_pair(pair: Pair, manifest: dict, *, quarantine_dir: pathlib.Path,
         synced_hash=(manifest.get(pair.name) or {}).get("hash"),
         volume_locked=_is_locked(pair.volume),
     )
-    action = decide(state, is_soul=pair.is_soul)
+    action = decide(state)
     if action == "pull":
         _write(pair.volume, state.vault_text)
         manifest[pair.name] = {"hash": content_hash(state.vault_text)}
@@ -159,14 +162,6 @@ def sync_pair(pair: Pair, manifest: dict, *, quarantine_dir: pathlib.Path,
         _write(dest_dir / f"{pair.volume.name}-{now_utc}.md", state.volume_text)
         pair.volume.unlink(missing_ok=True)
         manifest.pop(pair.name, None)
-    elif action == "restore_soul":
-        _write(pair.vault, state.volume_text)
-        manifest[pair.name] = {"hash": content_hash(state.volume_text)}
-        conflicts_dir.mkdir(parents=True, exist_ok=True)
-        _write(
-            conflicts_dir / f"SOUL-restored-{now_utc}.md",
-            "The SOUL vault note vanished and was restored from the agent's volume copy.\n",
-        )
     elif action == "noop":
         if state.volume_text is not None:
             manifest[pair.name] = {"hash": content_hash(state.volume_text)}
@@ -180,7 +175,6 @@ def sync_pair(pair: Pair, manifest: dict, *, quarantine_dir: pathlib.Path,
 def default_pairs(hermes_home: pathlib.Path, vault_notes: pathlib.Path) -> list[Pair]:
     core = vault_notes / "Ordo" / "Context Files"
     return [
-        Pair("SOUL", hermes_home / "SOUL.md", core / "SOUL.md", is_soul=True),
         Pair("MEMORY", hermes_home / "memories" / "MEMORY.md", core / "Agent Context.md"),
         Pair("USER", hermes_home / "memories" / "USER.md", core / "User Profile.md"),
     ]

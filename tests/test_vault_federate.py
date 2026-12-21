@@ -23,84 +23,69 @@ def make(volume=None, vault=None, synced=None, locked=False):
 
 def test_locked_volume_skips_everything():
     pair = make(volume="a", vault="b", synced=_h("a"), locked=True)
-    assert vf.decide(pair, is_soul=False) == "skip_locked"
+    assert vf.decide(pair) == "skip_locked"
 
 
 def test_both_missing_is_noop():
-    assert vf.decide(make(), is_soul=False) == "noop"
+    assert vf.decide(make()) == "noop"
 
 
 def test_identical_content_is_noop():
     pair = make(volume="same", vault="same", synced=None)
-    assert vf.decide(pair, is_soul=False) == "noop"
+    assert vf.decide(pair) == "noop"
 
 
 def test_never_synced_volume_only_pushes():
     pair = make(volume="agent memory", vault=None, synced=None)
-    assert vf.decide(pair, is_soul=False) == "push"
+    assert vf.decide(pair) == "push"
 
 
 def test_vault_only_pulls_to_volume():
     pair = make(volume=None, vault="operator wrote this", synced=None)
-    assert vf.decide(pair, is_soul=False) == "pull"
+    assert vf.decide(pair) == "pull"
 
 
 def test_operator_edit_pulls():
     pair = make(volume="v1", vault="v2-operator", synced=_h("v1"))
-    assert vf.decide(pair, is_soul=False) == "pull"
+    assert vf.decide(pair) == "pull"
 
 
 def test_agent_edit_pushes():
     pair = make(volume="v2-agent", vault="v1", synced=_h("v1"))
-    assert vf.decide(pair, is_soul=False) == "push"
+    assert vf.decide(pair) == "push"
 
 
 def test_both_changed_operator_wins_with_preservation():
     pair = make(volume="v2-agent", vault="v2-operator", synced=_h("v1"))
-    assert vf.decide(pair, is_soul=False) == "conflict_pull"
+    assert vf.decide(pair) == "conflict_pull"
 
 
 def test_never_synced_divergence_is_conflict_pull():
     pair = make(volume="agent version", vault="operator version", synced=None)
-    assert vf.decide(pair, is_soul=False) == "conflict_pull"
+    assert vf.decide(pair) == "conflict_pull"
 
 
 def test_vault_deletion_of_synced_pair_quarantines():
     pair = make(volume="v1", vault=None, synced=_h("v1"))
-    assert vf.decide(pair, is_soul=False) == "quarantine"
+    assert vf.decide(pair) == "quarantine"
 
 
-def test_vault_deletion_of_soul_restores_instead():
-    pair = make(volume="soul text", vault=None, synced=_h("soul text"))
-    assert vf.decide(pair, is_soul=True) == "restore_soul"
-
-
-def test_vault_deletion_with_local_edits_still_quarantines_non_soul():
+def test_vault_deletion_with_local_edits_quarantines():
     pair = make(volume="v2-agent", vault=None, synced=_h("v1"))
-    assert vf.decide(pair, is_soul=False) == "quarantine"
+    assert vf.decide(pair) == "quarantine"
 
 
-def test_blank_vault_note_restores_soul():
-    pair = make(volume="soul text", vault="", synced=_h("soul text"))
-    assert vf.decide(pair, is_soul=True) == "restore_soul"
-
-
-def test_blank_vault_note_quarantines_non_soul():
+def test_blank_vault_note_quarantines():
     pair = make(volume="v1", vault="", synced=_h("v1"))
-    assert vf.decide(pair, is_soul=False) == "quarantine"
+    assert vf.decide(pair) == "quarantine"
 
 
-def test_whitespace_only_vault_note_restores_soul():
-    pair = make(volume="soul text", vault="   \n\t  \n", synced=_h("soul text"))
-    assert vf.decide(pair, is_soul=True) == "restore_soul"
-
-
-def test_whitespace_only_vault_note_quarantines_non_soul():
+def test_whitespace_only_vault_note_quarantines():
     pair = make(volume="v1", vault="  \n  ", synced=_h("v1"))
-    assert vf.decide(pair, is_soul=False) == "quarantine"
+    assert vf.decide(pair) == "quarantine"
 
 
-def _mk_pair(tmp_path, name="mem", is_soul=False, volume=None, vault=None, lock_age=None):
+def _mk_pair(tmp_path, name="mem", volume=None, vault=None, lock_age=None):
     vol = tmp_path / "hermes" / f"{name}.md"
     note = tmp_path / "notes" / "Ordo" / "Context Files" / f"{name}.md"
     vol.parent.mkdir(parents=True, exist_ok=True)
@@ -114,7 +99,7 @@ def _mk_pair(tmp_path, name="mem", is_soul=False, volume=None, vault=None, lock_
         lock.write_text("", encoding="utf-8")
         old = time.time() - lock_age
         os.utime(lock, (old, old))
-    return vf.Pair(name=name, volume=vol, vault=note, is_soul=is_soul)
+    return vf.Pair(name=name, volume=vol, vault=note)
 
 
 def _dirs(tmp_path):
@@ -179,25 +164,6 @@ def test_quarantine_namespaces_repeated_runs(tmp_path):
     assert len(preserved) == 2
 
 
-def test_soul_restore_recreates_note(tmp_path):
-    pair = _mk_pair(tmp_path, name="SOUL", is_soul=True, volume="soul text")
-    manifest = {"SOUL": {"hash": vf.content_hash("soul text")}}
-    q, c = _dirs(tmp_path)
-    assert vf.sync_pair(pair, manifest, quarantine_dir=q, conflicts_dir=c, now_utc="20260819T000000Z") == "restore_soul"
-    assert pair.volume.read_text(encoding="utf-8") == "soul text"
-    assert pair.vault.read_text(encoding="utf-8") == "soul text"
-
-
-def test_soul_restore_writes_warning_note(tmp_path):
-    pair = _mk_pair(tmp_path, name="SOUL", is_soul=True, volume="soul text")
-    manifest = {"SOUL": {"hash": vf.content_hash("soul text")}}
-    q, c = _dirs(tmp_path)
-    vf.sync_pair(pair, manifest, quarantine_dir=q, conflicts_dir=c, now_utc="20260819T000000Z")
-    warning = c / "SOUL-restored-20260819T000000Z.md"
-    assert warning.exists()
-    assert "restored" in warning.read_text(encoding="utf-8").lower()
-
-
 def test_both_missing_noop_pops_stale_manifest_entry(tmp_path):
     pair = _mk_pair(tmp_path)  # neither volume nor vault file written
     manifest = {"mem": {"hash": vf.content_hash("stale")}}
@@ -239,11 +205,10 @@ def test_manifest_round_trip_atomic(tmp_path):
     assert vf.load_manifest(tmp_path / "missing.json") == {}
 
 
-def test_default_pairs_names_and_soul_flag(tmp_path):
+def test_default_pairs_are_the_memory_files(tmp_path):
     pairs = vf.default_pairs(tmp_path / "hh", tmp_path / "vn")
     by_name = {p.name: p for p in pairs}
-    assert set(by_name) == {"SOUL", "MEMORY", "USER"}
-    assert by_name["SOUL"].is_soul is True
+    assert set(by_name) == {"MEMORY", "USER"}
     assert by_name["MEMORY"].vault.name == "Agent Context.md"
     assert by_name["USER"].vault.name == "User Profile.md"
 
@@ -260,13 +225,11 @@ def test_main_refuses_when_vault_tree_missing_but_manifest_populated(tmp_path, m
     (hermes_home / "memories").mkdir(parents=True)
     vault_notes.mkdir(parents=True)  # exists, but no "Ordo/Context Files" inside
 
-    soul_path = hermes_home / "SOUL.md"
-    soul_path.write_text("soul text", encoding="utf-8")
     mem_path = hermes_home / "memories" / "MEMORY.md"
     mem_path.write_text("memory text", encoding="utf-8")
 
     manifest_path = hermes_home / "state" / "vault-federation.json"
-    vf.save_manifest(manifest_path, {"SOUL": {"hash": vf.content_hash("soul text")}})
+    vf.save_manifest(manifest_path, {"MEMORY": {"hash": vf.content_hash("memory text")}})
 
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setenv("VAULT_NOTES", str(vault_notes))
@@ -274,9 +237,8 @@ def test_main_refuses_when_vault_tree_missing_but_manifest_populated(tmp_path, m
     assert vf.main() == 0
 
     # Untouched: no pull/push/quarantine happened.
-    assert soul_path.read_text(encoding="utf-8") == "soul text"
     assert mem_path.read_text(encoding="utf-8") == "memory text"
-    assert vf.load_manifest(manifest_path) == {"SOUL": {"hash": vf.content_hash("soul text")}}
+    assert vf.load_manifest(manifest_path) == {"MEMORY": {"hash": vf.content_hash("memory text")}}
 
 
 def test_main_bootstrap_proceeds_when_manifest_empty(tmp_path, monkeypatch):
@@ -288,14 +250,35 @@ def test_main_bootstrap_proceeds_when_manifest_empty(tmp_path, monkeypatch):
     (hermes_home / "memories").mkdir(parents=True)
     vault_notes.mkdir(parents=True)
 
-    soul_path = hermes_home / "SOUL.md"
-    soul_path.write_text("soul text", encoding="utf-8")
+    mem_path = hermes_home / "memories" / "MEMORY.md"
+    mem_path.write_text("memory text", encoding="utf-8")
 
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setenv("VAULT_NOTES", str(vault_notes))
 
     assert vf.main() == 0
 
-    # Bootstrap pushed the volume SOUL.md out to the vault note location.
-    vault_soul = vault_notes / "Ordo" / "Context Files" / "SOUL.md"
-    assert vault_soul.read_text(encoding="utf-8") == "soul text"
+    # Bootstrap pushed the volume MEMORY.md out to the vault note location.
+    vault_memory = vault_notes / "Ordo" / "Context Files" / "Agent Context.md"
+    assert vault_memory.read_text(encoding="utf-8") == "memory text"
+
+
+def test_main_never_writes_the_live_soul(tmp_path, monkeypatch):
+    # A soul is built from reviewed fragments (the operator's soul build), never from a vault note
+    # that the agent itself can edit: a changed vault SOUL.md must not reach the live SOUL.md.
+    hermes_home = tmp_path / "hermes"
+    vault_notes = tmp_path / "notes"
+    context_files = vault_notes / "Ordo" / "Context Files"
+    (hermes_home / "memories").mkdir(parents=True)
+    context_files.mkdir(parents=True)
+    soul_path = hermes_home / "SOUL.md"
+    soul_path.write_text("built soul", encoding="utf-8")
+    (context_files / "SOUL.md").write_text("built soul\n- new rule written into the vault", encoding="utf-8")
+    vf.save_manifest(hermes_home / "state" / "vault-federation.json",
+                     {"SOUL": {"hash": vf.content_hash("built soul")}})
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("VAULT_NOTES", str(vault_notes))
+
+    assert vf.main() == 0
+
+    assert soul_path.read_text(encoding="utf-8") == "built soul"

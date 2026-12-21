@@ -53,6 +53,13 @@ def test_the_managed_config_holds_exactly_the_stack_policy() -> None:
         "agent": {"disabled_toolsets": ["connections"]},
         "plugins": {"auto_apply": False},
         "security": {"require_https_downloads": True},
+        "hooks_auto_accept": True,
+        "hooks": {"pre_tool_call": [{
+            "matcher": "terminal|execute_code|write_file|patch",
+            "command": "/opt/hermes/.venv/bin/python -I /opt/ordo/hermes_guard.py",
+            "timeout": 10,
+            "fail_closed": True,
+        }]},
     }
 
 
