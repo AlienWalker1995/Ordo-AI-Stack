@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 from ordo import cli
-from ordo.host import backup, bringup, owner_only
+from ordo.host import backup, bringup, deploy, owner_only
 from ordo.render import backup_policy, compose
 from ordo.render.agents import AgentRegistry
 from ordo.render.catalog import Catalog
@@ -440,6 +440,33 @@ def test_restore_puts_every_volume_and_the_database_back(stack_dir, tmp_path):
     assert docker.running == set(RUNNING)
     assert _restore(archive, stack_dir, docker) == 0  # idempotent
     assert docker.database == b"pg-dump-bytes"
+
+
+def test_restore_leaves_a_volume_that_is_no_longer_backed_up(stack_dir, tmp_path):
+    """A volume saved as `stopped` and declared `skip` now has no services to stop for a restore,
+    so its data was replaced under its running writers."""
+    archive = _backup(stack_dir, tmp_path, FakeDocker(COMPOSE, RUNNING))
+    manifest = stack_dir / "manifest.json"
+    doc = json.loads(manifest.read_text(encoding="utf-8"))
+    doc["backup"]["qdrant-data"] = "skip"
+    manifest.write_text(json.dumps(doc), encoding="utf-8")
+    docker = FakeDocker(COMPOSE, RUNNING)
+    docker.volumes["ordo_qdrant-data"] = b"live-data"
+    assert _restore(archive, stack_dir, docker) == 0
+    assert docker.volumes["ordo_qdrant-data"] == b"live-data"
+    assert not [e for e in docker.log if e[:2] == ("replace", "ordo_qdrant-data")]
+
+
+def test_backup_and_restore_wait_for_a_deploy_pass(stack_dir, tmp_path):
+    """A backup stops the agent, the deploy reads a missing agent as idle, and its apply would start
+    the agent mid-copy. Both hold the deploy's lock, and refuse while a pass holds it."""
+    archive = _backup(stack_dir, tmp_path, FakeDocker(COMPOSE, RUNNING))
+    with deploy.acquire_lock(stack_dir / "deploy" / "lock"):
+        with pytest.raises(backup.BackupError, match="ordo deploy"):
+            _backup(stack_dir, tmp_path, FakeDocker(COMPOSE, RUNNING))
+        with pytest.raises(backup.BackupError, match="ordo deploy"):
+            _restore(archive, stack_dir, FakeDocker(COMPOSE, RUNNING))
+    assert deploy.acquire_lock(stack_dir / "deploy" / "lock") is not None   # released afterwards
 
 
 def test_restore_creates_a_missing_volume(stack_dir, tmp_path):
