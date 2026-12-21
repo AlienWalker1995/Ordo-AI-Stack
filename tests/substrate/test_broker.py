@@ -55,7 +55,8 @@ def test_docker_backend_scopes_to_its_project_via_compose_service_name():
     assert d._guard("ordo-agent") == "agent"
     # anything shaped like a raw path / not a bare service name is refused (belt-and-braces)
     import pytest
-    for bad in ("../etc", "a/b", " spaced ", ""):
+    # ... and so is a name `docker compose` would read as an option.
+    for bad in ("../etc", "a/b", " spaced ", "", "--remove-orphans", "-h", "ordo---force"):
         with pytest.raises(ValueError):
             d._guard(bad)
 

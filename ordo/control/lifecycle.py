@@ -16,7 +16,14 @@ from typing import Any
 
 from ..render.stack import lifecycle_group
 from . import logs
-from .broker import SELF_REFERENTIAL_SERVICES, Broker, NoContainer, SelfReferentialService, lifecycle_service_name
+from .broker import (
+    SELF_REFERENTIAL_SERVICES,
+    Broker,
+    NoContainer,
+    SelfReferentialService,
+    compose_service_name,
+    lifecycle_service_name,
+)
 from .responses import CONFIRM_REQUIRED, confirmed, error
 from .scheduler import Scheduler
 
@@ -121,7 +128,10 @@ class Lifecycle:
         if not isinstance(service, str) or not service.strip():
             return None, error(400, f"service must be a non-empty compose service name, got {service!r}; "
                                     "omit it to act on the whole stack")
-        return service, None
+        try:
+            return compose_service_name(self.broker.backend.project, service), None
+        except ValueError as e:
+            return None, error(400, str(e))
 
     def restart_members(self, members: list[str]) -> None:
         """Restart each member, after its owner has its new namespace. A restart, not a start:
@@ -134,18 +144,19 @@ class Lifecycle:
                 raise RuntimeError(f"netns member {member!r} was not restarted and has no network "
                                    f"until it is: {e}") from e
 
-    def refusal(self, service_id: str) -> dict[str, Any] | None:
-        """403 for a service that serves this request (SELF_REFERENTIAL_SERVICES: the host cycles
+    def resolve(self, service_id: str) -> tuple[str, dict[str, Any] | None]:
+        """(service, error) for a service verb. The bare name is what every later step uses: the
+        backend also accepts `<project>-<service>-<n>`, which the lease check would not recognise.
+        403 for a service that serves this request (SELF_REFERENTIAL_SERVICES: the host cycles
         those), 400 for a name that is no compose service name. Asked before anything acts, so a
         refused verb never touches the service's netns members first; the backend's own guard
         stays as the backstop."""
         try:
-            lifecycle_service_name(self.broker.backend.project, service_id)
+            return lifecycle_service_name(self.broker.backend.project, service_id), None
         except SelfReferentialService as e:
-            return error(403, str(e))
+            return service_id, error(403, str(e))
         except ValueError as e:
-            return error(400, str(e))
-        return None
+            return service_id, error(400, str(e))
 
     @staticmethod
     def with_members(payload: dict[str, Any], members: list[str]) -> dict[str, Any]:
@@ -156,7 +167,7 @@ class Lifecycle:
     def service_start(self, service_id: str, body: dict[str, Any]) -> dict[str, Any]:
         if not self.broker:
             return error(503, "no broker configured")
-        refusal = self.refusal(service_id)
+        service_id, refusal = self.resolve(service_id)
         if refusal:
             return refusal
         if body.get("dry_run"):
@@ -180,7 +191,7 @@ class Lifecycle:
     def service_stop(self, service_id: str, body: dict[str, Any]) -> dict[str, Any]:
         if not self.broker:
             return error(503, "no broker configured")
-        refusal = self.refusal(service_id)
+        service_id, refusal = self.resolve(service_id)
         if refusal:
             return refusal
         if body.get("dry_run"):
@@ -203,7 +214,7 @@ class Lifecycle:
     def service_restart(self, service_id: str, body: dict[str, Any]) -> dict[str, Any]:
         if not self.broker:
             return error(503, "no broker configured")
-        refusal = self.refusal(service_id)
+        service_id, refusal = self.resolve(service_id)
         if refusal:
             return refusal
         if body.get("dry_run"):
@@ -258,7 +269,7 @@ class Lifecycle:
     def service_recreate(self, service_id: str, body: dict[str, Any]) -> dict[str, Any]:
         if not self.broker:
             return error(503, "no broker configured")
-        refusal = self.refusal(service_id)
+        service_id, refusal = self.resolve(service_id)
         if refusal:
             return refusal
         if body.get("dry_run"):
@@ -318,7 +329,7 @@ class Lifecycle:
         project = re.escape(self.broker.backend.project)
         for service in SELF_REFERENTIAL_SERVICES:
             if re.fullmatch(rf"{project}-{re.escape(service)}-\d+", name):
-                return self.refusal(service)
+                return self.resolve(service)[1]
         try:
             members = self.container_members(name)
         except LifecycleGroupUnknown as e:

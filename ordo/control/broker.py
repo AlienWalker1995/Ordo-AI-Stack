@@ -292,13 +292,15 @@ def compose_service_name(project: str, service: str) -> str:
     container so a caller can't smuggle one in. A service that already carries this project's
     prefix is normalized back to the bare service name.
     """
-    if "/" in service or service.strip() != service or not service:
-        raise ValueError(f"not a valid compose service name for '{project}': {service!r}")
+    name = service
     if service.startswith(f"{project}-"):
         # tolerate the fully-qualified form: strip the project prefix (and any -N replica suffix)
         core = service[len(project) + 1:]
-        return core.rsplit("-", 1)[0] if core.rsplit("-", 1)[-1].isdigit() else core
-    return service
+        name = core.rsplit("-", 1)[0] if core.rsplit("-", 1)[-1].isdigit() else core
+    # Compose's own grammar for a service name. A leading `-` would reach docker as an option.
+    if not re.fullmatch(r"[a-zA-Z0-9._][a-zA-Z0-9._-]*", name):
+        raise ValueError(f"not a valid compose service name for '{project}': {service!r}")
+    return name
 
 
 class SelfReferentialService(ValueError):
