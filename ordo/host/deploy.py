@@ -593,8 +593,8 @@ def run_once(host: Host, *, out: Path, now: float | None = None) -> int:
             if lifted:
                 host.resume_agent()
             pause_note = " A drain's pause on the agent was lifted." if lifted else ""
-        except GateUnknown as e:
-            pause_note = f" The agent's pause could not be checked ({e}): run `hermes resume` if it is paused."
+        except GateUnknown as unknown:   # not `e`: leaving this block would unbind the error reported below
+            pause_note = f" The agent's pause could not be checked ({unknown}): run `hermes resume` if it is paused."
         _report(host, f"Deploy: the state file was unreadable ({e}) and was set aside as `{aside.name}`. "
                       f"Deploys continue from a clean state.{pause_note}")
 

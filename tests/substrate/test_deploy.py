@@ -1052,6 +1052,14 @@ def test_a_damaged_state_file_is_set_aside_and_reported(tmp_path):
     assert any("state file" in note for note in host.notes)
     assert list(path.parent.glob("state.json.unreadable-*"))
     assert state(tmp_path)["updated_at"]
+    def container_down() -> str | None:
+        raise deploy.GateUnknown("the agent container is not running")
+
+    host.agent_pause = container_down                    # damaged while the agent is down:
+    path.write_text("", encoding="utf-8")                # still set aside and reported
+    assert deploy.run_once(host, out=tmp_path, now=T0 + 180) == 0
+    assert "could not be checked" in host.notes[-1] and "hermes resume" in host.notes[-1]
+    del host.agent_pause
     path.write_text("null", encoding="utf-8")            # valid JSON that is not a state
     assert deploy.run_once(host, out=tmp_path, now=T0 + 240) == 0
     assert state(tmp_path)["updated_at"]
