@@ -52,8 +52,10 @@ FAILURE BEHAVIOUR (all deliberate)
     * Arbiter restarts -> it adopts the leases it saved to disk, so heartbeats keep succeeding.
       If it lost the lease anyway, a heartbeat 404s and the gate re-acquires rather than letting
       the resident be restored into VRAM the render is still using.
-    * Upstream unreachable while polling -> treated as NOT busy, so a dead upstream drains and
-      releases the card instead of pinning it.
+    * Upstream gone while polling (connection refused) -> treated as NOT busy, so a dead upstream
+      drains and releases the card instead of pinning it.
+    * Upstream answers badly (a timeout, an error status, a body that is not JSON) -> treated as
+      BUSY: it is up and may be rendering, so the card is kept until the max-hold restart below.
     * Upstream WEDGED (alive, still reports outstanding work, making no progress) -> the one case
       the scheduler's TTL cannot catch, because a live gate keeps heartbeating. Capped by
       GATE_MAX_HOLD_SECONDS: residency is released and the condition logged as an alarm, because
