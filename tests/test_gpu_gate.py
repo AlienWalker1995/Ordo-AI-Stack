@@ -381,18 +381,39 @@ async def test_back_to_back_submissions_share_one_residency(harness):
 
 
 @pytest.mark.asyncio
-async def test_unreachable_upstream_drains_instead_of_pinning_the_card(harness):
-    """If we cannot see the upstream we must give the GPU back, not hold it forever."""
+async def test_an_upstream_that_is_gone_drains_instead_of_pinning_the_card(harness):
+    """Nothing listens on the upstream's port: the process is gone and holds no VRAM, so the GPU
+    goes back instead of being held forever."""
     ops, upstream = StubOps(), StubUpstream()
     url, app = await harness(ops, upstream)
     async with aiohttp.ClientSession() as s:
         async with s.post(f"{url}/prompt", json={"prompt": {}}) as r:
             assert r.status == 200
     assert app[gate.RESIDENCY].held
-    upstream.reachable = False
-    await asyncio.sleep(0.6)
+    app[gate.RESIDENCY].cfg.upstream = "http://127.0.0.1:1"   # connection refused
+    for _ in range(100):   # a refused connection takes about 2s on Windows
+        if not app[gate.RESIDENCY].held:
+            break
+        await asyncio.sleep(0.1)
     assert not app[gate.RESIDENCY].held
     assert ops.completes[-1] == "gate-comfyui"   # released, not held on an invisible upstream
+
+
+@pytest.mark.asyncio
+async def test_an_upstream_that_answers_with_an_error_keeps_the_card(harness):
+    """A process that is up but cannot answer /queue (hung, erroring) may still hold its VRAM.
+    Releasing would restore the chat model beside it: two tenants on one card. The card is kept,
+    and the max-hold restart is what ends it."""
+    ops, upstream = StubOps(), StubUpstream()
+    url, app = await harness(ops, upstream)
+    async with aiohttp.ClientSession() as s:
+        async with s.post(f"{url}/prompt", json={"prompt": {}}) as r:
+            assert r.status == 200
+    released_before = len(ops.completes)   # startup clears any stranded lease once
+    upstream.reachable = False   # /queue answers 500
+    await asyncio.sleep(0.6)
+    assert app[gate.RESIDENCY].held
+    assert len(ops.completes) == released_before
 
 
 # --- 4. nothing leaks ------------------------------------------------------------------------
