@@ -18,6 +18,7 @@ provides: [tools]
 # at ops-controller directly). Declared here, the key reaches only this service, as a file.
 secrets:
   - OPS_CONTROLLER_TOKEN
+  - ORCHESTRATION_MCP_TOKEN    # what the gateway presents to this server (`mcp.auth`); no other caller has it
 # No plugin-level depends_on: the target is the CORE `dashboard` service (always present, not a
 # plugin), so there's no plugin dependency to gate on. (A plugin `depends_on` must name an enabled
 # PLUGIN or the plugin is dropped; `dashboard` is core, so listing it would wrongly drop this MCP.)
@@ -29,8 +30,9 @@ mcp:
   port: 9000
   # Reaches dashboard:8080 on the stack network (plus the internal MCP network LiteLLM dials).
   network: stack
-  # server.py reads it with secret_env.read_secret (OPS_CONTROLLER_TOKEN_FILE).
-  secret_files: [OPS_CONTROLLER_TOKEN]
+  auth: {type: bearer_token, secret: ORCHESTRATION_MCP_TOKEN}
+  # server.py reads them with secret_env.read_secret (<NAME>_FILE).
+  secret_files: [OPS_CONTROLLER_TOKEN, ORCHESTRATION_MCP_TOKEN]
   env:
     ORCHESTRATION_DASHBOARD_URL: http://dashboard:8080
   tools: [orchestration_readiness, list_templates, comfyui_status, list_models, gpu_status]
