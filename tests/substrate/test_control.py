@@ -10,6 +10,7 @@ from ordo.control.broker import Broker, MockBackend
 from ordo.control.scheduler import Scheduler
 from ordo.render.catalog import Catalog
 from ordo.render.plugins import PluginRegistry
+from ordo.render.stack import ON_DEMAND_LABEL
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = Catalog.load(ROOT / "catalog" / "models.yaml")
@@ -118,6 +119,21 @@ def test_a_lease_id_cannot_name_a_service(tmp_path):
         code, body = cp.route("POST", route, {"id": "caddy", "vram_gb": 0})
         assert code == 400 and "service" in body["error"], route
     assert cp.broker.backend.stopped == [] and cp.broker.backend.started == []
+    # The id is read the same way by every lease route: padded, it still names the service, and an
+    # empty one is refused (it was admitted, and no route could release it).
+    assert cp.route("POST", "/jobs", {"id": " caddy ", "vram_gb": 0})[0] == 400
+    assert cp.route("POST", "/jobs", {"id": "  ", "vram_gb": 0})[0] == 400
+    assert cp.route("GET", "/status")[1]["gpu"]["running"] == []
+
+
+def test_a_lease_named_for_an_on_demand_service_starts_it(tmp_path):
+    """The one service a lease may name: an on-demand one has no container until a lease asks."""
+    cp, _ = _cp(tmp_path)
+    cp.broker.backend.compose_doc = {"services": {"smart": {"labels": {ON_DEMAND_LABEL: "true"}}}}
+    code, body = cp.route("POST", "/jobs", {"id": " smart", "vram_gb": 1})
+    assert code == 200 and [job["id"] for job in body["running"]] == ["smart"]
+    assert cp.broker.backend.compose_up_calls == ["smart"]
+    assert cp.route("POST", "/jobs/complete", {"id": "smart"})[0] == 200
 
 
 def test_a_lease_needs_a_finite_size_that_is_not_negative(tmp_path):
