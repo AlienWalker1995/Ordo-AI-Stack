@@ -307,6 +307,22 @@ async def test_a_declared_custom_submit_path_takes_residency_first(harness):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/x/../prompt", "/x/%2e%2e/prompt", "/./prompt", "/%70rompt"])
+async def test_a_submission_is_recognised_by_the_path_the_upstream_receives(harness, path):
+    """The HTTP client collapses `..` before it sends. The gate judged the raw path, so
+    `POST /x/../prompt` reached the upstream as a submission with no lease."""
+    ops, upstream = StubOps(), StubUpstream()
+    url, _app = await harness(ops, upstream)
+    host, port = url.removeprefix("http://").split(":")
+    reader, writer = await asyncio.open_connection(host, int(port))
+    writer.write(f"POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}".encode())
+    await writer.drain()
+    await reader.read()
+    writer.close()
+    assert upstream.prompts == [{}], f"{path} should reach the upstream as /prompt"
+    assert ops.jobs == ["gate-comfyui"], f"{path} was forwarded without a lease"
+
+
 async def test_the_api_prefixed_submit_path_is_gated_too(harness):
     """/api/prompt is the same handler behind the frontend prefix — an ungated alias would be a
     live bypass straight to the GPU."""
