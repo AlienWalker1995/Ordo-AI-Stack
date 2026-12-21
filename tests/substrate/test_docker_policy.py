@@ -43,6 +43,13 @@ def test_an_ordinary_container_is_allowed(host_config):
     {"Mounts": [{"type": "BIND", "source": "/etc", "target": "/h"}]},
     {"Mounts": [{"Type": "volume", "Source": "v", "Target": "/h", "VolumeOptions": {"DriverConfig": {
         "Options": {"type": "none", "o": "bind", "device": "/"}}}}]},
+    # The engine reads the bind from `o` and ignores the type.
+    {"Mounts": [{"Type": "volume", "Source": "v", "Target": "/h", "VolumeOptions": {"DriverConfig": {
+        "Options": {"type": "tmpfs", "o": "size=1m,rbind", "device": "/"}}}}]},
+    {"Mounts": [{"Type": "volume", "Source": "v", "Target": "/h", "VolumeOptions": {"DriverConfig": {
+        "Options": {"type": "tmpfs", "device": "/dev/sda1"}}}}]},
+    {"Mounts": [{"Type": "volume", "Source": "v", "Target": "/h", "VolumeOptions": {"DriverConfig": {
+        "Options": {"type": "tmpfs", "device": "tmpfs", "an-option-of-a-later-engine": "x"}}}}]},
     {"AnOptionOfALaterEngine": True},
 ])
 def test_a_container_that_could_reach_the_host_is_refused(host_config):
@@ -136,3 +143,8 @@ def test_a_gpu_container_needs_a_running_lease():
 ])
 def test_a_container_that_reaches_the_host_is_recognised(inspected, enters_host):
     assert (policy.extra_rights(inspected) is not None) is enters_host
+
+
+def test_a_memory_volume_is_allowed():
+    policy.check_volume_options("local", {"type": "tmpfs", "device": "tmpfs", "o": "size=100m,uid=1000,noexec"})
+    policy.check_volume_options(None, None)

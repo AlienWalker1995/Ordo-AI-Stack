@@ -145,8 +145,8 @@ class ContainerBackend(Protocol):
     project: str   # this backend's compose project
     def start(self, service: str) -> None: ...
     def stop(self, service: str) -> None: ...
-    # Stop the containers the agent started under this lease (docker_policy.LEASE_LABEL).
-    def stop_lease_containers(self, job_id: str) -> None: ...
+    # Stop the containers that name a lease (docker_policy.LEASE_LABEL) which is not in `running`.
+    def stop_ended_lease_containers(self, running: list[str]) -> None: ...
     def restart(self, service: str) -> None: ...
     # Both streams of the service's container in time order, as (timestamp, text) lines
     # (ordo/control/logs.py). `since` is RFC 3339 or a docker duration, inclusive as docker reads
@@ -413,7 +413,6 @@ class MockBackend:
     def __init__(self, compose_doc: dict | None = None, project: str = "ordo") -> None:
         self.started: list[str] = []
         self.stopped: list[str] = []
-        self.leases_stopped: list[str] = []
         self.restarted: list[str] = []
         self.log_requests: list[tuple[str, int, str | None]] = []
         self.list_services_calls: list = []
@@ -580,8 +579,8 @@ class MockBackend:
         if container is not None:
             self._halt(container)
 
-    def stop_lease_containers(self, job_id: str) -> None:
-        self.leases_stopped.append(job_id)
+    def stop_ended_lease_containers(self, running: list[str]) -> None:
+        pass
 
     def restart(self, service: str) -> None:
         self.restarted.append(service)
@@ -1037,13 +1036,16 @@ class DockerBackend:
             return  # abstract lease job — no container to stop
         self._docker_stop(container)
 
-    def stop_lease_containers(self, job_id: str) -> None:
-        listed = subprocess.run(["docker", "ps", "-q", "--filter", f"label={LEASE_LABEL}={job_id}"],
+    def stop_ended_lease_containers(self, running: list[str]) -> None:
+        listed = subprocess.run(["docker", "ps", "--filter", f"label={LEASE_LABEL}",
+                                 "--format", '{{.ID}} {{.Label "' + LEASE_LABEL + '"}}'],
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         if listed.returncode != 0:
-            raise RuntimeError(f"cannot list the containers of lease {job_id!r}: {listed.stderr.strip()}")
-        for container in listed.stdout.split():
-            self._docker_stop(container)
+            raise RuntimeError(f"cannot list the containers of ended leases: {listed.stderr.strip()}")
+        for line in listed.stdout.splitlines():
+            container, _, lease = line.partition(" ")
+            if lease not in running:
+                self._docker_stop(container)
 
     def restart(self, service: str) -> None:  # pragma: no cover - needs real docker
         container = self._resolve(self._lifecycle_guard(service))
@@ -1595,6 +1597,9 @@ class Broker:
     def reconcile(self) -> bool:
         """Apply the scheduler's decisions. True when anything was admitted, evicted or restored.
         Callers hold the operation lock."""
+        # The agent's containers of a lease that ended come off the card before anything is started on
+        # it. When docker fails here nothing is decided yet, so the next tick does it again.
+        self.backend.stop_ended_lease_containers(self.scheduler.running_ids)
         rejected_before = set(self.scheduler.status()["rejected"])
         admitted, evicted = self.scheduler.pump()
         if admitted or evicted:
@@ -1712,7 +1717,6 @@ class Broker:
         self.scheduler.complete(job_id)  # takes effect at once: a withdrawn request is never admitted
         try:
             self.backend.stop(job_id)  # the job's own container, when it has one
-            self.backend.stop_lease_containers(job_id)  # before a resident comes back on the card
             self._reconcile_unless_busy()
         finally:
             self._persist()   # also when a docker call raised: the scheduler has already moved
@@ -1789,7 +1793,6 @@ class Broker:
             expired = self.scheduler.sweep_expired_leases()
             for job_id in expired:
                 self.backend.stop(job_id)  # best-effort: ensure the stranded job's container is down
-                self.backend.stop_lease_containers(job_id)
                 if self.history:
                     self.history.ended(job_id, "swept")
             changed = self.reconcile()

@@ -19,7 +19,11 @@ CONTAINERS = {
     "root": {"Id": "id-root", "Name": "/root", "Config": {"Labels": {}}, "HostConfig": {"Privileged": True}},
     "gpu": {"Id": "id-gpu", "Name": "/gpu", "Config": {"Labels": {}}, "HostConfig": {"DeviceRequests": [{}]}},
 }
-VOLUMES = {"mine": {"Labels": {"ordo.docker-guard": "1"}}, "data": {"Labels": None}}
+VOLUMES = {
+    "mine": {"Labels": {"ordo.docker-guard": "1"}}, "data": {"Labels": None},
+    "nfs": {"Options": {"type": "nfs", "o": "addr=nas,rw", "device": ":/x"}},
+    "host": {"Options": {"type": "tmpfs", "o": "ro,bind", "device": "/"}},   # made before the guard was there
+}
 
 
 class Engine:
@@ -122,6 +126,13 @@ def test_a_created_container_is_labelled_and_its_new_volume_can_be_removed_later
     ("DELETE", "/containers/web?v=1", None),
     ("DELETE", "/volumes/data", None),
     ("POST", "/volumes/create", {"Name": "x", "DriverOpts": {"type": "none", "o": "bind", "device": "/"}}),
+    ("POST", "/volumes/create", {"Name": "x", "DriverOpts": {"type": "tmpfs", "o": "bind", "device": "/"}}),
+    ("POST", "/volumes/create", {"Name": "ordo_docker-guard-code"}),
+    ("POST", "/containers/create", {"HostConfig": {"Binds": ["host:/h"]}}),
+    ("POST", "/commit?container=ops&repo=mine", {}),
+    ("POST", "/commit?container=root&repo=mine", {}),
+    ("POST", "/commit?container=web&container=ops&repo=mine", {}),
+    ("POST", "/commit?repo=mine", {}),
     ("POST", "/networks/n/disconnect", {"Container": "ops"}),
     ("POST", "/images/x/tag?repo=ordo/ops-controller&tag=1", None),
     ("POST", "/images/create?fromImage=docker.io/ordo/ops-controller", None),
@@ -138,9 +149,12 @@ def test_what_the_agent_needs_goes_through_with_the_containers_full_id(tmp_path)
     lease = {"Labels": {"ordo.lease": "job-1"}, "HostConfig": {"DeviceRequests": [{"Count": -1}]}}
     _, engine, _ = run(tmp_path, request("POST", "/v1.45/containers/web/exec", {"Cmd": ["ls"]}),
                        request("POST", "/containers/web/stop"), request("DELETE", "/volumes/mine"),
-                       request("POST", "/containers/create", lease))
+                       request("POST", "/containers/create", lease),
+                       request("POST", "/commit?container=web&repo=mine", {}),
+                       request("POST", "/containers/create", {"HostConfig": {"Binds": ["nfs:/v"]}}))
     assert engine.changes() == [("POST", "/v1.45/containers/id-web/exec"), ("POST", "/containers/id-web/stop"),
-                                ("DELETE", "/volumes/mine"), ("POST", "/containers/create")]
+                                ("DELETE", "/volumes/mine"), ("POST", "/containers/create"),
+                                ("POST", "/commit?container=web&repo=mine"), ("POST", "/containers/create")]
 
 
 def test_a_gpu_container_pinned_to_another_card_needs_no_lease(tmp_path):

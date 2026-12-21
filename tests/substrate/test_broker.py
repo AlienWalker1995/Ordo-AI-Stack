@@ -461,20 +461,30 @@ def test_the_agents_containers_of_a_lease_stop_before_the_model_comes_back(end):
     order = []
 
     class Ordered(MockBackend):
-        def stop_lease_containers(self, job_id):
-            order.append(f"stop the containers of {job_id}")
+        docker_answers = False
+
+        def stop_ended_lease_containers(self, running):
+            if not self.docker_answers:
+                raise RuntimeError("docker did not answer")
+            order.append(f"stop the containers of every lease but {running}")
 
         def start(self, service):
             order.append(f"start {service}")
 
-    sched = Scheduler(32)
-    broker = Broker(sched, Ordered())
+    sched, backend = Scheduler(32), Ordered()
+    broker = Broker(sched, backend)
     sched.cache_idle("inference-engine-gpu", 28)
+    backend.docker_answers = True
     broker.request(Job(id="render", vram_gb=30, est_seconds=1))
     order.clear()
-    if end == "complete":
-        broker.complete("render")
-    else:
-        sched.tick(10_000_000)
-        broker.sweep_leases()
-    assert order == ["stop the containers of render", "start inference-engine-gpu"]
+    backend.docker_answers = False
+    with pytest.raises(RuntimeError):
+        if end == "complete":
+            broker.complete("render")
+        else:
+            sched.tick(10_000_000)
+            broker.sweep_leases()
+    assert order == []   # still on the card, so the model stays down
+    backend.docker_answers = True
+    broker.sweep_leases()   # the timer's next tick
+    assert order == ["stop the containers of every lease but []", "start inference-engine-gpu"]

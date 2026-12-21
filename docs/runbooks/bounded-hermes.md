@@ -25,8 +25,13 @@ A folder mount is sent on as a mount of the `ordo_docker-guard-code` volume with
 the engine follows a link out of a bind mount's folder but not out of a volume. A path that does not
 exist is therefore an error, where plain Docker would create it.
 
-What this does not cover: the code folder is mounted read-write, so the agent can change anything the
-host runs from there. `ops-controller` down means no Docker for the agent.
+What this does not cover:
+
+- The code folder is mounted read-write, so the agent can change anything the host runs from there.
+- A container of the agent can mount any existing volume read-write, the stack's data included.
+- `exec` in an ordinary service can read that service's secrets. Each `exec` is in the audit log.
+
+`ops-controller` down means no Docker for the agent.
 
 ## First-class ops tools (the `ops-router` plugin)
 

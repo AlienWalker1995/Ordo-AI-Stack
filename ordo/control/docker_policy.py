@@ -262,12 +262,27 @@ def mount_from_code_volume(host_config: dict[str, Any], code_folder: str, volume
     return changed
 
 
+# What a memory volume's `o` may say.
+_TMPFS_OPTIONS = frozenset({"size", "mode", "uid", "gid", "nr_inodes", "ro", "rw", "noexec", "nosuid", "nodev", "noatime"})
+
+
+def _mount_words(options: Mapping[str, Any]) -> set[str]:
+    return {word.split("=", 1)[0].strip().casefold() for word in str(options.get("o") or "").split(",")} - {""}
+
+
+def binds_host_folder(volume: Mapping[str, Any]) -> bool:
+    """True for a volume (as the engine describes it) that is a folder of the host under another name."""
+    return bool(_mount_words(fields(volume.get("Options"))) & {"bind", "rbind"})
+
+
 def check_volume_options(driver: Any, options: Any) -> None:
-    """A `local` volume with a `device` is a bind mount of any host path under another name."""
+    """A `local` volume with `o=bind` is a bind mount of any host path, whatever its `type` says."""
     if str(driver or "local") != "local":
         raise Refused(f"volume driver {str(driver)[:60]!r} is not available to you, only the default one. {_ASK}")
-    if options and fields(options).get("type") != "tmpfs":
-        raise Refused(f"volume driver options can mount a host path, so only type=tmpfs is allowed. {_ASK}")
+    given = fields(options)
+    if given and (given.get("type") != "tmpfs" or str(given.get("device") or "tmpfs") != "tmpfs"
+                  or set(given) - {"type", "device", "o"} or _mount_words(given) - _TMPFS_OPTIONS):
+        raise Refused(f"volume driver options can mount a host path, so only a plain type=tmpfs is allowed. {_ASK}")
 
 
 def named_volumes(host_config: Any) -> list[str]:

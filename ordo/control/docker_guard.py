@@ -122,6 +122,11 @@ class DockerGuard:
             inspected = await self.inspect(call.name)
             path = path.replace(f"/containers/{call.name}", f"/containers/{inspected['Id']}", 1)
             self.check_container(action, inspected, request.query)
+        elif action == "image.commit":   # an image of a container holds its files
+            committed = policy.query_values(request.query, "container")
+            if len(committed) != 1:
+                raise Refused("a commit names one container")
+            self.check_container("container.copy", await self.inspect(committed[0]), "")
         if action in ("container.create", "container.exec", "container.update", "volume.create", "network.create",
                       "network.connect"):
             body = policy.parse_body(await read_body(request, reader))
@@ -179,6 +184,8 @@ class DockerGuard:
             if unknown := {key for key, value in given.items() if value} - {"name", "driver", "driveropts", "labels"}:
                 raise Refused(f"the volume option {sorted(unknown)[0][:60]!r} is not available to you")
             policy.check_volume_options(given.get("driver"), given.get("driveropts"))
+            if given.get("name") == self.code_volume:
+                raise Refused(f"the volume {self.code_volume} is the guard's own")
             policy.set_field(body, "Labels", {**dict(given.get("labels") or {}), **CREATED})
         elif action == "network.create" and str(given.get("driver") or "bridge") != "bridge":
             raise Refused("only bridge networks are available to you")
@@ -220,8 +227,12 @@ class DockerGuard:
 
     async def create_missing_volume(self, name: str) -> None:
         """The engine creates a missing volume without the label that lets the agent remove it again."""
+        if name == self.code_volume:
+            await self.ensure_code_volume()
+            return
         try:
-            await self.engine_json("GET", f"/volumes/{name}")
+            if policy.binds_host_folder(await self.engine_json("GET", f"/volumes/{name}")):
+                raise Refused(f"the volume {name} is a folder of the host. Ask the operator.")
         except EngineError as e:
             if e.status != 404:
                 raise
