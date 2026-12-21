@@ -1004,6 +1004,10 @@ def test_a_drain_is_given_up_on_time_while_the_remote_cannot_be_fetched(tmp_path
     host.fetch = unreachable
     deploy.run_once(host, out=tmp_path, now=DRAIN_AT + deploy.DRAIN_MAX_SECONDS)
     assert host.paused is None and state(tmp_path)["drain_since"] == 0.0
+    assert any("gave up draining" in note for note in host.notes)
+    del host.fetch                                    # the remote is back, the agent still busy:
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT + deploy.DRAIN_MAX_SECONDS + 120)
+    assert host.paused is None, "the same commit was drained for a second time"
 
 
 def test_a_drain_stays_recorded_while_the_agent_container_is_down(tmp_path):
@@ -1042,9 +1046,14 @@ def test_a_damaged_state_file_is_set_aside_and_reported(tmp_path):
     deploy.run_once(host, out=tmp_path, now=T0)
     path = tmp_path / "deploy" / "state.json"
     path.write_text("", encoding="utf-8")
+    host.paused = f"{deploy.DRAIN_REASON} for {NEW[:12]}"   # the lost state had a drain running
     assert deploy.run_once(host, out=tmp_path, now=T0 + 120) == 0
+    assert host.paused is None, "the drain's pause outlived the state that recorded it"
     assert any("state file" in note for note in host.notes)
     assert list(path.parent.glob("state.json.unreadable-*"))
+    assert state(tmp_path)["updated_at"]
+    path.write_text("null", encoding="utf-8")            # valid JSON that is not a state
+    assert deploy.run_once(host, out=tmp_path, now=T0 + 240) == 0
     assert state(tmp_path)["updated_at"]
 
 
