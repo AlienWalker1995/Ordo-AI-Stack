@@ -243,7 +243,10 @@ class State:
         self.updated_at = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(dataclasses.asdict(self), indent=2) + "\n", encoding="utf-8")
+        with tmp.open("w", encoding="utf-8") as f:
+            f.write(json.dumps(dataclasses.asdict(self), indent=2) + "\n")
+            f.flush()
+            os.fsync(f.fileno())   # a power loss must not leave an empty file behind the rename
         os.replace(tmp, path)
 
 
@@ -570,11 +573,23 @@ def run_once(host: Host, *, out: Path, now: float | None = None) -> int:
     now = time.time() if now is None else now
     deploy_dir = out / "deploy"
     state_path = deploy_dir / "state.json"
-    state = State.load(state_path)
+    try:
+        state = State.load(state_path)
+    except ValueError as e:
+        # A damaged file (a power loss mid-write) would crash every pass. Set it aside and start
+        # clean: the next deploy is a full apply, which changes nothing that is already current.
+        aside = state_path.with_name(f"{state_path.name}.unreadable-{int(now)}")
+        os.replace(state_path, aside)
+        state = State()
+        state.save(state_path)
+        _report(host, f"Deploy: the state file was unreadable ({e}) and was set aside as `{aside.name}`. "
+                      f"Deploys continue from a clean state.")
 
     try:
         target = host.fetch()
     except GateUnknown as e:
+        if state.drain_since and now - state.drain_since >= DRAIN_MAX_SECONDS:
+            _release_drain(host, state, state_path)   # the drain's time cap holds through an outage too
         return _wait(host, state, state_path, UNFETCHED, f"origin/{BRANCH} could not be fetched: {e}", now)
     if target in (state.deployed, state.failed):
         _release_drain(host, state, state_path)
@@ -911,7 +926,8 @@ class RealHost:
     def agent_pause(self) -> str | None:
         container = self._agent_container()
         if container is None:
-            return None
+            # Not "not paused": the pause file lives in the agent's volume and outlasts the container.
+            raise GateUnknown("the agent container is not running")
         proc = self._docker(["exec", container, "python3", "-c", _AGENT_PAUSE_SCRIPT])
         try:
             report = json.loads(proc.stdout)

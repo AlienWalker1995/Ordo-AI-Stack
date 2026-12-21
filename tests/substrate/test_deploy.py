@@ -990,6 +990,64 @@ def test_a_drain_that_takes_too_long_is_given_up_and_not_retried_for_that_commit
     assert host.calls == ["pause", "resume"]
 
 
+def test_a_drain_is_given_up_on_time_while_the_remote_cannot_be_fetched(tmp_path):
+    """The fetch runs before the drain's clock is read, so an outage kept the agent paused for as
+    long as it lasted."""
+    host = _busy_host()
+    deploy.run_once(host, out=tmp_path, now=T0)
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT)
+    assert host.paused is not None
+
+    def unreachable() -> str:
+        raise deploy.GateUnknown("could not resolve host")
+
+    host.fetch = unreachable
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT + deploy.DRAIN_MAX_SECONDS)
+    assert host.paused is None and state(tmp_path)["drain_since"] == 0.0
+
+
+def test_a_drain_stays_recorded_while_the_agent_container_is_down(tmp_path):
+    """With no agent container the pause cannot be read. Reading that as "not paused" forgot the
+    drain, and the pause file was still there when the agent came back: paused for good."""
+    host = _busy_host()
+    deploy.run_once(host, out=tmp_path, now=T0)
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT)
+    drain_since = state(tmp_path)["drain_since"]
+
+    def container_down() -> str | None:
+        raise deploy.GateUnknown("the agent container is not running")
+
+    reader, host.agent_pause = host.agent_pause, container_down
+    host.target = OLD   # nothing left to deploy: the drain is released
+    saved = state(tmp_path)
+    saved["deployed"] = OLD
+    (tmp_path / "deploy" / "state.json").write_text(json.dumps(saved), encoding="utf-8")
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT + 120)
+    assert state(tmp_path)["drain_since"] == drain_since
+    host.agent_pause = reader
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT + 240)
+    assert host.paused is None and state(tmp_path)["drain_since"] == 0.0
+
+
+def test_the_real_host_cannot_read_the_pause_of_an_agent_that_is_down(monkeypatch):
+    host = _probe_host(monkeypatch, "", container=None)
+    with pytest.raises(deploy.GateUnknown):
+        host.agent_pause()
+
+
+def test_a_damaged_state_file_is_set_aside_and_reported(tmp_path):
+    """A power loss can leave the state file empty. Every pass then crashed on it, with nothing
+    sent to the operator."""
+    host = FakeHost()
+    deploy.run_once(host, out=tmp_path, now=T0)
+    path = tmp_path / "deploy" / "state.json"
+    path.write_text("", encoding="utf-8")
+    assert deploy.run_once(host, out=tmp_path, now=T0 + 120) == 0
+    assert any("state file" in note for note in host.notes)
+    assert list(path.parent.glob("state.json.unreadable-*"))
+    assert state(tmp_path)["updated_at"]
+
+
 def test_a_newer_commit_is_drained_for_after_a_drain_was_given_up(tmp_path):
     host = _busy_host()
     deploy.run_once(host, out=tmp_path, now=T0)
