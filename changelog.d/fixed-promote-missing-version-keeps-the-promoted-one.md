@@ -1,0 +1,1 @@
+- **Promoting a workflow version that does not exist no longer un-promotes the current one.** `POST /api/orchestration/workflows/<id>/promote?version=<missing>` cleared the promoted version, saved, and then answered 404. The promoted version is now cleared only when the requested one exists.

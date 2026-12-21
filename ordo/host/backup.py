@@ -24,6 +24,7 @@ of `ordo up` (ordo/host/bringup.py). A restore refuses while any GPU lease is he
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime
 import hashlib
@@ -37,14 +38,14 @@ import sys
 import tarfile
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import IO, Any
 
 from ..render import backup_policy, stack
 from ..render.changed_set import OPS_CONTROLLER_SERVICE
 from ..render.models_volume import HELPER_IMAGE
-from . import bringup, parity
+from . import bringup, deploy, parity
 from .owner_only import require_owner_only, restrict_to_owner, write_owner_only
 
 ARCHIVE_FORMAT = 1
@@ -681,9 +682,29 @@ def _add_file(tar: tarfile.TarFile, path: Path, member: str) -> dict[str, Any]:
     return {"member": member, "sha256": _sha256_file(path), "bytes": path.stat().st_size}
 
 
-def run_backup(*, stack_dir: Path, project: str, dest: Path, only: Sequence[str] | None, dry_run: bool,
-               docker: Docker | None = None, now: datetime.datetime | None = None) -> Path | None:
+@contextlib.contextmanager
+def _no_deploy(stack_dir: Path, dry_run: bool) -> Iterator[None]:
+    """Hold the scheduled deploy's lock while volumes are being read or replaced. A backup stops the
+    agent to copy its volume, the deploy reads a missing agent as "not busy", and its apply would
+    start the agent again in the middle of the copy."""
+    if dry_run:
+        yield
+        return
+    lock = deploy.acquire_lock(stack_dir / "deploy" / "lock")
+    if lock is None:
+        raise BackupError("an `ordo deploy` pass is running; run this again when it has finished")
+    with lock:
+        yield
+
+
+def run_backup(*, stack_dir: Path, dry_run: bool, **kwargs: Any) -> Path | None:
     """Write one archive of the stack's state to `dest`; returns its path (None on a dry run)."""
+    with _no_deploy(stack_dir, dry_run):
+        return _run_backup(stack_dir=stack_dir, dry_run=dry_run, **kwargs)
+
+
+def _run_backup(*, stack_dir: Path, project: str, dest: Path, only: Sequence[str] | None, dry_run: bool,
+                docker: Docker | None = None, now: datetime.datetime | None = None) -> Path | None:
     check_destination(dest, stack_dir)
     doc, env, policy = load_stack(stack_dir)
     plans = plan(doc, policy, project=project, env=env, only=only)
@@ -792,10 +813,15 @@ def _image_changes(entry: Mapping[str, Any], doc: Mapping[str, Any], env: Mappin
     return changes
 
 
-def run_restore(*, archive: Path, stack_dir: Path, project: str, only: Sequence[str] | None, dry_run: bool,
-                allow_image_change: bool = False, docker: Docker | None = None) -> int:
+def run_restore(*, stack_dir: Path, dry_run: bool, **kwargs: Any) -> int:
     """Put the archive's state back into the stack. Exit codes: 0 done, 1 refused or failed,
     2 refused because of the GPU lease (as `ordo up`)."""
+    with _no_deploy(stack_dir, dry_run):
+        return _run_restore(stack_dir=stack_dir, dry_run=dry_run, **kwargs)
+
+
+def _run_restore(*, archive: Path, stack_dir: Path, project: str, only: Sequence[str] | None, dry_run: bool,
+                 allow_image_change: bool = False, docker: Docker | None = None) -> int:
     manifest = read_manifest(archive)
     if manifest.get("project") != project:
         raise BackupError(f"{archive} is a backup of project {manifest.get('project')!r}, not {project!r} "
@@ -826,6 +852,10 @@ def run_restore(*, archive: Path, stack_dir: Path, project: str, only: Sequence[
         p = current.get(entry["volume"])
         if p is None:
             print(f"  [{entry['method']}] {entry['volume']}: not in the rendered stack now; left in the archive")
+            continue
+        if p.method == backup_policy.SKIP:
+            # No services are stopped for a `skip` volume, so replacing it would write under them.
+            print(f"  [{entry['method']}] {entry['volume']}: declared `skip` now; left in the archive")
             continue
         if p.method != entry["method"] and backup_policy.PG_DUMP in (p.method, entry["method"]):
             raise BackupError(f"{entry['volume']} was saved as {entry['method']} but is declared {p.method} now; "

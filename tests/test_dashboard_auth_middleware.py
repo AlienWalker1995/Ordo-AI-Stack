@@ -219,6 +219,26 @@ class TestEdgeIdentity:
         assert r.status_code == 200, r.text
         ops_http.request.assert_awaited_once()
 
+    @pytest.mark.parametrize("site", ["same-site", "cross-site"])
+    def test_a_signed_in_browser_cannot_be_driven_from_another_page(self, from_edge, ops_http, site):
+        """The SSO cookie covers every host of the tailnet domain and rides a same-site form post,
+        so a page on another host could stop a service with the operator's session."""
+        resp = from_edge.post("/api/ops/services/searxng/stop",
+                              headers={"X-Forwarded-Email": "op@example.com", "Sec-Fetch-Site": site})
+        assert resp.status_code == 403
+        ops_http.request.assert_not_awaited()
+
+    @pytest.mark.parametrize("site", ["same-origin", "none"])
+    def test_the_dashboard_own_pages_still_act(self, from_edge, site):
+        resp = from_edge.post("/api/ops/services/searxng/stop",
+                              headers={"X-Forwarded-Email": "op@example.com", "Sec-Fetch-Site": site})
+        assert resp.status_code not in (401, 403)
+
+    def test_a_bearer_caller_is_not_a_browser(self, from_other_container):
+        resp = from_other_container.post("/api/ops/services/searxng/stop",
+                                         headers={"Authorization": f"Bearer {OPS_TOKEN}", "Sec-Fetch-Site": "cross-site"})
+        assert resp.status_code != 403
+
     def test_caddy_without_identity_is_refused(self, from_edge):
         """Fail closed: a request through the edge that carries no identity is anonymous."""
         assert from_edge.post("/api/ops/services/searxng/restart").status_code == 401

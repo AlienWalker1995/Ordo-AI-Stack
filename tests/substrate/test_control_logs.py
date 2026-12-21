@@ -232,6 +232,13 @@ def test_a_dry_run_of_a_refused_verb_is_refused_too(cp):
     assert cp.route("POST", "/services/agent/restart", {"dry_run": True})[0] == 403
 
 
+def test_restarting_the_control_plane_by_container_name_is_403(cp, backend):
+    """The stop half of the restart would kill the process serving this request."""
+    for name in ("ordo-agent-1", "ordo-ops-controller-1"):
+        assert cp.route("POST", f"/containers/{name}/restart", {"confirm": True})[0] == 403, name
+    assert backend.restarted == []
+
+
 @pytest.mark.parametrize("verb", ["start", "stop", "restart", "recreate"])
 def test_a_name_that_is_no_service_name_is_400(cp, verb):
     status, body = cp.route("POST", f"/services/a/b/{verb}", {"confirm": True})

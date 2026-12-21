@@ -128,7 +128,15 @@ async def auth_middleware(request: Request, call_next):
         return await call_next(request)
     if not auth.requires_principal(request.method, path):
         return await call_next(request)
-    if await auth.request_principal(request) is None:
+    who = await auth.request_principal(request)
+    # The SSO cookie covers every host of the edge's domain and rides a same-site form post, so a
+    # page on another host could act with the operator's session. Browsers always send
+    # Sec-Fetch-Site; a bearer caller is not a browser session.
+    if (who not in (None, "ops-controller-bearer") and request.method.upper() not in auth.SAFE_METHODS
+            and request.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none")):
+        logger.warning("CROSS_SITE_REFUSED path=%s method=%s", path, request.method)
+        return JSONResponse(status_code=403, content={"detail": "This action must come from the dashboard's own page."})
+    if who is None:
         peer_ip = request.client.host if request.client else None
         logger.warning("AUTH_FAIL path=%s method=%s src=%s", path, request.method, peer_ip or "unknown")
         how = "Sign in with the link `ordo up` printed" if auth.local_mode() else "Sign in through the SSO edge"

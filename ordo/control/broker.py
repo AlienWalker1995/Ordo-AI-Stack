@@ -1582,6 +1582,8 @@ class Broker:
         Callers hold the operation lock."""
         rejected_before = set(self.scheduler.status()["rejected"])
         admitted, evicted = self.scheduler.pump()
+        if admitted or evicted:
+            self._persist()   # before the docker calls: a restart during a slow stop adopts the lease
         if evicted:               # mark the WHOLE batch up front: pump() has already marked every
             with self._evicting_lock:          # one of them evicted, so while the first docker stop
                 self._evicting.update(evicted) # is in flight the rest are "evicted and running" by
@@ -1605,6 +1607,8 @@ class Broker:
         # the media-lease contract). take_restorable() only returns residents that fit now with an
         # empty queue, so this never thrashes the LLM between back-to-back renders.
         restored = self.scheduler.take_restorable()
+        if restored:
+            self._persist()   # as above: saved before the containers start
         for name in restored:
             self._start_service(name)
         return bool(admitted or evicted or restored)
@@ -1637,16 +1641,23 @@ class Broker:
             return "busy"
         try:
             result = self.scheduler.swap_residents(activate, replacing)
+            if result in ("swapped", "deferred"):
+                self._persist()   # before the containers move: a restart mid-swap adopts the new books
             if result == "swapped":
                 self.backend.stop(replacing)
                 self._start_service(activate)
+            elif result == "already" and activate in self.scheduler.idle_cached:
+                # The books give `activate` the slot. If its container is down, an earlier swap
+                # moved the slot and then failed to start it (or this process died in between).
+                running = self._running_services()
+                if running is not None and activate not in running:
+                    self._start_service(activate)
             elif result == "deferred":
                 # Other work has the card or is next: `replacing` goes down if it was still loaded (a
                 # stop of a stopped container does nothing), and the reconcile admits what was waiting
                 # for it. `activate` starts when that work drains, like any evicted resident.
                 self.backend.stop(replacing)
                 self.reconcile()
-            if result in ("swapped", "deferred"):
                 self._persist()
             return result
         finally:
@@ -1675,16 +1686,20 @@ class Broker:
         if self.history:
             self.history.submitted(job.id, job.kind, job.vram_gb)
         self.scheduler.submit(job)
-        self._reconcile_unless_busy()
-        self._persist()
+        try:
+            self._reconcile_unless_busy()
+        finally:
+            self._persist()   # also when a docker call raised: the scheduler has already moved
 
     def complete(self, job_id: str) -> None:
         if self.history:
             self.history.ended(job_id, "completed")
         self.scheduler.complete(job_id)  # takes effect at once: a withdrawn request is never admitted
-        self.backend.stop(job_id)  # the job's own container, when it has one
-        self._reconcile_unless_busy()
-        self._persist()
+        try:
+            self.backend.stop(job_id)  # the job's own container, when it has one
+            self._reconcile_unless_busy()
+        finally:
+            self._persist()   # also when a docker call raised: the scheduler has already moved
 
     def heartbeat(self, job_id: str) -> bool:
         """Renew a running job's lease (liveness-based). No reconcile — nothing starts or stops."""
