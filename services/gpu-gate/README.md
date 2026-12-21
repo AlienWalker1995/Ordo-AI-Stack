@@ -87,7 +87,8 @@ Every one of these is deliberate, and each has a test in `tests/test_gpu_gate.py
 | gate crashes mid-render | heartbeats stop; the scheduler's TTL sweep force-completes the lease and restores the resident. No leak. |
 | gate restarts | stable job id. With the upstream idle, a release at startup clears a lease its previous incarnation stranded, without waiting out the TTL; with the upstream still rendering, it re-files the same id and holds residency instead of restoring the resident LLM beside the render. |
 | arbiter restarts | it adopts the leases it saved to disk (ops-controller's `SCHEDULER_STATE_PATH`), so heartbeats keep succeeding. If it lost the lease anyway, a heartbeat 404s → re-acquire, rather than letting the resident be restored into VRAM the render is still using. |
-| upstream unreachable | treated as *not* busy, so a dead upstream drains and gives the card back. |
+| upstream gone (connection refused) | treated as *not* busy, so a dead upstream drains and gives the card back. |
+| upstream answers badly (a timeout, an error status, a body that is not JSON) | treated as **busy**: it is up and may be rendering, so the card is kept. A hang that lasts is ended by the max-hold restart in the next row. |
 | upstream **wedged** (alive, reports work, makes no progress) | the one case the scheduler's TTL cannot catch, because a live gate keeps heartbeating. Capped by `GATE_MAX_HOLD_SECONDS`: the gate restarts `GATE_UPSTREAM_SERVICE` through ops-controller (which drops the stuck work and its VRAM) and releases the card only once the upstream reads idle. If the restart fails the card is **kept** and the restart retried: releasing would restore the resident LLM beside a render still holding VRAM, two tenants on one card. |
 
 ## Known limitation
