@@ -1,6 +1,6 @@
 # Plugin manifest (data-only) — Open WebUI chat front-end. Routes all model requests through the
 # model-gateway (unified provider) and uses Qdrant for RAG vector storage, so it depends on the
-# rag plugin (qdrant + embed). Reached at open-webui:8080 on the project network.
+# rag plugin (qdrant + embed). Reached at open-webui:8080 on the `web` network.
 id: open-webui
 name: Open WebUI (chat UI)
 description: Web chat UI over the model-gateway with Qdrant-backed document RAG.
