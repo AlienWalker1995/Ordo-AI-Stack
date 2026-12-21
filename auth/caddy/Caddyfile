@@ -81,11 +81,23 @@
 # the port; the domain-scoped cookie then covers every port + name, so it's a
 # one-time extra click, not a broken flow.
 #
-# Identity headers reach an upstream from forward_auth only. copy_headers already drops a client
-# copy of each X-Forwarded-* target, but a client X-Auth-Request-* header would pass straight
-# through, so delete those first (the dashboard trusts this identity for operator actions).
+# The oauth2-proxy session cookie is set for the whole tailnet domain, so the browser sends it to
+# every UI. Only oauth2-proxy needs it: an upstream that received it (a ComfyUI custom node, say)
+# could replay it to the dashboard and act as the operator. Imported after forward_auth has read
+# it. Covers the split form too (_oauth2_proxy_0, _1) and the per-request CSRF cookies.
+(drop_sso_cookie) {
+    request_header Cookie "_oauth2_proxy[^;]*(; )?" ""
+}
+
+# Identity headers reach an upstream from forward_auth only. A client's X-Auth-Request-* header
+# would pass straight through, and copy_headers drops a client copy of each X-Forwarded-* target
+# only as unstated behaviour, so both are deleted by name first (the dashboard trusts this
+# identity for operator actions).
 (sso_forward_auth) {
     request_header -X-Auth-Request-*
+    request_header -X-Forwarded-Email
+    request_header -X-Forwarded-User
+    request_header -X-Forwarded-Preferred-Username
     forward_auth oauth2-proxy:4180 {
         uri /oauth2/auth
         copy_headers X-Auth-Request-Email>X-Forwarded-Email X-Auth-Request-User>X-Forwarded-User X-Auth-Request-Preferred-Username>X-Forwarded-Preferred-Username
@@ -94,6 +106,7 @@
             redir https://{host}/oauth2/start?rd={scheme}://{host}{uri} 302
         }
     }
+    import drop_sso_cookie
 }
 # The whole site for a simple ported service: TLS + SSO + proxy-everything.
 (sso_service) {
@@ -117,6 +130,7 @@
 # Args: <upstream>.
 (self_authenticating_service) {
     import tls_tailnet
+    import drop_sso_cookie
     handle /healthz {
         respond "ok" 200
     }
@@ -295,6 +309,7 @@
         # only for an API a client needs, never a UI or management path.
         @api path /v1/*
         handle @api {
+            import drop_sso_cookie
             reverse_proxy model-gateway:11435
         }
         handle {
@@ -310,6 +325,7 @@
     # flush_interval -1 keeps SSE frames unbuffered.
     @mcp path /mcp /mcp/*
     handle @mcp {
+        import drop_sso_cookie
         reverse_proxy model-gateway:11435 {
             flush_interval -1
         }
@@ -360,6 +376,7 @@
         respond "Unauthorized" 401
     }
     handle_path /couchdb/* {
+        import drop_sso_cookie
         reverse_proxy couchdb:5984
     }
 

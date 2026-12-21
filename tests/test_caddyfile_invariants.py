@@ -69,6 +69,31 @@ def test_sso_gate_strips_client_supplied_identity_headers(caddyfile_text: str) -
     assert gate != -1, "the SSO gate no longer calls oauth2-proxy"
     assert strip < gate, "the strip must run before forward_auth copies the real identity in"
     assert "X-Auth-Request-Email>X-Forwarded-Email" in snippet
+    # Not left to copy_headers' unstated behaviour: a Caddy upgrade that kept a client's copy would
+    # let any client claim to be the operator, with every other test green.
+    for header in ("X-Forwarded-Email", "X-Forwarded-User", "X-Forwarded-Preferred-Username"):
+        explicit = snippet.find(f"request_header -{header}\n")
+        assert explicit != -1 and explicit < gate, f"the SSO gate does not delete a client-sent {header}"
+
+
+def test_the_sso_cookie_reaches_oauth2_proxy_only(caddyfile_text: str) -> None:
+    """The session cookie covers the whole tailnet domain, so every UI would receive it and could
+    replay it to the dashboard. It is removed after forward_auth has read it, on the gated sites
+    and on the ones that sign users in themselves. (Checked on caddy 2.11.9: forward_auth still
+    sees the cookie, the upstream gets the other cookies only.)"""
+    assert '(drop_sso_cookie) {\n    request_header Cookie "_oauth2_proxy[^;]*(; )?" ""\n}' in caddyfile_text
+    gate = caddyfile_text.split("(sso_forward_auth) {", 1)[1].split("\n}\n", 1)[0]
+    assert -1 < gate.find("forward_auth oauth2-proxy:4180") < gate.find("import drop_sso_cookie")
+    own = caddyfile_text.split("(self_authenticating_service) {", 1)[1].split("\n}\n", 1)[0]
+    assert "import drop_sso_cookie" in own
+    # Every proxy is covered: the two snippets above, the three front-door routes, and nothing
+    # else but the proxies to oauth2-proxy itself and the two a gated route already covers.
+    lines = [line.strip() for line in caddyfile_text.splitlines()]
+    proxies = [i for i, line in enumerate(lines) if line.startswith("reverse_proxy ")]
+    uncovered = [lines[i] for i in proxies if lines[i - 1] != "import drop_sso_cookie"]
+    assert sorted(uncovered) == ["reverse_proxy dashboard:8080", "reverse_proxy grafana:3000",
+                                 "reverse_proxy oauth2-proxy:4180", "reverse_proxy oauth2-proxy:4180",
+                                 "reverse_proxy {args[0]}", "reverse_proxy {args[0]}"]
 
 
 def test_no_ai_toolkit_references(caddyfile_text: str) -> None:
