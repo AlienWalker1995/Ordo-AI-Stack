@@ -1,6 +1,8 @@
 """Broker reconciles scheduler decisions into container start/stop; Docker backend is scoped."""
 import threading
 
+import pytest
+
 from ordo.control.broker import Broker, DockerBackend, MockBackend
 from ordo.control.scheduler import Job, Scheduler
 
@@ -311,6 +313,52 @@ def test_a_swap_that_changes_nothing_touches_no_container():
     b = _broker_with_two_chat_models()
     assert b.swap_residents(FAST, SMART) == "already"
     assert b.backend.stopped == [] and b.backend.started == [] and b.backend.compose_up_calls == []
+
+
+def test_a_swap_whose_start_failed_is_finished_by_the_next_ask():
+    """The scheduler moves the slot before the container starts. When that start raised, the books
+    said "loaded" with the container down, and every later ask answered "already" and started
+    nothing: GPU chat stayed on the CPU fallback."""
+    b = _broker_with_two_chat_models()
+    b.backend.compose_up = lambda service: (_ for _ in ()).throw(RuntimeError("the GPU is still busy"))
+    with pytest.raises(RuntimeError):
+        b.swap_residents(SMART, FAST)
+    ups = []
+    b.backend.compose_up = ups.append
+    b.backend.list_services = lambda: {"services": []}        # nothing is running
+    assert b.swap_residents(SMART, FAST) == "already"
+    assert ups == [SMART]
+
+
+def test_a_transition_is_saved_before_the_containers_move_and_when_one_fails():
+    """A restart of ops-controller during a slow docker stop, or after a failed one, must find the
+    lease in the state file, or it comes back believing the evicted resident is loaded."""
+    b = _broker_with_two_chat_models()
+    saved = []
+    b._persist = lambda: saved.append(dict(b.scheduler.status()["evicted_residents"]))
+    saved_before_the_stop = []
+
+    def failing_stop(service):
+        saved_before_the_stop.extend(saved)
+        raise RuntimeError("docker is not answering")
+
+    b.backend.stop = failing_stop
+    with pytest.raises(RuntimeError):
+        b.request(Job("gate-comfyui", 31.8, "media"))
+    assert saved_before_the_stop and FAST in saved_before_the_stop[-1]   # before docker was asked
+    assert len(saved) > len(saved_before_the_stop) and FAST in saved[-1]  # and again after it failed
+
+
+def test_a_restore_is_saved_before_the_resident_starts():
+    b = _broker_with_two_chat_models()
+    b.request(Job("gate-comfyui", 31.8, "media"))
+    saved = []
+    b._persist = lambda: saved.append(dict(b.scheduler.status()["evicted_residents"]))
+    saved_before_the_start = []
+    b.backend.compose_up = lambda service: saved_before_the_start.extend(saved)
+    b.backend.start = lambda service: saved_before_the_start.extend(saved)
+    b.complete("gate-comfyui")
+    assert saved_before_the_start and saved_before_the_start[-1] == {}
 
 
 def test_a_render_restores_the_smart_model_when_it_had_the_slot():
