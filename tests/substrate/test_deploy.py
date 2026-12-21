@@ -1004,10 +1004,30 @@ def test_a_drain_is_given_up_on_time_while_the_remote_cannot_be_fetched(tmp_path
     host.fetch = unreachable
     deploy.run_once(host, out=tmp_path, now=DRAIN_AT + deploy.DRAIN_MAX_SECONDS)
     assert host.paused is None and state(tmp_path)["drain_since"] == 0.0
+    assert state(tmp_path)["drain_abandoned"] == NEW   # recorded at drain start, marked here
     assert any("gave up draining" in note for note in host.notes)
     del host.fetch                                    # the remote is back, the agent still busy:
     deploy.run_once(host, out=tmp_path, now=DRAIN_AT + deploy.DRAIN_MAX_SECONDS + 120)
     assert host.paused is None, "the same commit was drained for a second time"
+
+
+def test_a_drain_given_up_in_an_outage_reports_without_a_commit_when_state_recorded_none(tmp_path):
+    """A state file from before the drain target was recorded holds a drain but no target: the
+    outage release still lifts and reports, without naming a commit."""
+    host = _busy_host()
+    deploy.run_once(host, out=tmp_path, now=T0)
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT)
+    assert host.paused is not None
+    (tmp_path / "deploy" / "state.json").write_text(
+        json.dumps({"drain_since": DRAIN_AT}), encoding="utf-8")   # old-format state
+
+    def unreachable() -> str:
+        raise deploy.GateUnknown("could not resolve host")
+
+    host.fetch = unreachable
+    deploy.run_once(host, out=tmp_path, now=DRAIN_AT + deploy.DRAIN_MAX_SECONDS)
+    assert host.paused is None and state(tmp_path)["drain_since"] == 0.0
+    assert any("gave up draining" in note and "``" not in note for note in host.notes)
 
 
 def test_a_drain_stays_recorded_while_the_agent_container_is_down(tmp_path):

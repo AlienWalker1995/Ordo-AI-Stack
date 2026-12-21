@@ -607,7 +607,8 @@ def run_once(host: Host, *, out: Path, now: float | None = None) -> int:
             if not state.drain_since:                 # lifted: as in _drain, not retried for that commit
                 state.drain_abandoned = state.drain_target
                 state.save(state_path)
-                _report(host, f"Deploy of `{short(state.drain_target)}` gave up draining the agent after "
+                named = f" of `{short(state.drain_target)}`" if state.drain_target else ""
+                _report(host, f"Deploy{named} gave up draining the agent after "
                               f"{DRAIN_MAX_SECONDS // 60} min (origin/{BRANCH} could not be fetched: {e}); "
                               f"new work is resumed.")
         return _wait(host, state, state_path, UNFETCHED, f"origin/{BRANCH} could not be fetched: {e}", now)
