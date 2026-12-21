@@ -107,6 +107,31 @@ def test_bad_job_body_is_400(tmp_path):
     assert code == 400 and "error" in body
 
 
+def test_a_lease_id_cannot_name_a_service(tmp_path):
+    """The broker starts and stops "the job's own container" by the job id, with no confirm and no
+    self-guard. A caller limited to the lease routes must not reach a service that way: completing
+    a lease named `caddy` stopped caddy, and requesting one named after the evicted engine started
+    it beside the render."""
+    cp, _ = _cp(tmp_path)
+    cp.broker.backend.compose_doc = {"services": {"caddy": {}, "inference-engine-gpu": {}}}
+    for route in ("/jobs", "/jobs/complete"):
+        code, body = cp.route("POST", route, {"id": "caddy", "vram_gb": 0})
+        assert code == 400 and "service" in body["error"], route
+    assert cp.broker.backend.stopped == [] and cp.broker.backend.started == []
+
+
+def test_a_lease_needs_a_finite_size_that_is_not_negative(tmp_path):
+    """A negative size admitted the next job without evicting the resident (two tenants on the
+    card). NaN broke /status and blocked the queue, and was saved to the state file."""
+    cp, _ = _cp(tmp_path)
+    for bad in (-30, float("nan"), "nan", float("inf")):
+        code, _ = cp.route("POST", "/jobs", {"id": "x", "vram_gb": bad})
+        assert code == 400, bad
+    code, _ = cp.route("POST", "/jobs", {"id": "x", "vram_gb": 1, "est_seconds": float("nan")})
+    assert code == 400
+    assert cp.route("GET", "/status")[1]["gpu"]["queued"] == []
+
+
 def test_unknown_route_404(tmp_path):
     cp, _ = _cp(tmp_path)
     assert cp.route("GET", "/nope")[0] == 404

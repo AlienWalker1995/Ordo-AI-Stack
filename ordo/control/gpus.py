@@ -10,8 +10,11 @@
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any
+
+import yaml
 
 from ..render import gpu_live
 from ..render.served_models import models_by_gpu, served_models
@@ -40,8 +43,24 @@ class LeaseJobs:
                       est_seconds=float(body.get("est_seconds", 0.0)))
         except (KeyError, ValueError, TypeError):
             return error(400, "job needs 'id' and numeric 'vram_gb'")
+        if not (math.isfinite(job.vram_gb) and job.vram_gb >= 0
+                and math.isfinite(job.est_seconds) and job.est_seconds >= 0):
+            return error(400, "'vram_gb' and 'est_seconds' must be finite and not negative")
+        if refused := self._names_a_service(job.id):
+            return refused
         self.broker.request(job)
         return self.scheduler.status()
+
+    def _names_a_service(self, job_id: str) -> dict[str, Any] | None:
+        """The broker starts and stops "the job's own container" by the job id, so an id that names
+        a rendered service would start or stop that service past the lifecycle routes' guards."""
+        try:
+            services = self.broker.backend.rendered_compose().get("services") or {}
+        except (OSError, yaml.YAMLError) as e:
+            return error(503, f"cannot read the rendered compose to check the lease id: {e}")
+        if job_id in services:
+            return error(400, f"a lease id cannot name a service ({job_id!r})")
+        return None
 
     def complete(self, body: dict[str, Any]) -> dict[str, Any]:
         if not self.broker:
@@ -49,6 +68,8 @@ class LeaseJobs:
         job_id = str(body.get("id", "")).strip()
         if not job_id:
             return error(400, "body must include 'id'")
+        if refused := self._names_a_service(job_id):
+            return refused
         self.broker.complete(job_id)
         return self.scheduler.status()
 
