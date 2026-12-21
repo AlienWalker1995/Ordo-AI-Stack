@@ -165,6 +165,8 @@ def test_commit_on_default_branch_is_blocked(tmp_path):
     subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://example.com/r.git"], check=True)
     assert action_for(terminal("git commit -am fix", workdir=repo.as_posix())) == "block"
     assert action_for(terminal("git push", workdir=repo.as_posix())) == "block"
+    assert action_for(terminal("git push origin HEAD", workdir=repo.as_posix())) == "block"
+    assert action_for(terminal("git push origin HEAD:fix/thing", workdir=repo.as_posix())) is None
     assert action_for(terminal("git log --oneline -3", workdir=repo.as_posix())) is None
 
 
@@ -174,6 +176,7 @@ def test_feature_branch_work_passes(tmp_path):
     subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "fix/thing"], check=True)
     assert action_for(terminal("git commit -m fix", workdir=repo.as_posix())) is None
     assert action_for(terminal("git push -u origin fix/thing", workdir=repo.as_posix())) is None
+    assert action_for(terminal("git push origin HEAD", workdir=repo.as_posix())) is None
 
 
 @pytest.mark.parametrize("command", [
@@ -185,9 +188,18 @@ def test_push_to_default_branch_is_blocked(command):
     assert action_for(terminal(command)) == "block"
 
 
-def test_git_with_unknown_directory_passes():
-    # No workdir and no cd: the guard cannot tell the branch, so it does not guess.
-    assert action_for(terminal("git commit -m x")) is None
+@pytest.mark.parametrize("command", [
+    "git commit -m x",                       # a `cd` in an earlier call is not visible here
+    "WT=/c/dev/ordo-ai-stack; cd $WT && git commit -m x",
+    'git -C "$WT" push',
+])
+def test_git_write_in_an_unknown_directory_is_refused(command):
+    verdict = guard.check(terminal(command))
+    assert verdict is not None and "git -C <path>" in verdict.message
+
+
+def test_git_read_in_an_unknown_directory_passes():
+    assert action_for(terminal("git status")) is None
 
 
 # ── the hook protocol, end to end ───────────────────────────────────────────────────────────────

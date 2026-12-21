@@ -72,6 +72,12 @@ DEFAULT_BRANCH_MESSAGE = (
     "This commits to or pushes the default branch directly. Make the change on a branch, push the "
     "branch and open a pull request."
 )
+UNKNOWN_DIRECTORY_MESSAGE = (
+    "This git command does not say which checkout it changes. Name it in the same call, written out in "
+    "full: `git -C <path> ...` or the `workdir` argument. A `cd` in an earlier call or a shell variable "
+    "does not show it."
+)
+
 
 @dataclass(frozen=True)
 class Verdict:
@@ -194,6 +200,9 @@ def strip_command_prefixes(words: list[str]) -> list[str]:
 
 
 def resolve_dir(target: str, current_dir: str | None) -> str | None:
+    """The directory a command names, or None when only the shell could tell (a variable, `$(...)`)."""
+    if "$" in target or "`" in target:
+        return None
     if os.path.isabs(target):
         return target
     if current_dir is None:
@@ -302,24 +311,25 @@ def check_git(words: list[str], current_dir: str | None) -> Verdict | None:
     if verb not in GIT_WRITE_VERBS:
         return None
 
+    if verb == "push" and pushes_default_branch(arguments):
+        return Verdict("block", DEFAULT_BRANCH_MESSAGE)
+    if repo_dir is None:
+        return Verdict("block", UNKNOWN_DIRECTORY_MESSAGE)
     top_level = git_output(repo_dir, "rev-parse", "--show-toplevel")
     if top_level is not None and os.path.normpath(top_level) == os.path.normpath(DEPLOY_CHECKOUT):
         return Verdict("block", DEPLOY_CHECKOUT_MESSAGE)
-    if verb == "push" and pushes_default_branch(arguments):
-        return Verdict("block", DEFAULT_BRANCH_MESSAGE)
     if not git_output(repo_dir, "remote"):
         return None   # a scratch repository: nothing reviews its default branch
     if verb in ("commit", "push") and git_output(repo_dir, "symbolic-ref", "--short", "HEAD") in DEFAULT_BRANCHES:
-        # A bare `git push` publishes the current branch; a push that names another refspec was
-        # already let through above only if it targets a non-default branch.
-        if verb == "commit" or not has_refspec(arguments):
+        # A bare `git push` and `git push origin HEAD` publish the current branch.
+        if verb == "commit" or not names_another_branch(arguments):
             return Verdict("block", DEFAULT_BRANCH_MESSAGE)
     return None
 
 
-def has_refspec(arguments: list[str]) -> bool:
+def names_another_branch(arguments: list[str]) -> bool:
     positional = [word for word in arguments if not word.startswith("-")]
-    return len(positional) > 1
+    return any(refspec.lstrip("+") not in ("HEAD", "@") for refspec in positional[1:])
 
 
 def pushes_default_branch(arguments: list[str]) -> bool:
