@@ -20,6 +20,7 @@ services:
     # Pinned by tag + digest. Upstream engines change their anti-bot pages often; an old build gets
     # CAPTCHAs from every scraped engine (2026.4.22 returned 0 results for everything). Bump it.
     image: searxng/searxng:2026.10.19-d47cb96bf@sha256:d81e14a4328ba7a57f297dff0472be629d30bf29580406c0d5b3bdab563c9bed
+    networks: [stack, web]      # web: Open WebUI searches through it
     secrets: [SEARXNG_SECRET]
     env:
       # The tracked settings (engine selection), read-only and outside /etc/searxng, which the
