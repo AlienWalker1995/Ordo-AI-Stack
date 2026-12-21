@@ -56,7 +56,9 @@ def test_every_engine_panel_follows_the_engine_variable():
     names = [v["name"] for v in DASH["templating"]["list"]]
     assert "engine" in names
     variable = next(v for v in DASH["templating"]["list"] if v["name"] == "engine")
-    assert "label_values(ordo_engine_up, engine)" in json.dumps(variable)
+    assert "ordo_engine_up" in variable["query"]["query"], "the engine list must come from the engines measured"
+    assert '(?<value>' in variable["regex"] and '(?<text>' in variable["regex"]
+    assert variable["regex"].index("engine=") < variable["regex"].index("(?<value>") < variable["regex"].index("model=")
     assert _engine_exprs()
     assert all('engine=~"$engine"' in e for e in _engine_exprs())
 
@@ -125,3 +127,28 @@ def test_the_dashboard_shows_the_gpu_chat_swaps():
     assert swaps and all(t["datasource"]["uid"] == "loki" for t in swaps)
     assert any("unwrap seconds" in t["expr"] for t in swaps), "no panel shows how long a swap takes"
     assert any("other GPU work is queued" in t.get("expr", "") for p in _panels() for t in p.get("targets", []))
+
+
+def test_the_tiles_show_each_engine_as_it_is_now():
+    """A tile that takes the last value in the time range keeps showing the speed of an engine that
+    was stopped an hour ago. Each tile asks for one reading as of now, keeps a line for every engine,
+    and names them by model, sorted, so the four tiles list the engines in the same order."""
+    tiles = [p for p in DASH["panels"] if p["type"] == "stat"]
+    for tile in tiles:
+        target, = tile["targets"]
+        assert target["instant"] and not target["range"], tile["title"]
+        assert "ordo_engine_up" in target["expr"], f"{tile['title']} drops an engine that reports nothing"
+        assert tile["transformations"] == [{"id": "sortBy", "options": {"sort": [{"field": "model"}]}}]
+
+
+def test_engines_are_named_by_the_model_they_serve():
+    """Container names (`{{engine}}`) tell the operator less than the model name every client uses."""
+    legends = [t.get("legendFormat", "") for p in _panels() for t in p.get("targets", [])
+               if "ordo_engine_" in t.get("expr", "")]
+    assert not [legend for legend in legends if "{{engine}}" in legend]
+
+
+def test_one_panel_shows_which_engine_is_loaded():
+    timelines = [p for p in DASH["panels"] if p["type"] == "state-timeline"]
+    assert len(timelines) == 1
+    assert "ordo_engine_up" in timelines[0]["targets"][0]["expr"]

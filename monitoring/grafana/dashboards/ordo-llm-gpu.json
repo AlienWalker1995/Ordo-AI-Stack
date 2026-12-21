@@ -7,23 +7,23 @@
   ],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 4,
-  "refresh": "10s",
+  "version": 5,
+  "refresh": "30s",
   "time": {
-    "from": "now-30m",
+    "from": "now-3h",
     "to": "now"
   },
   "templating": {
     "list": [
       {
         "name": "engine",
-        "label": "Engine",
+        "label": "Model",
         "type": "query",
         "query": {
-          "query": "label_values(ordo_engine_up, engine)",
+          "query": "query_result(max by (engine, model) (ordo_engine_up))",
           "refId": "engines"
         },
-        "definition": "label_values(ordo_engine_up, engine)",
+        "definition": "query_result(max by (engine, model) (ordo_engine_up))",
         "refresh": 2,
         "multi": true,
         "includeAll": true,
@@ -37,7 +37,8 @@
             "$__all"
           ]
         },
-        "sort": 1
+        "sort": 1,
+        "regex": "/engine=\"(?<value>[^\"]+)\",\\s*model=\"(?<text>[^\"]+)\"/"
       }
     ]
   },
@@ -46,9 +47,8 @@
   },
   "panels": [
     {
-      "id": 100,
       "type": "row",
-      "title": "Model engines (every engine the stack serves, read the engine's own way)",
+      "title": "Model engines now (one line per engine; \"off\" means it is not loaded)",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -61,9 +61,10 @@
     {
       "id": 1,
       "type": "stat",
-      "title": "Generated (tok/s, 5m)",
+      "title": "Generating now",
+      "description": "Tokens each engine is generating per second, over the last 5 minutes, from the engine itself (llama.cpp's /metrics, or NInfer's request log). \"off\" means the engine is not loaded.",
       "gridPos": {
-        "h": 4,
+        "h": 5,
         "w": 6,
         "x": 0,
         "y": 1
@@ -71,37 +72,73 @@
       "fieldConfig": {
         "defaults": {
           "unit": "suffix: tok/s",
-          "decimals": 1
+          "decimals": 1,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "off",
+                  "index": 0
+                }
+              }
+            }
+          ],
+          "noValue": "off"
         },
         "overrides": []
       },
       "options": {
         "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
+          "calcs": [],
+          "fields": "/^Value/",
+          "values": true
         },
+        "orientation": "horizontal",
         "textMode": "value_and_name",
         "graphMode": "none",
-        "colorMode": "none"
+        "colorMode": "none",
+        "justifyMode": "auto",
+        "wideLayout": true,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 22
+        }
       },
       "targets": [
         {
-          "expr": "sum by (engine, device) (rate(ordo_engine_output_tokens_total{engine=~\"$engine\"}[5m]))",
-          "legendFormat": "{{engine}} ({{device}})",
-          "refId": "A"
+          "expr": "sum by (model) (rate(ordo_engine_output_tokens_total{engine=~\"$engine\"}[5m])) or on (model) (max by (model) (ordo_engine_up{engine=~\"$engine\"}) * NaN)",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "format": "table"
         }
       ],
-      "description": "Tokens generated per second by each engine, 5 minute rate, from the engine itself (llama.cpp's /metrics, or NInfer's request log)."
+      "transformations": [
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "model"
+              }
+            ]
+          }
+        }
+      ]
     },
     {
       "id": 2,
       "type": "stat",
-      "title": "Prompt computed (tok/s, 5m)",
+      "title": "Speed while generating",
+      "description": "How fast each engine generates while it is generating: output tokens over the time spent generating, across the whole time range picked above. This is the number to compare engines by. \"none\" means the engine generated nothing in that range.",
       "gridPos": {
-        "h": 4,
+        "h": 5,
         "w": 6,
         "x": 6,
         "y": 1
@@ -109,37 +146,73 @@
       "fieldConfig": {
         "defaults": {
           "unit": "suffix: tok/s",
-          "decimals": 1
+          "decimals": 1,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "none",
+                  "index": 0
+                }
+              }
+            }
+          ],
+          "noValue": "none"
         },
         "overrides": []
       },
       "options": {
         "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
+          "calcs": [],
+          "fields": "/^Value/",
+          "values": true
         },
+        "orientation": "horizontal",
         "textMode": "value_and_name",
         "graphMode": "none",
-        "colorMode": "none"
+        "colorMode": "none",
+        "justifyMode": "auto",
+        "wideLayout": true,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 22
+        }
       },
       "targets": [
         {
-          "expr": "sum by (engine, device) (rate(ordo_engine_prompt_tokens_processed_total{engine=~\"$engine\"}[5m]))",
-          "legendFormat": "{{engine}} ({{device}})",
-          "refId": "A"
+          "expr": "sum by (model) (rate(ordo_engine_output_tokens_total{engine=~\"$engine\"}[$__range])) / sum by (model) (rate(ordo_engine_output_seconds_total{engine=~\"$engine\"}[$__range])) or on (model) (max by (model) (ordo_engine_up{engine=~\"$engine\"}) * NaN)",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "format": "table"
         }
       ],
-      "description": "Prompt tokens each engine actually computed per second. Prefix-cache hits are excluded: they cost the engine almost nothing (see the cache panel)."
+      "transformations": [
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "model"
+              }
+            ]
+          }
+        }
+      ]
     },
     {
       "id": 3,
       "type": "stat",
-      "title": "Prompt cache reuse (5m)",
+      "title": "Prompt cache reuse",
+      "description": "Share of prompt tokens served from the engine's prefix cache, across the whole time range picked above. High is good: those tokens were not recomputed. \"none\" means the engine computed no prompt in that range.",
       "gridPos": {
-        "h": 4,
+        "h": 5,
         "w": 6,
         "x": 12,
         "y": 1
@@ -147,37 +220,73 @@
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
-          "decimals": 1
+          "decimals": 1,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "none",
+                  "index": 0
+                }
+              }
+            }
+          ],
+          "noValue": "none"
         },
         "overrides": []
       },
       "options": {
         "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
+          "calcs": [],
+          "fields": "/^Value/",
+          "values": true
         },
+        "orientation": "horizontal",
         "textMode": "value_and_name",
         "graphMode": "none",
-        "colorMode": "none"
+        "colorMode": "none",
+        "justifyMode": "auto",
+        "wideLayout": true,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 22
+        }
       },
       "targets": [
         {
-          "expr": "sum by (engine, device) (rate(ordo_engine_prompt_tokens_cached_total{engine=~\"$engine\"}[5m])) / (sum by (engine, device) (rate(ordo_engine_prompt_tokens_cached_total{engine=~\"$engine\"}[5m])) + sum by (engine, device) (rate(ordo_engine_prompt_tokens_processed_total{engine=~\"$engine\"}[5m])))",
-          "legendFormat": "{{engine}} ({{device}})",
-          "refId": "A"
+          "expr": "sum by (model) (rate(ordo_engine_prompt_tokens_cached_total{engine=~\"$engine\"}[$__range])) / (sum by (model) (rate(ordo_engine_prompt_tokens_cached_total{engine=~\"$engine\"}[$__range])) + sum by (model) (rate(ordo_engine_prompt_tokens_processed_total{engine=~\"$engine\"}[$__range]))) or on (model) (max by (model) (ordo_engine_up{engine=~\"$engine\"}) * NaN)",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "format": "table"
         }
       ],
-      "description": "Share of prompt tokens served from the engine's prefix cache. High is good: those tokens are not recomputed."
+      "transformations": [
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "model"
+              }
+            ]
+          }
+        }
+      ]
     },
     {
       "id": 4,
       "type": "stat",
-      "title": "Waiting for the engine",
+      "title": "Waiting now",
+      "description": "Requests queued for each engine right now. Engines serve one request at a time, first come first served, so a queue here is the wait, not a slow model.",
       "gridPos": {
-        "h": 4,
+        "h": 5,
         "w": 6,
         "x": 18,
         "y": 1
@@ -185,323 +294,570 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
-          "decimals": 0
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "off",
+                  "index": 0
+                }
+              }
+            }
+          ],
+          "noValue": "off"
         },
         "overrides": []
       },
       "options": {
         "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
+          "calcs": [],
+          "fields": "/^Value/",
+          "values": true
         },
+        "orientation": "horizontal",
         "textMode": "value_and_name",
         "graphMode": "none",
-        "colorMode": "none"
+        "colorMode": "none",
+        "justifyMode": "auto",
+        "wideLayout": true,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 22
+        }
       },
       "targets": [
         {
-          "expr": "sum by (engine, device) (ordo_engine_requests_waiting{engine=~\"$engine\"})",
-          "legendFormat": "{{engine}} ({{device}})",
-          "refId": "A"
+          "expr": "sum by (model) (ordo_engine_requests_waiting{engine=~\"$engine\"}) or on (model) (max by (model) (ordo_engine_up{engine=~\"$engine\"}) * NaN)",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "format": "table"
         }
       ],
-      "description": "Requests queued for each engine right now. Engines serve one request at a time, first come first served, so a queue here is the wait, not a slow model."
+      "transformations": [
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "model"
+              }
+            ]
+          }
+        }
+      ]
     },
     {
       "id": 5,
-      "type": "timeseries",
-      "title": "Engine up",
+      "type": "state-timeline",
+      "title": "Which engine is loaded",
+      "description": "One line per engine, named by the model it serves. Coloured while ops-controller can read the engine and it is running. The two GPU chat models share one card, so one is off whenever the other is loaded, and both are off while other GPU work has the card.",
       "gridPos": {
-        "h": 5,
+        "h": 6,
         "w": 24,
         "x": 0,
-        "y": 5
+        "y": 6
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
-          "decimals": 0,
-          "custom": {
-            "fillOpacity": 10,
-            "spanNulls": true
+          "color": {
+            "mode": "thresholds"
           },
-          "max": 1,
-          "min": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "targets": [
-        {
-          "expr": "max by (engine, device) (ordo_engine_up{engine=~\"$engine\"})",
-          "legendFormat": "{{engine}} ({{device}})",
-          "refId": "A"
-        }
-      ],
-      "description": "1 while ops-controller can read the engine and it is running. A GPU engine drops to 0 while a render has borrowed its card."
-    },
-    {
-      "id": 6,
-      "type": "timeseries",
-      "title": "Generated tokens per second",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 10
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "suffix: tok/s",
-          "decimals": 1,
           "custom": {
-            "fillOpacity": 10,
-            "spanNulls": false
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "targets": [
-        {
-          "expr": "sum by (engine, device) (rate(ordo_engine_output_tokens_total{engine=~\"$engine\"}[5m]))",
-          "legendFormat": "{{engine}} ({{device}})",
-          "refId": "A"
-        }
-      ],
-      "description": "Output tokens per second, 5 minute rate."
-    },
-    {
-      "id": 7,
-      "type": "timeseries",
-      "title": "Prompt tokens computed per second",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 10
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "suffix: tok/s",
-          "decimals": 1,
-          "custom": {
-            "fillOpacity": 10,
-            "spanNulls": false
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "targets": [
-        {
-          "expr": "sum by (engine, device) (rate(ordo_engine_prompt_tokens_processed_total{engine=~\"$engine\"}[5m]))",
-          "legendFormat": "{{engine}} ({{device}})",
-          "refId": "A"
-        }
-      ],
-      "description": "Prompt tokens computed per second (cache hits excluded), 5 minute rate."
-    },
-    {
-      "id": 8,
-      "type": "timeseries",
-      "title": "Generation speed while generating",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 18
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "suffix: tok/s",
-          "decimals": 1,
-          "custom": {
-            "fillOpacity": 10,
-            "spanNulls": false
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "targets": [
-        {
-          "expr": "sum by (engine, device) (rate(ordo_engine_output_tokens_total{engine=~\"$engine\"}[5m])) / sum by (engine, device) (rate(ordo_engine_output_seconds_total{engine=~\"$engine\"}[5m]))",
-          "legendFormat": "{{engine}} ({{device}})",
-          "refId": "A"
-        }
-      ],
-      "description": "Tokens per second during generation only (output tokens over time spent generating): the model's speed, independent of how busy it is."
-    },
-    {
-      "id": 9,
-      "type": "timeseries",
-      "title": "Prompt speed while computing prompts",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 18
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "suffix: tok/s",
-          "decimals": 1,
-          "custom": {
-            "fillOpacity": 10,
-            "spanNulls": false
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "targets": [
-        {
-          "expr": "sum by (engine, device) (rate(ordo_engine_prompt_tokens_processed_total{engine=~\"$engine\"}[5m])) / sum by (engine, device) (rate(ordo_engine_prompt_seconds_total{engine=~\"$engine\"}[5m]))",
-          "legendFormat": "{{engine}} ({{device}})",
-          "refId": "A"
-        }
-      ],
-      "description": "Prompt tokens per second while computing prompts (computed tokens over time spent on them)."
-    },
-    {
-      "id": 10,
-      "type": "timeseries",
-      "title": "Requests running and waiting",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 26
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "decimals": 0,
-          "custom": {
-            "fillOpacity": 10,
-            "spanNulls": true
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "targets": [
-        {
-          "expr": "sum by (engine, device) (ordo_engine_requests_running{engine=~\"$engine\"})",
-          "legendFormat": "{{engine}} running",
-          "refId": "A"
-        },
-        {
-          "expr": "sum by (engine, device) (ordo_engine_requests_waiting{engine=~\"$engine\"})",
-          "legendFormat": "{{engine}} waiting",
-          "refId": "B"
-        }
-      ],
-      "description": "Requests each engine is working on and the queue behind it."
-    },
-    {
-      "id": 11,
-      "type": "timeseries",
-      "title": "Prompt cache reuse",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 26
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "decimals": 1,
-          "custom": {
-            "fillOpacity": 10,
+            "fillOpacity": 80,
+            "lineWidth": 0,
             "spanNulls": false
           },
-          "max": 1,
-          "min": 0
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "loaded",
+                  "index": 0
+                },
+                "0": {
+                  "text": "off",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#2a2e36",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
         },
         "overrides": []
       },
       "options": {
+        "mergeValues": true,
+        "showValue": "never",
+        "rowHeight": 0.75,
+        "alignValue": "left",
         "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+          "showLegend": false
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "single"
         }
       },
       "targets": [
         {
-          "expr": "sum by (engine, device) (rate(ordo_engine_prompt_tokens_cached_total{engine=~\"$engine\"}[5m])) / (sum by (engine, device) (rate(ordo_engine_prompt_tokens_cached_total{engine=~\"$engine\"}[5m])) + sum by (engine, device) (rate(ordo_engine_prompt_tokens_processed_total{engine=~\"$engine\"}[5m])))",
-          "legendFormat": "{{engine}} ({{device}})",
+          "expr": "max by (model) (ordo_engine_up{engine=~\"$engine\"})",
+          "legendFormat": "{{model}}",
           "refId": "A"
         }
-      ],
-      "description": "Share of prompt tokens served from the prefix cache, 5 minute rate."
+      ]
     },
     {
-      "id": 101,
       "type": "row",
-      "title": "Model gateway",
+      "title": "Throughput and speed",
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 34
+        "y": 12
+      },
+      "panels": []
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Generated tokens per second",
+      "description": "Output tokens per second, 5 minute rate.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: tok/s",
+          "decimals": 1,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max"
+          ],
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (model) (rate(ordo_engine_output_tokens_total{engine=~\"$engine\"}[5m])) or on (model) (max by (model) (ordo_engine_up{engine=~\"$engine\"}) * NaN)",
+          "legendFormat": "{{model}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Prompt tokens computed per second",
+      "description": "Prompt tokens computed per second (cache hits excluded), 5 minute rate.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: tok/s",
+          "decimals": 1,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max"
+          ],
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (model) (rate(ordo_engine_prompt_tokens_processed_total{engine=~\"$engine\"}[5m])) or on (model) (max by (model) (ordo_engine_up{engine=~\"$engine\"}) * NaN)",
+          "legendFormat": "{{model}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Generation speed while generating",
+      "description": "Tokens per second during generation only (output tokens over time spent generating): the model's speed, independent of how busy it is.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 21
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: tok/s",
+          "decimals": 1,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max"
+          ],
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (model) (rate(ordo_engine_output_tokens_total{engine=~\"$engine\"}[5m])) / sum by (model) (rate(ordo_engine_output_seconds_total{engine=~\"$engine\"}[5m])) or on (model) (max by (model) (ordo_engine_up{engine=~\"$engine\"}) * NaN)",
+          "legendFormat": "{{model}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Prompt speed while computing prompts",
+      "description": "Prompt tokens per second while computing prompts (computed tokens over time spent on them).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 21
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: tok/s",
+          "decimals": 1,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max"
+          ],
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (model) (rate(ordo_engine_prompt_tokens_processed_total{engine=~\"$engine\"}[5m])) / sum by (model) (rate(ordo_engine_prompt_seconds_total{engine=~\"$engine\"}[5m])) or on (model) (max by (model) (ordo_engine_up{engine=~\"$engine\"}) * NaN)",
+          "legendFormat": "{{model}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Requests running",
+      "description": "Requests each engine is working on.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 29
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "stepAfter",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "max"
+          ],
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (model) (ordo_engine_requests_running{engine=~\"$engine\"}) or on (model) (max by (model) (ordo_engine_up{engine=~\"$engine\"}) * NaN)",
+          "legendFormat": "{{model}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Requests waiting",
+      "description": "The queue behind each engine. Engines serve one request at a time, first come first served, so a queue here is the wait, not a slow model.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 29
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "stepAfter",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "max"
+          ],
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (model) (ordo_engine_requests_waiting{engine=~\"$engine\"}) or on (model) (max by (model) (ordo_engine_up{engine=~\"$engine\"}) * NaN)",
+          "legendFormat": "{{model}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Prompt cache reuse",
+      "description": "Share of prompt tokens served from the prefix cache, 5 minute rate.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 29
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean"
+          ],
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (model) (rate(ordo_engine_prompt_tokens_cached_total{engine=~\"$engine\"}[5m])) / (sum by (model) (rate(ordo_engine_prompt_tokens_cached_total{engine=~\"$engine\"}[5m])) + sum by (model) (rate(ordo_engine_prompt_tokens_processed_total{engine=~\"$engine\"}[5m]))) or on (model) (max by (model) (ordo_engine_up{engine=~\"$engine\"}) * NaN)",
+          "legendFormat": "{{model}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Model gateway and GPU sharing",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 37
       },
       "panels": []
     },
@@ -509,30 +865,51 @@
       "id": 12,
       "type": "timeseries",
       "title": "Fallbacks per hour",
+      "description": "Requests the model gateway moved to a fallback model, by the error that moved them. A busy queue does not move requests: only an engine error does.",
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 8,
         "x": 0,
-        "y": 35
+        "y": 38
       },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
           "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
           "custom": {
-            "fillOpacity": 10,
-            "spanNulls": true
-          }
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "spanNulls": true,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false,
+            "axisSoftMax": 5
+          },
+          "min": 0
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "max"
+          ],
+          "showLegend": true
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
         }
       },
       "targets": [
@@ -546,41 +923,56 @@
           "legendFormat": "fallback failed",
           "refId": "B"
         }
-      ],
-      "description": "Requests the model gateway moved to a fallback model, by the error that moved them. A busy queue does not move requests: only an engine error does."
+      ]
     },
     {
       "id": 19,
       "type": "timeseries",
       "title": "GPU chat swaps per hour",
-      "datasource": {
-        "type": "loki",
-        "uid": "loki"
-      },
+      "description": "Each time chat-switch moved the GPU from one chat model to the other (only with a smart model set). Every swap is time no chat request is answered, so a climb without a change in how the two models are used is a fault. Yields are swaps forced by other GPU work, such as a render, queued behind the smart model.",
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 43
+        "w": 8,
+        "x": 8,
+        "y": 38
       },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
           "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
           "custom": {
-            "fillOpacity": 10,
-            "spanNulls": true
-          }
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "spanNulls": true,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false
+          },
+          "min": 0
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "max"
+          ],
+          "showLegend": true
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
         }
       },
       "targets": [
@@ -615,40 +1007,59 @@
           "legendFormat": "yields to other GPU work"
         }
       ],
-      "description": "Each time chat-switch moved the GPU from one chat model to the other (only with a smart model set). Every swap is time no chat request is answered, so a climb without a change in how the two models are used is a fault. Yields are swaps forced by other GPU work, such as a render, queued behind the smart model."
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      }
     },
     {
       "id": 20,
       "type": "timeseries",
       "title": "Time per GPU chat swap",
-      "datasource": {
-        "type": "loki",
-        "uid": "loki"
-      },
+      "description": "How long a swap kept requests waiting, from the decision to swap to the new model answering its health check: the old model's in-flight answers finishing, then the new model loading. The longest swap in each hour.",
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 43
+        "w": 8,
+        "x": 16,
+        "y": 38
       },
       "fieldConfig": {
         "defaults": {
           "unit": "s",
           "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
           "custom": {
-            "fillOpacity": 10,
-            "spanNulls": true
-          }
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "spanNulls": true,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false
+          },
+          "min": 0
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "max"
+          ],
+          "showLegend": true
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
         }
       },
       "targets": [
@@ -663,10 +1074,12 @@
           "legendFormat": "to the {{model}} model"
         }
       ],
-      "description": "How long a swap kept requests waiting, from the decision to swap to the new model answering its health check: the old model's in-flight answers finishing, then the new model loading. The longest swap in each hour."
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      }
     },
     {
-      "id": 102,
       "type": "row",
       "title": "GPUs",
       "collapsed": false,
@@ -674,7 +1087,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 51
+        "y": 46
       },
       "panels": []
     },
@@ -682,32 +1095,52 @@
       "id": 13,
       "type": "timeseries",
       "title": "GPU utilization",
+      "description": "Compute utilization per GPU.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 52
+        "y": 47
       },
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
-          "decimals": 1,
-          "custom": {
-            "fillOpacity": 10,
-            "spanNulls": true
+          "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
           },
-          "max": 1,
-          "min": 0
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "spanNulls": true,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false
+          },
+          "min": 0,
+          "max": 1
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max"
+          ],
+          "showLegend": true
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
         }
       },
       "targets": [
@@ -716,37 +1149,57 @@
           "legendFormat": "{{name}}",
           "refId": "A"
         }
-      ],
-      "description": "Compute utilization per GPU."
+      ]
     },
     {
       "id": 14,
       "type": "timeseries",
       "title": "GPU VRAM used",
+      "description": "VRAM in use per GPU.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 52
+        "y": 47
       },
       "fieldConfig": {
         "defaults": {
           "unit": "bytes",
           "decimals": 1,
+          "color": {
+            "mode": "palette-classic"
+          },
           "custom": {
-            "fillOpacity": 10,
-            "spanNulls": true
-          }
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "spanNulls": true,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false
+          },
+          "min": 0
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max"
+          ],
+          "showLegend": true
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
         }
       },
       "targets": [
@@ -755,37 +1208,56 @@
           "legendFormat": "{{name}}",
           "refId": "A"
         }
-      ],
-      "description": "VRAM in use per GPU."
+      ]
     },
     {
       "id": 15,
       "type": "timeseries",
       "title": "GPU temperature (°C)",
+      "description": "Temperature per GPU.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 60
+        "y": 55
       },
       "fieldConfig": {
         "defaults": {
           "unit": "celsius",
           "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
           "custom": {
-            "fillOpacity": 10,
-            "spanNulls": true
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "spanNulls": true,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false
           }
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max"
+          ],
+          "showLegend": true
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
         }
       },
       "targets": [
@@ -794,37 +1266,57 @@
           "legendFormat": "{{name}}",
           "refId": "A"
         }
-      ],
-      "description": "Temperature per GPU."
+      ]
     },
     {
       "id": 16,
       "type": "timeseries",
       "title": "GPU power draw (W)",
+      "description": "Power draw per GPU.",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 60
+        "y": 55
       },
       "fieldConfig": {
         "defaults": {
           "unit": "watt",
           "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
           "custom": {
-            "fillOpacity": 10,
-            "spanNulls": true
-          }
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "spanNulls": true,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false
+          },
+          "min": 0
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max"
+          ],
+          "showLegend": true
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
         }
       },
       "targets": [
@@ -833,11 +1325,9 @@
           "legendFormat": "{{name}}",
           "refId": "A"
         }
-      ],
-      "description": "Power draw per GPU."
+      ]
     },
     {
-      "id": 103,
       "type": "row",
       "title": "Agent replies (is the model answering well, not just fast)",
       "collapsed": false,
@@ -845,7 +1335,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 68
+        "y": 63
       },
       "panels": []
     },
@@ -853,34 +1343,52 @@
       "id": 17,
       "type": "timeseries",
       "title": "Replies cut for repetition per hour",
-      "datasource": {
-        "type": "loki",
-        "uid": "loki"
-      },
+      "description": "Hermes replies its repetition guard stopped mid-stream because the model's reasoning or answer fell into a loop. The turn is discarded and the user or cron job sees an error. Compare against the requests panel beside it: the same count on less traffic is a worse model or setting.",
       "gridPos": {
-        "h": 8,
+        "h": 10,
         "w": 12,
         "x": 0,
-        "y": 69
+        "y": 64
       },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
           "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
           "custom": {
-            "fillOpacity": 10,
-            "spanNulls": true
-          }
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "linear",
+            "spanNulls": true,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false,
+            "axisSoftMax": 5
+          },
+          "min": 0,
+          "noValue": "0"
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "max"
+          ],
+          "showLegend": true
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
         }
       },
       "targets": [
@@ -895,46 +1403,69 @@
           "legendFormat": "cut for repetition"
         }
       ],
-      "description": "Hermes replies its repetition guard stopped mid-stream because the model's reasoning or answer fell into a loop. The turn is discarded and the user or cron job sees an error. Compare against the requests panel beside it: the same count on less traffic is a worse model or setting."
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      }
     },
     {
       "id": 18,
       "type": "timeseries",
       "title": "Requests finished per hour, by why they stopped",
+      "description": "Requests finished in the last hour by the engines picked above, stacked by stop reason, for engines that report one. Pick one engine in the Engine filter to see it alone. \"cancelled\" includes replies an agent cut for repetition (left) and clients that gave up; \"output limit\" is a reply that ran out of tokens.",
       "gridPos": {
-        "h": 8,
+        "h": 10,
         "w": 12,
         "x": 12,
-        "y": 69
+        "y": 64
       },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
           "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
           "custom": {
-            "fillOpacity": 10,
-            "spanNulls": true
-          }
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 25,
+            "lineInterpolation": "linear",
+            "spanNulls": true,
+            "showPoints": "auto",
+            "pointSize": 5,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "axisBorderShow": false
+          },
+          "min": 0
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "showLegend": true
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
         }
       },
       "targets": [
         {
-          "expr": "sum by (engine, stop) (increase(ordo_engine_requests_total{engine=~\"$engine\"}[1h]))",
-          "legendFormat": "{{engine}}: {{stop}}",
+          "expr": "sum by (stop) (increase(ordo_engine_requests_total{engine=~\"$engine\"}[1h]))",
+          "legendFormat": "{{stop}}",
           "refId": "A"
         }
-      ],
-      "description": "Requests each engine finished, by stop reason, for engines that report one. \"cancelled\" includes replies an agent cut for repetition (left) and clients that gave up; \"output limit\" is a reply that ran out of tokens."
+      ]
     }
   ]
 }
