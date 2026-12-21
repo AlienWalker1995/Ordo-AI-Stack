@@ -1606,6 +1606,8 @@ class Broker:
         # the media-lease contract). take_restorable() only returns residents that fit now with an
         # empty queue, so this never thrashes the LLM between back-to-back renders.
         restored = self.scheduler.take_restorable()
+        if restored:
+            self._persist()   # as above: saved before the containers start
         for name in restored:
             self._start_service(name)
         return bool(admitted or evicted or restored)

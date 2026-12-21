@@ -336,10 +336,29 @@ def test_a_transition_is_saved_before_the_containers_move_and_when_one_fails():
     b = _broker_with_two_chat_models()
     saved = []
     b._persist = lambda: saved.append(dict(b.scheduler.status()["evicted_residents"]))
-    b.backend.stop = lambda service: (_ for _ in ()).throw(RuntimeError("docker is not answering"))
+    saved_before_the_stop = []
+
+    def failing_stop(service):
+        saved_before_the_stop.extend(saved)
+        raise RuntimeError("docker is not answering")
+
+    b.backend.stop = failing_stop
     with pytest.raises(RuntimeError):
         b.request(Job("gate-comfyui", 31.8, "media"))
-    assert saved and FAST in saved[-1]
+    assert saved_before_the_stop and FAST in saved_before_the_stop[-1]   # before docker was asked
+    assert len(saved) > len(saved_before_the_stop) and FAST in saved[-1]  # and again after it failed
+
+
+def test_a_restore_is_saved_before_the_resident_starts():
+    b = _broker_with_two_chat_models()
+    b.request(Job("gate-comfyui", 31.8, "media"))
+    saved = []
+    b._persist = lambda: saved.append(dict(b.scheduler.status()["evicted_residents"]))
+    saved_before_the_start = []
+    b.backend.compose_up = lambda service: saved_before_the_start.extend(saved)
+    b.backend.start = lambda service: saved_before_the_start.extend(saved)
+    b.complete("gate-comfyui")
+    assert saved_before_the_start and saved_before_the_start[-1] == {}
 
 
 def test_a_render_restores_the_smart_model_when_it_had_the_slot():
