@@ -88,6 +88,7 @@ class Scheduler:
         self._clock: float = 0.0                  # monotonic-ish clock advanced by tick()
         self._idle_cached: dict[str, float] = {}  # id -> vram held by an idle/cached model
         self._evicted: dict[str, float] = {}      # resident id -> vram it held (stopped, awaiting restore)
+        self._stopping: set[str] = set()          # evicted, container not yet confirmed stopped
         # Residents stopped by choice: another resident has their slot on the card (the fast and the
         # smart chat model share one). They hold no VRAM and are never restored on their own; only
         # swap_residents moves one back. id -> the vram it holds when loaded.
@@ -114,6 +115,11 @@ class Scheduler:
     @_locked
     def idle_cached(self) -> dict[str, float]:
         return dict(self._idle_cached)
+
+    @_locked
+    def confirm_stopped(self, resident: str) -> None:
+        """The broker saw `resident`'s container stopped: its VRAM is really free now."""
+        self._stopping.discard(resident)
 
     @property
     @_locked
@@ -340,6 +346,7 @@ class Scheduler:
             self._lru_order.pop(victim, None)
             self._busy_until.pop(victim, None)
             self._evicted[victim] = held
+            self._stopping.add(victim)
             evicted.append(victim)
         return evicted
 
@@ -601,6 +608,9 @@ class Scheduler:
             # the media-lease surface: residents currently stopped to free VRAM, awaiting restore
             "idle_cached": {k: round(v, 1) for k, v in self._idle_cached.items()},
             "evicted_residents": {k: round(v, 1) for k, v in self._evicted.items()},
+            # evicted, but the container is not confirmed stopped: the job that evicted it already
+            # shows as running, and its client must not start work until this is empty
+            "stopping_residents": sorted(self._stopping & self._evicted.keys()),
             # residents stopped because another resident has their slot (not evicted, not leased),
             # and loaded residents held against eviction while they finish an answer
             "standby_residents": {k: round(v, 1) for k, v in self._standby.items()},

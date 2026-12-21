@@ -57,6 +57,7 @@ class StubOps:
         self.restarts = []            # services restarted through ops-controller
         self.restart_status = 200
         self.on_restart = None        # callback: what restarting the upstream does to it
+        self.stopping_for = 0         # /status polls for which the evicted resident is still stopping
 
     def _sched(self):
         jid = self.jobs[-1] if self.jobs else None
@@ -64,6 +65,7 @@ class StubOps:
             return {"running": [], "rejected": [jid], "queued": [], "eta_seconds": None}
         admitted = self.polls >= self.admit_after
         return {"running": ([{"id": jid}] if (jid and admitted) else []),
+                "stopping_residents": ["llamacpp"] if self.polls < self.stopping_for else [],
                 "rejected": [], "queued": [] if admitted else [{"id": "other"}],
                 "eta_seconds": 42}
 
@@ -237,6 +239,23 @@ async def test_residency_is_taken_before_the_submission_reaches_the_upstream(har
         assert r.status == 200
         r.release()
     assert upstream.prompts, "the prompt was never forwarded after admission"
+
+
+@pytest.mark.asyncio
+async def test_a_running_lease_is_not_a_grant_while_the_resident_is_still_stopping(harness):
+    """The scheduler marks the job running before the resident's container has stopped. Forwarding
+    then puts the render on the card beside the chat model."""
+    ops, upstream = StubOps(), StubUpstream()
+    ops.stopping_for = 3
+    url, _ = await harness(ops, upstream)
+    async with aiohttp.ClientSession() as s:
+        task = asyncio.create_task(s.post(f"{url}/prompt", json={"prompt": {}}))
+        await asyncio.sleep(0.12)
+        assert upstream.prompts == [], "the prompt was forwarded while the resident was still stopping"
+        r = await task
+        assert r.status == 200
+        r.release()
+    assert upstream.prompts and ops.polls >= 3
 
 
 @pytest.mark.asyncio

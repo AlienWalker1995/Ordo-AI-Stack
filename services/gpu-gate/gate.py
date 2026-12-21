@@ -267,8 +267,11 @@ class Residency:
         """GET /status nests the scheduler block under "gpu"; POST /jobs* returns it bare."""
         return payload.get("gpu", payload)
 
-    def _is_running(self, status: dict) -> bool:
-        return self.cfg.job_id in [j.get("id") for j in status.get("running", [])]
+    def _is_granted(self, status: dict) -> bool:
+        """Running, and every resident evicted for it has really stopped: the scheduler marks the
+        job running before the resident's container is down."""
+        running = self.cfg.job_id in [j.get("id") for j in status.get("running", [])]
+        return running and not status.get("stopping_residents")
 
     # --- lifecycle ----------------------------------------------------------------------
     async def clear_stranded(self) -> None:
@@ -325,7 +328,7 @@ class Residency:
                     f"unarbitrated — an unscheduled render can collide with the resident LLM on "
                     f"the same card.") from e
             while True:
-                if self._is_running(status):
+                if self._is_granted(status):
                     self.held = True
                     self.stats["acquired"] += 1
                     self.stats["held_since"] = time.time()

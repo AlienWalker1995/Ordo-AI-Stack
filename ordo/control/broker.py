@@ -1595,6 +1595,7 @@ class Broker:
             try:
                 for name in evicted:
                     self.backend.stop(name)
+                    self.scheduler.confirm_stopped(name)
             finally:
                 with self._evicting_lock:
                     self._evicting.difference_update(evicted)
@@ -1751,6 +1752,8 @@ class Broker:
         stray = sorted((stopped_on_purpose & running) - being_evicted)
         for name in stray:
             self.backend.stop(name)
+        for name in stopped_on_purpose - being_evicted:   # not running, or stopped just above
+            self.scheduler.confirm_stopped(name)
         return stray
 
     def sweep_leases(self) -> list[str]:
