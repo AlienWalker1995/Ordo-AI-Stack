@@ -133,37 +133,35 @@ function updatePreview(node, container) {
     const helloText = uppercase ? "HELLO" : "Hello";
     const worldText = uppercase ? "WORLD" : "World";
 
-    container.innerHTML = `
-        <div style="
-            background: #1a1a1a;
-            border-radius: 6px;
-            padding: 16px 12px;
-            text-align: center;
-            min-height: 40px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 0.3em;
-            overflow: hidden;
-        ">
-            <span style="
-                font-family: Impact, 'Arial Black', sans-serif;
-                font-size: ${displaySize}px;
-                color: ${highlightColor1};
-                text-shadow: ${textShadow};
-                text-transform: ${transform};
-                line-height: 1.2;
-            ">${helloText}</span>
-            <span style="
-                font-family: Impact, 'Arial Black', sans-serif;
-                font-size: ${displaySize}px;
-                color: ${fillColor};
-                text-shadow: ${textShadow};
-                text-transform: ${transform};
-                line-height: 1.2;
-            ">${worldText}</span>
-        </div>
-    `;
+    // Built as elements, never as markup: a workflow file supplies these values.
+    const word = (text, color) => {
+        const span = document.createElement("span");
+        Object.assign(span.style, {
+            fontFamily: "Impact, 'Arial Black', sans-serif",
+            fontSize: `${displaySize}px`,
+            color,
+            textShadow,
+            textTransform: transform,
+            lineHeight: "1.2",
+        });
+        span.textContent = text;
+        return span;
+    };
+    const box = document.createElement("div");
+    Object.assign(box.style, {
+        background: "#1a1a1a",
+        borderRadius: "6px",
+        padding: "16px 12px",
+        textAlign: "center",
+        minHeight: "40px",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: "0.3em",
+        overflow: "hidden",
+    });
+    box.append(word(helloText, highlightColor1), word(worldText, fillColor));
+    container.replaceChildren(box);
 }
 
 app.registerExtension({

@@ -17,18 +17,14 @@ edge_site: {port: 8446, upstream: comfyui-gate:8188}
 # env this plugin contributes to the rendered .env when enabled
 env:
   COMFYUI_ENABLED: "1"
-# HF/GitHub tokens for ComfyUI-Manager node/model installs come from secrets.env.
 secrets:
-  - HF_TOKEN
-  - GITHUB_PERSONAL_ACCESS_TOKEN
   - LITELLM_KEY_COMFYUI    # its own virtual key (chat only, no MCP)
 # ComfyUI runs third-party custom nodes, so it holds a key that can only call the chat model,
-# never the gateway's master key, and no ops-controller token (nothing in it calls ops-controller).
+# never the gateway's master key, no ops-controller token (nothing in it calls ops-controller) and no
+# download token: ops-controller fetches the models (gated ones too) into a volume mounted read-only.
 litellm_key:
   models: [local-chat]
   mcp_servers: []
-# Both only unlock gated model/node downloads; ComfyUI runs without them.
-optional_secrets: [HF_TOKEN, GITHUB_PERSONAL_ACCESS_TOKEN]
 # compose service(s) — compose.py renders these from data (no hardcoded if-blocks)
 services:
   - name: comfyui
@@ -145,8 +141,6 @@ services:
       PYTORCH_CUDA_ALLOC_CONF: ${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True,pinned_use_cuda_host_register:True}
       # Read by the Ordo node packs that call the gateway (llm_refine.py).
       MODEL_GATEWAY_KEY: ${LITELLM_KEY_COMFYUI}
-      HF_TOKEN: ${HF_TOKEN:-}
-      GITHUB_TOKEN: ${GITHUB_PERSONAL_ACCESS_TOKEN:-}
     # Read at start: an edit recreates the service on the next `ordo apply` (ordo/render/bind_configs.py).
     config_mounts: [/comfyui-scripts, /comfyui-nodes, /comfyui-app-scripts]
     volumes:
@@ -195,7 +189,6 @@ services:
       # reconcile the pinned custom node packs, install the declared packs' deps, then exec
       # the image entrypoint. See
       # scripts/comfyui/boot.sh for the full rationale.
-      # HF_TOKEN / GITHUB_TOKEN come from the env above (secrets.env).
       - bash
       - /comfyui-scripts/boot.sh
     healthcheck:

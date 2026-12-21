@@ -10,6 +10,17 @@ import folder_paths
 # Setup logging
 logger = logging.getLogger("Ordo")
 
+
+def _path_inside(dir_path, filename):
+    """The file's real path. Raises ValueError when it is outside `dir_path`: a workflow names the
+    file, and ComfyUI does not hold it to the dropdown once VALIDATE_INPUTS names the input."""
+    root = os.path.realpath(dir_path)
+    path = os.path.realpath(os.path.join(root, filename))
+    if not path.startswith(root + os.sep):
+        raise ValueError(f"{filename!r} is outside the ComfyUI folder")
+    return path
+
+
 class OrdoLoadTextFromFileNode:
     @classmethod
     def INPUT_TYPES(cls):
@@ -82,7 +93,7 @@ class OrdoLoadTextFromFileNode:
             else:
                 raise Exception(f"Invalid source directory: {source_dir}")
 
-            file_path = os.path.join(dir_path, filename)
+            file_path = _path_inside(dir_path, filename)
 
             if not os.path.exists(file_path):
                 raise Exception(f"File not found: {file_path}")
@@ -120,12 +131,10 @@ class OrdoLoadTextFromFileNode:
         else:
             return f"{file}_invalid_dir"
 
-        file_path = os.path.join(dir_path, filename)
-
-        if not os.path.exists(file_path):
-            return f"{file}_not_found"
-
         try:
+            file_path = _path_inside(dir_path, filename)
+            if not os.path.exists(file_path):
+                return f"{file}_not_found"
             m = hashlib.sha256()
             with open(file_path, 'rb') as f:
                 m.update(f.read())
@@ -152,7 +161,10 @@ class OrdoLoadTextFromFileNode:
         else:
             return f"Invalid source directory: {source_dir}"
 
-        file_path = os.path.join(dir_path, filename)
+        try:
+            file_path = _path_inside(dir_path, filename)
+        except ValueError as e:
+            return str(e)
         if not os.path.exists(file_path):
             return f"File not found: {filename} in {source_dir}"
 

@@ -76,3 +76,25 @@ def test_unreadable_dir_is_logged_not_raised(node_module, tmp_path):
     module, dirs = node_module
     dirs["output"].rmdir()
     assert module.OrdoLoadTextFromFileNode.get_files_for_directory("output") == []
+
+
+@pytest.mark.parametrize("escape", ["input/../secret.txt", "output/../../secret.txt", "input//{abs}"])
+def test_a_file_outside_the_comfyui_folders_is_refused(node_module, tmp_path, escape):
+    """A workflow names the file, and ComfyUI skips its own list check for an input that
+    VALIDATE_INPUTS names: `input/../../../proc/self/environ` returned the process's tokens."""
+    module, _ = node_module
+    (tmp_path / "secret.txt").write_text("token", encoding="utf-8")
+    (tmp_path.parent / "secret.txt").write_text("token", encoding="utf-8")
+    name = escape.format(abs=(tmp_path / "secret.txt").as_posix())
+    node = module.OrdoLoadTextFromFileNode
+    assert node.VALIDATE_INPUTS(name) is not True
+    with pytest.raises(Exception, match="outside the"):
+        node().load_text(name)
+
+
+def test_a_file_in_a_subfolder_still_loads(node_module):
+    module, dirs = node_module
+    (dirs["input"] / "scripts").mkdir()
+    (dirs["input"] / "scripts" / "a.txt").write_text("hello", encoding="utf-8")
+    assert module.OrdoLoadTextFromFileNode.VALIDATE_INPUTS("input/scripts/a.txt") is True
+    assert module.OrdoLoadTextFromFileNode().load_text("input/scripts/a.txt") == ("hello",)
