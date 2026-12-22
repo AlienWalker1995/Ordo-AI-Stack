@@ -129,7 +129,7 @@ To replace your existing `SOUL.md` with the shipped opinionated default (one-lin
 docker compose -p ordo exec agent sh -c "cp /opt/ordo-seed/SOUL.md /opt/data/SOUL.md"
 ```
 
-The seeded `SOUL.md` routes container work through the `ops-router` tools. The host Docker socket is still mounted; see [`runbooks/bounded-hermes.md`](runbooks/bounded-hermes.md) for the privilege model.
+The seeded `SOUL.md` routes container work through the `ops-router` tools. Its own containers go through a guarded Docker socket; see [`runbooks/bounded-hermes.md`](runbooks/bounded-hermes.md) for the privilege model.
 
 ## Claude Code as a sub-agent
 
@@ -194,7 +194,7 @@ gateway in the `agent` container serves it on its own listener when the `hermes-
 on (the boot hook sets Hermes's `webapp:` config; upstream's separate `hermes dashboard` service was
 deprecated in Hermes 1.0 and is no longer started). So:
 
-- A session has the same tools from the desktop app as from Discord: the Docker socket, `/c/dev`,
+- A session has the same tools from the desktop app as from Discord: guarded Docker, `/c/dev`,
   `/workspace/data`, Claude Code and Codex.
 - The desktop app's gateway controls (status, start, stop, restart, per-profile gateways, logs) act on
   the real gateways through s6. Restarting a gateway from there is safe; `ordo recreate agent` restarts
@@ -209,7 +209,7 @@ deprecated in Hermes 1.0 and is no longer started). So:
     secret files under `/run/secrets`: the agent's keys and tokens. Nothing can hide these from the
     process that serves the Webapp;
   - everything under the code mirror (`/c/dev`), which on a default layout includes `out/secrets`;
-  - the Docker socket.
+  - the guarded Docker socket.
   Upstream still refuses credential file names (`.env`, `auth.json`) and credential folders
   (`.ssh`, `.aws`, ...). A signed-in user can already get all of this by asking the agent, so the
   setting removes a step, not a wall: sign-in is the control. Leave it unset unless every Webapp

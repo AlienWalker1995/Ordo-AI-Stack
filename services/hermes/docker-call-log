@@ -1,10 +1,10 @@
 #!/usr/bin/python3
 """Log every `docker` call the agent makes, then run the real CLI unchanged.
 
-Installed as /usr/local/bin/docker, ahead of /usr/bin on PATH. It is temporary measurement: the
-log answers what the agent really does with Docker, so its socket can be removed. One JSON line per
-call; secrets are redacted before they reach the log. Logging can never block or alter docker: every
-failure is swallowed and the real CLI always runs with the original, unredacted arguments.
+Installed as /usr/local/bin/docker, ahead of /usr/bin on PATH. The log shows what the agent
+really does with Docker, which the guard's rules are written for. One JSON line per call; secrets are
+redacted before they reach the log. Logging can never block or alter docker: every failure is
+swallowed and the real CLI always runs with the original, unredacted arguments.
 Read the log with /opt/ordo/docker_call_summary.py.
 """
 from __future__ import annotations

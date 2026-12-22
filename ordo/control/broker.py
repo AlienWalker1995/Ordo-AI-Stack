@@ -38,6 +38,7 @@ import yaml
 from ..render import stack
 from ..render.changed_set import DockerState, RenderedService, RunningContainer, StackState, Staged
 from ..render.stack import compose_argv, lifecycle_group, load_compose, on_demand_services, plan_named, profiles_in
+from .docker_policy import LEASE_LABEL
 from .logs import TAIL_DEFAULT, LogLine, instant, merge_streams
 from .scheduler import Job, Scheduler
 from .scheduler_state import RECOVERY_JOB_ID, SchedulerStateStore, StateUnreadable
@@ -144,6 +145,8 @@ class ContainerBackend(Protocol):
     project: str   # this backend's compose project
     def start(self, service: str) -> None: ...
     def stop(self, service: str) -> None: ...
+    # Stop the containers that name a lease (docker_policy.LEASE_LABEL) which is not in `running`.
+    def stop_ended_lease_containers(self, running: list[str]) -> None: ...
     def restart(self, service: str) -> None: ...
     # Both streams of the service's container in time order, as (timestamp, text) lines
     # (ordo/control/logs.py). `since` is RFC 3339 or a docker duration, inclusive as docker reads
@@ -423,6 +426,8 @@ class MockBackend:
         self.container_restart_calls: list[str] = []
         self.inspect_requests: list[str] = []
         self.inspect_result: dict | None = None
+        # Containers started outside compose under a lease (LEASE_LABEL): name -> {"lease", "state"}.
+        self.lease_containers: dict[str, dict[str, str]] = {}
         # project -> {container name: (row, raw inspect)}; see ordo/control/managed.py
         self.foreign: dict[str, dict[str, tuple[dict, dict]]] = {}
         self.foreign_log_requests: list[tuple[str, str, int, str | None]] = []
@@ -577,6 +582,11 @@ class MockBackend:
         container = self.project_containers.get(lifecycle_service_name(self.project, service))
         if container is not None:
             self._halt(container)
+
+    def stop_ended_lease_containers(self, running: list[str]) -> None:
+        for container in self.lease_containers.values():
+            if container["lease"] not in running:
+                container["state"] = "exited"
 
     def restart(self, service: str) -> None:
         self.restarted.append(service)
@@ -1031,6 +1041,17 @@ class DockerBackend:
         if container is None:
             return  # abstract lease job — no container to stop
         self._docker_stop(container)
+
+    def stop_ended_lease_containers(self, running: list[str]) -> None:
+        listed = subprocess.run(["docker", "ps", "--filter", f"label={LEASE_LABEL}",
+                                 "--format", '{{.ID}} {{.Label "' + LEASE_LABEL + '"}}'],
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        if listed.returncode != 0:
+            raise RuntimeError(f"cannot list the containers of ended leases: {listed.stderr.strip()}")
+        for line in listed.stdout.splitlines():
+            container, _, lease = line.partition(" ")
+            if lease not in running:
+                self._docker_stop(container)
 
     def restart(self, service: str) -> None:  # pragma: no cover - needs real docker
         container = self._resolve(self._lifecycle_guard(service))
@@ -1582,6 +1603,9 @@ class Broker:
     def reconcile(self) -> bool:
         """Apply the scheduler's decisions. True when anything was admitted, evicted or restored.
         Callers hold the operation lock."""
+        # The agent's containers of a lease that ended come off the card before anything is started on
+        # it. When docker fails here nothing is decided yet, so the next tick does it again.
+        self.backend.stop_ended_lease_containers(self.scheduler.running_ids)
         rejected_before = set(self.scheduler.status()["rejected"])
         admitted, evicted = self.scheduler.pump()
         if admitted or evicted:

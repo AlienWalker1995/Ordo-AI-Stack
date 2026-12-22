@@ -1,10 +1,9 @@
 # Design: Hermes owns Docker on its device (guarded)
 
-**Status:** SUPERSEDED (2026-08-10) - the guarded socket-**proxy** design below was NOT built. The
-shipped implementation mounts the raw `/var/run/docker.sock` directly into `services/hermes/agent.yaml`
-with prompt-based guardrails in SOUL.md (the operator's "prompting, not tech" call), not the
-lease-enforcing proxy proposed here. Retained as the design record of the rejected alternative; do not
-read it as current architecture. The current decision is that the agent holds no Docker socket: its Docker work moves to ops-controller.
+**Status:** BUILT in December 2026, in a stricter form, after a raw socket guarded only by prompt rules.
+The guard runs inside `ops-controller` instead of as a proxy of its own, refuses host access as well as
+leaseless GPU use, and is closed by default. How it works now: [bounded-hermes.md](../runbooks/bounded-hermes.md).
+What follows is the original proposal, kept as the design record.
 **Mandate:** operator, 2026-08-09 - "Hermes should have entire control over Docker, its
 device; I want it to execute similar tasks without intervention" AND (prior message) "crashes
 can never happen, this must be a resilient box."

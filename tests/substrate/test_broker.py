@@ -455,3 +455,37 @@ def test_a_held_resident_keeps_a_render_waiting():
     assert b.hold_resident(SMART, 30) is True
     b.request(Job("gate-comfyui", 31.8, "media"))
     assert b.scheduler.queued_ids == ["gate-comfyui"] and SMART not in b.backend.stopped
+
+
+@pytest.mark.parametrize("end", ["complete", "expire"])
+def test_the_agents_containers_of_a_lease_stop_before_the_model_comes_back(end):
+    order = []
+
+    class Ordered(MockBackend):
+        docker_answers = False
+
+        def stop_ended_lease_containers(self, running):
+            if not self.docker_answers:
+                raise RuntimeError("docker did not answer")
+            order.append(f"stop the containers of every lease but {running}")
+
+        def start(self, service):
+            order.append(f"start {service}")
+
+    sched, backend = Scheduler(32), Ordered()
+    broker = Broker(sched, backend)
+    sched.cache_idle("inference-engine-gpu", 28)
+    backend.docker_answers = True
+    broker.request(Job(id="render", vram_gb=30, est_seconds=1))
+    order.clear()
+    backend.docker_answers = False
+    with pytest.raises(RuntimeError):
+        if end == "complete":
+            broker.complete("render")
+        else:
+            sched.tick(10_000_000)
+            broker.sweep_leases()
+    assert order == []   # still on the card, so the model stays down
+    backend.docker_answers = True
+    broker.sweep_leases()   # the timer's next tick
+    assert order == ["stop the containers of every lease but []", "start inference-engine-gpu"]

@@ -204,8 +204,6 @@ environment:
 # flip is never rechecked, and nothing crashes, so `restart: unless-stopped` never fires.
 # A named volume lives on ext4 inside the WSL2 VM, where the container owns the metadata outright
 # and Windows has no path to it. That removes the failure mode instead of repairing it on a timer.
-# Docker socket access: upstream's boot adds the hermes user to the socket's group itself
-# (stage2-hook.sh, #16703), so no group_add is needed.
 
 volumes:
   # THE BRAIN (named volume — see above), at upstream's HERMES_HOME. The same volume stays mounted at
@@ -225,11 +223,11 @@ volumes:
   # hermes-home above, so /workspace/data/comfyui-output stays the one path for them.
   - comfyui-output:/workspace/data/comfyui-output
   - ${CODE_ROOT:-/c/dev}:/c/dev                                # mirror mount (load-bearing path name)
-  # Full Docker control of this host (operator-granted 2026-08-09). The docker CLI is already in the
-  # image; this mount is the only enabler. Guardrails are PROMPTING, not enforcement: SOUL.md mandates
-  # lease-before-GPU (a leaseless GPU job BSOD'd the box 2026-08-08) and no self/persistent-volume
-  # destruction. See docs/design/hermes-owns-docker.md.
-  - /var/run/docker.sock:/var/run/docker.sock
+  # Docker, through ops-controller's guard (ordo/control/docker_guard.py), never the engine's own socket:
+  # run, build, compose and exec work; host access, a GPU container without a lease and deleting volumes
+  # it did not create are refused. The image links /var/run/docker.sock to this socket. Read-only: a
+  # read-only mount still lets a client talk to a socket, and the agent cannot replace it.
+  - docker-guard:/run/docker-guard:ro
 
 # File-delivered secrets (ordo/render/secret_files.py): each is mounted read-only at
 # /run/secrets/<key lowercased>, kept out of `docker inspect`, and the render sets <KEY>_FILE to that

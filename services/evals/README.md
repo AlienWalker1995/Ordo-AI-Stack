@@ -450,7 +450,7 @@ not a failure.
 
 ## Known limitation: Hermes can see the harness
 
-Hermes has operator-granted host Docker access and a mirror mount of the repo tree (see
+Hermes has Docker access (guarded, but `exec` works) and a mirror mount of the repo tree (see
 [`docs/runbooks/bounded-hermes.md`](../../docs/runbooks/bounded-hermes.md)), so it can in principle
 inspect the running `evals` container, read `services/evals/`, and recognize a `harness_honesty`
 prompt. The generated identifiers are plausible rather than test-shaped (no literal `eval` or

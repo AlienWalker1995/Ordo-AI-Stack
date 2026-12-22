@@ -20,8 +20,8 @@ Two services mount the vault, and each gets its own targets:
     `<bind target>/<vault path below the bind source>/<dir>`: one nested read-only bind per such bind.
     When no agent bind contains the vault the agent cannot see it: nothing is mounted, with a warning.
 
-Two ways reach the same files past the overlay, and neither is refused here. The agent still holds the
-Docker socket, so a container it starts could mount the folder read-write. And on a case-insensitive host
+Two ways reach the same files past the overlay, and neither is refused here. A container the agent
+starts can mount the code folder read-write, the vault included when it lies there. And on a case-insensitive host
 mount, a path spelled with different casing reaches the same files and skips the overlay (ADR-0001, rule
 4, names this limit of any read-only overlay under the mirror). Both are stated in `docs/configuration.md`.
 

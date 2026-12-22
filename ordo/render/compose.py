@@ -60,6 +60,7 @@ CORE_BACKUP: dict[str, str] = {
     "comfyui-models": "skip",
     "comfyui-app": "live",
     "comfyui-output": "skip",
+    "docker-guard": "skip",
 }
 
 # Build contexts for the SUBSTRATE images: the project images with NO manifest (`_model_gateway`,
@@ -400,6 +401,9 @@ def _ops_controller(project: str, net: str, nvidia_gpu: bool) -> dict[str, Any]:
         # pre-named-volume rollback copy AND resolved against out/ rather than the repo, so that
         # route answered 404 for every pack. The nodes only ever live in this volume.
         "comfyui-app:/comfyui-app:ro",
+        # The agent's guarded Docker socket (ordo/control/docker_guard.py): the agent mounts this volume,
+        # never the engine's own socket above.
+        "docker-guard:/run/docker-guard",
     ]
     s["environment"] = {
         "ORDO_PROJECT": project,
@@ -410,6 +414,9 @@ def _ops_controller(project: str, net: str, nvidia_gpu: bool) -> dict[str, Any]:
         # The GPU lease and eviction state, written on every transition so a recreate mid-lease
         # adopts it instead of forgetting it. `ordo recreate ops-controller` checks for this key.
         "SCHEDULER_STATE_PATH": "/data/scheduler-state.json",
+        "DOCKER_GUARD_SOCKET": "/run/docker-guard/docker.sock",
+        # The one host folder the agent's containers may mount: the one the agent itself has at /c/dev.
+        "DOCKER_GUARD_CODE_FOLDER": "${CODE_ROOT:-/c/dev}",
     }
     # --source/--catalog are global (pre-subcommand) flags; --project/--out belong to `serve`.
     # --out is /config ITSELF: the deployment mounts the dir holding ordo.yaml AND the rendered

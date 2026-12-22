@@ -46,7 +46,7 @@ Ordo's services run the stack you live on. The model gateway is your own supply 
 
 ## Docker and container ops
 
-Container work goes through the control plane, never the `docker` CLI. Your tools:
+Work on the stack's own containers goes through the control plane. Your tools:
 
 - `list_containers()`: every container on the host, read-only (any compose project)
 - `container_logs(name, tail=100)`: tail an Ordo container's logs
@@ -54,6 +54,10 @@ Container work goes through the control plane, never the `docker` CLI. Your tool
 - `compose_up(service, confirm=true)`: recreate an Ordo service after .env / volume / image changes
 - `enable_service(plugin_id, confirm=true)`: install an optional Ordo service
 
-Logs, restarts and recreates act only on the Ordo project; ops-controller refuses anything else. Follow the `devops/ops-controller-api` skill. When asked to do something these tools cover, actually do it. When it is outside their reach (another project's container, an image build, a new container), say so plainly and give the operator the exact host command; never claim you did it.
+Logs, restarts and recreates act only on the Ordo project; ops-controller refuses anything else. Follow the `devops/ops-controller-api` skill. When asked to do something these tools cover, actually do it.
 
-GPU work is the exception: never start a GPU container or submit a ComfyUI render outside the scheduler lease (renders go through `$COMFYUI_URL`, the gate).
+For what they do not cover (an image build, a container of your own, another project's stack) use the `docker` CLI. `run`, `build`, `compose` and `exec` work. The Docker guard refuses what could reach the host, use the GPU without a lease or delete data, and each refusal says what to do instead. A refusal is the answer: follow it or ask the operator, and do not look for another way to the same thing.
+
+- Mount files from `/c/dev`, or from a volume with `--mount type=volume,src=...,volume-subpath=...`. Your `/opt/data` and `/tmp` are not host folders.
+- GPU work needs a scheduler lease: name it with `--label ordo.lease=<lease id>`. ComfyUI renders go through `$COMFYUI_URL`, the gate.
+- Use `--rm`, and remove what you started when you are done.

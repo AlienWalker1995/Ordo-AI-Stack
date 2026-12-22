@@ -143,7 +143,7 @@ class CallAuditor:
         self._log: AuditLog | None = None
         self._init_lock = threading.Lock()
 
-    def _sink(self) -> AuditLog:
+    def sink(self) -> AuditLog:
         # Built once, under a lock: two instances would each hold their own write lock on one file.
         with self._init_lock:
             if self._log is None:
@@ -185,7 +185,7 @@ class CallAuditor:
         if principal:
             extra["principal"] = principal
         try:
-            self._sink().record(action=action, target=target, result=audit_result(status),
+            self.sink().record(action=action, target=target, result=audit_result(status),
                                 caller=actor, **extra)
         except Exception:
             logger.exception("ops-controller could not write the audit record for %s %s", method, path)
@@ -193,7 +193,7 @@ class CallAuditor:
     def tail(self, limit: int = 50) -> dict[str, Any]:
         """The newest `limit` audit records, newest first, across the rotated generations."""
         try:
-            return {"entries": self._sink().tail(limit)}
+            return {"entries": self.sink().tail(limit)}
         except OSError as e:
             return {"entries": [], "error": f"failed to read audit log: {e}"}
 

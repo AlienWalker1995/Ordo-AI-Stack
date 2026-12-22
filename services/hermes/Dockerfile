@@ -129,10 +129,12 @@ COPY codex /usr/local/bin/codex
 # ChatGPT subscription, and no shell snapshots (they record the environment, tokens included).
 COPY codex-managed-config.toml /etc/codex/managed_config.toml
 
-# Temporary measurement for removing the agent's Docker socket: /usr/local/bin/docker (ahead of
+# What the agent does with Docker, in full: /usr/local/bin/docker (ahead of
 # /usr/bin on PATH) appends one redacted JSON line per docker CLI call to a log, then runs the real
 # CLI unchanged; /opt/ordo/docker_call_summary.py reads the log (docs/runbooks/bounded-hermes.md).
 COPY docker-call-log /usr/local/bin/docker
+# The Docker socket every client looks for is ops-controller's guarded one (agent.yaml `docker-guard`).
+RUN ln -s /run/docker-guard/docker.sock /run/docker.sock
 COPY scripts/docker_call_summary.py /opt/ordo/docker_call_summary.py
 
 # The seed SOUL.md (execute, don't propose), copied into a home that has none on first boot.

@@ -1,9 +1,8 @@
 """The `docker` wrapper that logs the agent's CLI calls (services/hermes/docker-call-log) and the
 summary that reads the log (services/hermes/scripts/docker_call_summary.py).
 
-The wrapper is temporary measurement for removing the agent's Docker socket. It must record each
-call with secrets redacted, and change nothing about docker: the real CLI always runs with the
-original arguments and its exit code is the caller's, even when the log cannot be written.
+It must record each call with secrets redacted, and change nothing about docker: the real CLI always
+runs with the original arguments and its exit code is the caller's, even when the log cannot be written.
 """
 from __future__ import annotations
 
