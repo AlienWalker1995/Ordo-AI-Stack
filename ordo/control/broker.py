@@ -1836,9 +1836,16 @@ class Broker:
         # before it starts it, so one that is running because it was just swapped in is not a stray.
         stopped_on_purpose = set(self.scheduler.evicted_residents) | set(self.scheduler.standby_residents)
         stray = sorted((stopped_on_purpose & running) - being_evicted)
+        still_running = set()
         for name in stray:
-            self.backend.stop(name)
-        for name in stopped_on_purpose - being_evicted:   # not running, or stopped just above
+            try:
+                self.backend.stop(name)
+            except STOP_FAILURES as e:
+                # It may still be on the card: not confirmed, so it stays "stopping" and is tried
+                # again on the next tick; the other strays are still stopped.
+                logger.error("could not stop %s, which runs while the scheduler holds it stopped (%s)", name, e)
+                still_running.add(name)
+        for name in stopped_on_purpose - being_evicted - still_running:   # not running, or stopped above
             self.scheduler.confirm_stopped(name)
         return stray
 

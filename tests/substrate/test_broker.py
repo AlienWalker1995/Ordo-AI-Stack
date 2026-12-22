@@ -584,3 +584,27 @@ def test_the_agents_containers_of_a_lease_stop_before_the_model_comes_back(end):
     backend.docker_answers = True
     broker.sweep_leases()   # the timer's next tick
     assert order == ["stop the containers of every lease but []", "start inference-engine-gpu"]
+
+
+def test_a_failed_stray_stop_still_stops_the_other_strays_and_is_not_confirmed():
+    """Docker cannot stop "a" when it is evicted, nor on the guard's next tick; "b" was started again
+    from outside meanwhile."""
+    s = Scheduler(64)
+    s.cache_idle("a", 20)
+    s.cache_idle("b", 20)
+    b = Broker(s, MockBackend())
+    real_stop = b.backend.stop
+
+    def a_fails(service):
+        if service == "a":
+            _docker_busy(service)
+        real_stop(service)
+
+    b.backend.stop = a_fails
+    b.request(Job("render", 64, "media"))                      # evicts both; the stop of "a" fails
+    assert b.scheduler.status()["stopping_residents"] == ["a"]
+    b.backend.stopped.clear()
+    b.backend.list_services = lambda: {"services": [{"id": "a", "state": "running"}, {"id": "b", "state": "running"}]}
+    assert b.enforce_evictions() == ["a", "b"]
+    assert b.backend.stopped == ["b"]                           # the other stray is still stopped
+    assert b.scheduler.status()["stopping_residents"] == ["a"]  # and "a" is not confirmed
