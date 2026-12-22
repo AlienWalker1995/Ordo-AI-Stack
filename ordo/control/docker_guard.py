@@ -117,6 +117,7 @@ class DockerGuard:
         if request.header("content-type").split(";")[0].strip().lower() in ("application/x-www-form-urlencoded",
                                                                            "multipart/form-data"):
             raise Refused("a form body can override what the address says")   # the engine merges the two
+        body_framing(request)   # here, so a streamed body stated two ways is refused like any other
         path, action = request.path, call.action
         if call.name and action.startswith("container."):
             inspected = await self.inspect(call.name)
@@ -134,6 +135,8 @@ class DockerGuard:
             return path, json.dumps(body).encode()
         if action == "volume.remove":
             await self.check_volume_removal(call.name)
+        elif action == "image.remove":
+            await self.check_image_removal(call.name)
         elif action in IMAGE_NAME_KEYS:
             await self.check_image(action, request.query)
         return path, None
@@ -215,15 +218,31 @@ class DockerGuard:
         if policy.query_values(query, "fromSrc"):
             raise Refused("an imported archive can replace the image of a stack service. Build or pull it instead.")
         for ref in policy.query_values(query, IMAGE_NAME_KEYS[action]):
-            repository = ref.strip().casefold().removeprefix("docker.io/").removeprefix("index.docker.io/")
-            if repository.startswith(f"{self.project}/".casefold()):
-                raise Refused(f"images named {self.project}/... are the stack's own and are built by `ordo build` on "
-                              "the host. Give yours another name.")
+            self.check_image_name(ref)
         if action == "image.build":
             for mode in policy.query_values(query, "networkmode"):
                 await self.check_options({"NetworkMode": mode})
             if any(policy.query_values(query, "cgroupparent")):
                 raise Refused("--cgroup-parent is not available to you")
+
+    def check_image_name(self, ref: str) -> None:
+        repository = ref.strip().casefold().removeprefix("docker.io/").removeprefix("index.docker.io/")
+        if repository.startswith(f"{self.project}/".casefold()):
+            raise Refused(f"images named {self.project}/... are the stack's own and are built by `ordo build` on "
+                          "the host. Give yours another name.")
+
+    async def check_image_removal(self, name: str) -> None:
+        """Removing by a name drops that name; by an id or a digest, every name the image has."""
+        self.check_image_name(name)
+        try:
+            image = await self.engine_json("GET", f"/images/{name}/json")
+        except EngineError as e:
+            if e.status == 404:
+                return   # nothing to remove: the engine says so itself
+            raise
+        if name not in (image.get("RepoTags") or []):
+            for tag in image.get("RepoTags") or []:
+                self.check_image_name(tag)
 
     async def create_missing_volume(self, name: str) -> None:
         """The engine creates a missing volume without the label that lets the agent remove it again."""

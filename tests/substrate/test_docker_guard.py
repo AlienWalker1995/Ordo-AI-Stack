@@ -24,6 +24,7 @@ VOLUMES = {
     "nfs": {"Options": {"type": "nfs", "o": "addr=nas,rw", "device": ":/x"}},
     "host": {"Options": {"type": "tmpfs", "o": "ro,bind", "device": "/"}},   # made before the guard was there
 }
+IMAGES = {"sha256:stack": {"RepoTags": ["mine:1", "ordo/agent-hermes:1"]}, "mine:1": {"RepoTags": ["mine:1"]}}
 
 
 class Engine:
@@ -38,6 +39,9 @@ class Engine:
             return (200, CONTAINERS[parts[1]]) if parts[1] in CONTAINERS else (404, {"message": "No such container"})
         if method == "GET" and parts[0] == "volumes":
             return (200, VOLUMES[parts[1]]) if parts[1] in VOLUMES else (404, {"message": "no such volume"})
+        if method == "GET" and parts[0] == "images" and parts[-1] == "json":
+            name = "/".join(parts[1:-1])
+            return (200, IMAGES[name]) if name in IMAGES else (404, {"message": "No such image"})
         if parts[0] == "exec" and parts[1] == "missing":
             return 404, {"message": "No such exec"}
         return 200, {}
@@ -137,6 +141,8 @@ def test_a_created_container_is_labelled_and_its_new_volume_can_be_removed_later
     ("POST", "/images/x/tag?repo=ordo/ops-controller&tag=1", None),
     ("POST", "/images/create?fromImage=docker.io/ordo/ops-controller", None),
     ("POST", "/build?t=ok&t=ordo/agent", None),
+    ("DELETE", "/images/ordo/agent-hermes:1", None),
+    ("DELETE", "/images/sha256:stack?force=1", None),   # by id, every tag goes with it
 ])
 def test_a_refused_call_never_reaches_the_engine_and_is_audited(tmp_path, method, path, body):
     (answered,), engine, audit = run(tmp_path, request(method, path, body))
@@ -151,10 +157,12 @@ def test_what_the_agent_needs_goes_through_with_the_containers_full_id(tmp_path)
                        request("POST", "/containers/web/stop"), request("DELETE", "/volumes/mine"),
                        request("POST", "/containers/create", lease),
                        request("POST", "/commit?container=web&repo=mine", {}),
-                       request("POST", "/containers/create", {"HostConfig": {"Binds": ["nfs:/v"]}}))
+                       request("POST", "/containers/create", {"HostConfig": {"Binds": ["nfs:/v"]}}),
+                       request("DELETE", "/images/mine:1"))
     assert engine.changes() == [("POST", "/v1.45/containers/id-web/exec"), ("POST", "/containers/id-web/stop"),
                                 ("DELETE", "/volumes/mine"), ("POST", "/containers/create"),
-                                ("POST", "/commit?container=web&repo=mine"), ("POST", "/containers/create")]
+                                ("POST", "/commit?container=web&repo=mine"), ("POST", "/containers/create"),
+                                ("DELETE", "/images/mine:1")]
 
 
 def test_a_gpu_container_pinned_to_another_card_needs_no_lease(tmp_path):
@@ -184,10 +192,12 @@ def test_output_still_arrives_after_the_input_has_ended(tmp_path):
 
 @pytest.mark.parametrize("raw", [
     b"POST /containers/create HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+    b"POST /build HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",   # a streamed body
     b"POST /images/x/tag?repo=a HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 11\r\n\r\n"
     b"repo=ordo/x",
     b"nonsense\r\n\r\n",
 ])
 def test_a_request_that_can_be_read_two_ways_is_refused(tmp_path, raw):
-    (answered,), engine, _ = run(tmp_path, raw)
+    (answered,), engine, audit = run(tmp_path, raw)
     assert answered.startswith(b"HTTP/1.1 403 ") and engine.seen == []
+    assert [r["result"] for r in audit] == ["refused"]

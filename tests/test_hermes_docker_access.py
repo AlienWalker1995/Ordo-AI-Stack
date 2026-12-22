@@ -86,6 +86,11 @@ def test_hermes_can_run_a_container(gateway: str):
     ("volume", "rm", f"{COMPOSE_PROJECT_NAME}_hermes-home"),
 ])
 def test_hermes_cannot_reach_the_host_or_end_the_stack(gateway: str, arguments):
+    # Without the guard each probe acts on the real engine: run on a stack in use, `restart` restarted
+    # its agent mid-work (2026-12-21). Only CI's docker job, on a stack of its own, sets this.
+    if os.environ.get("ORDO_REQUIRE_DOCKER") != "1":
+        pytest.skip("these probes restart the agent or remove its home wherever the guard is missing; "
+                    "they run in CI's docker job (ORDO_REQUIRE_DOCKER=1) only")
     image = _inspect(gateway)["Config"]["Image"]
     r = _docker_as_hermes(gateway, *(image if a == "IMAGE" else a for a in arguments))
     assert r.returncode != 0 and "refused by the Ordo Docker guard" in r.stderr, r.stdout + r.stderr

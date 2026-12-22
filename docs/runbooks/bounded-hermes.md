@@ -15,7 +15,7 @@ socket. `ops-controller` serves it a guarded one on the `docker-guard` volume; t
 | A container pinned to another card with `CUDA_VISIBLE_DEVICES=<full uuid>` | Any other GPU container without a lease | Take a lease, then `--label ordo.lease=<lease id>`; no `--restart`. It is stopped when the lease ends, before the model returns |
 | Removing volumes it created | Removing any other volume; `volume prune`, `container prune` | Ask the operator |
 | Reading its own container's and `ops-controller`'s logs and settings | Changing or entering either | The operator, from the host |
-| Any other image name | Building, tagging or pulling `ordo/...` | `ordo build` on the host |
+| Any other image name | Building, tagging, pulling or removing `ordo/...` | `ordo build` on the host |
 
 Anything the policy does not know (an engine route, a container option) is refused: a new Docker
 version can need a line there. A refusal is a 403 that says what to do instead, and it is in the
