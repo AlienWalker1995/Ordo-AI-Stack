@@ -241,7 +241,7 @@ def test_optional_secrets_are_declared_by_the_plugins_that_read_them():
     source = Source.from_dict({"hardware": {"gpus": [{"name": "RTX 5090", "vram_gb": 32}], "ram_gb": 128},
                                "model": "auto", "plugins": "auto"})
     rc = render(source, Catalog.load(root / "catalog" / "models.yaml"), PluginRegistry.load(root / "services"))
-    assert {"HF_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN"} <= set(rc.optional_secrets)
+    assert "HF_TOKEN" in rc.optional_secrets
     assert "LITELLM_MASTER_KEY" not in rc.optional_secrets
     manifest = rc.manifest()
     assert manifest["required_secrets"] == rc.required_secrets

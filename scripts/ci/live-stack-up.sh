@@ -8,7 +8,7 @@
 #
 # What comes up, and why each is needed by tests/test_secrets_isolation.py and
 # tests/test_hermes_docker_access.py:
-#   agent            the Hermes gateway, which also serves the Webapp: docker socket, root group,
+#   agent            the Hermes gateway, which also serves the Webapp: the guarded Docker socket,
 #                    file secrets, ops-controller env
 #   ops-controller   the agent must reach it at http://ops-controller:9000/health
 #   caddy            the edge, which proxies the Webapp at :8447

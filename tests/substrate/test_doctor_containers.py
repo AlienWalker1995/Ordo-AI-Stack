@@ -128,7 +128,7 @@ def test_a_resident_the_scheduler_took_off_the_card_is_listed_not_judged():
     rows = [_row("couchdb"), _row("inference-engine-smart"),
             _row("inference-engine-gpu", state="exited", health="unhealthy")]
     ok, line = doctor.container_health_check("ordo", rendered_services=rendered, read=lambda p: rows,
-                                             off_the_card=frozenset({"inference-engine-gpu"}))
+                                             read_off_the_card=lambda p: frozenset({"inference-engine-gpu"}))
     assert ok, line
     assert line == ("containers: 2 running, none unhealthy, restarting or failed; off the GPU by the "
                     "scheduler: inference-engine-gpu")
@@ -140,7 +140,7 @@ def test_a_resident_killed_by_its_stop_is_listed_not_judged():
     rendered = RENDERED | {"inference-engine-smart"}
     rows = [_row("inference-engine-smart", state="exited", health="unhealthy", exit_code=137, restart_policy="no")]
     ok, line = doctor.container_health_check("ordo", rendered_services=rendered, read=lambda p: rows,
-                                             off_the_card=frozenset({"inference-engine-smart"}))
+                                             read_off_the_card=lambda p: frozenset({"inference-engine-smart"}))
     assert ok, line
 
 
@@ -148,7 +148,7 @@ def test_an_engine_that_crashed_while_it_had_the_card_is_still_a_problem():
     rendered = RENDERED | {"inference-engine-gpu"}
     rows = [_row("inference-engine-gpu", state="exited", health="unhealthy", exit_code=139)]
     ok, line = doctor.container_health_check("ordo", rendered_services=rendered, read=lambda p: rows,
-                                             off_the_card=frozenset({"inference-engine-smart"}))
+                                             read_off_the_card=lambda p: frozenset({"inference-engine-smart"}))
     assert not ok and "inference-engine-gpu" in line
 
 
@@ -156,7 +156,7 @@ def test_a_resident_off_the_card_that_is_running_is_still_judged():
     rendered = RENDERED | {"inference-engine-gpu"}
     rows = [_row("inference-engine-gpu", health="unhealthy")]
     ok, line = doctor.container_health_check("ordo", rendered_services=rendered, read=lambda p: rows,
-                                             off_the_card=frozenset({"inference-engine-gpu"}))
+                                             read_off_the_card=lambda p: frozenset({"inference-engine-gpu"}))
     assert not ok and "inference-engine-gpu is unhealthy" in line
 
 
@@ -170,3 +170,55 @@ def test_no_resident_is_excused_when_the_scheduler_cannot_be_read():
         raise bringup.LeaseUnknown("docker is down")
     assert doctor.residents_off_the_card("ordo", read=unreadable) == frozenset()
     assert doctor.residents_off_the_card("ordo", read=lambda p: None) == frozenset()
+
+
+def test_the_scheduler_is_read_after_the_containers_settle():
+    """A swap to the smart model during the settle wait stopped the fast engine after doctor had read the
+    scheduler: the stale read did not excuse it, and the deploy of 2026-12-21 failed on a healthy stack.
+    The scheduler moves its books before it stops a container, so reading it last sees every stop."""
+    rendered = RENDERED | {"inference-engine-gpu", "inference-engine-smart"}
+    reads = iter([[_row("couchdb", health="starting"), _row("inference-engine-gpu")],
+                  [_row("couchdb"), _row("inference-engine-smart"),
+                   _row("inference-engine-gpu", state="exited", health="healthy")]])
+    swapped = []
+
+    def read_containers(project):
+        rows = next(reads)
+        swapped.append(len(swapped) == 1)      # the swap happened by the second read
+        return rows
+
+    def read_off_the_card(project):
+        return frozenset({"inference-engine-gpu"}) if swapped[-1:] == [True] else frozenset()
+
+    ok, line = doctor.container_health_check("ordo", rendered_services=rendered, read=read_containers,
+                                             read_off_the_card=read_off_the_card,
+                                             sleep=lambda s: None, clock=iter(range(0, 1000, 10)).__next__)
+    assert ok, line
+    assert line.endswith("off the GPU by the scheduler: inference-engine-gpu")
+
+
+def test_doctor_lets_the_containers_settle_before_it_calls_a_service(tmp_path, monkeypatch, capsys):
+    """The apply of 2026-12-22 recreated model-gateway, and doctor's Open WebUI check reached it before it
+    listened (connection refused), so the deploy failed on a stack that was fine a minute later. The
+    container check waits for starting healthchecks, so it runs first; the report keeps its order."""
+    from ordo import cli
+    calls = []
+
+    def stub(name, line):
+        def check(*args, **kwargs):
+            calls.append(name)
+            return True, line
+        return check
+
+    monkeypatch.setattr(doctor, "container_health_check", stub("containers", "containers: stubbed"))
+    monkeypatch.setattr(doctor, "substrate_check", stub("substrate", "substrate: stubbed"))
+    monkeypatch.setattr(doctor, "open_webui_check", stub("open-webui", "open-webui: stubbed"))
+    monkeypatch.setattr(doctor, "cpu_fallback_check", stub("cpu-fallback", "cpu-fallback: stubbed"))
+    monkeypatch.setattr(doctor, "alerting_check", lambda compose, out_dir: (True, "alerting: stubbed"))
+    monkeypatch.setattr(doctor, "secret_access_check", lambda out_dir: (True, "secrets : stubbed"))
+    monkeypatch.chdir(tmp_path)   # a fresh checkout: doctor reads the example source
+
+    assert cli.main(["doctor"]) == 0
+    assert calls[0] == "containers"
+    out = capsys.readouterr().out
+    assert out.index("open-webui: stubbed") < out.index("containers: stubbed")

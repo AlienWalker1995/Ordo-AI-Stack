@@ -26,5 +26,6 @@ the service.
 This image runs as the long-lived compose service `mcp-orchestration` (rendered into
 `out/model-gateway/mcp_servers.yaml` and `out/mcp/servers.json`), serving streamable HTTP on
 port 9000. Its manifest sets `network: stack` because it must reach `dashboard:8080`.
-Its manifest declares `OPS_CONTROLLER_TOKEN` in `secrets:`, so that one key is scoped into its
-environment; `server.py` sends it as the Bearer on every dashboard call.
+Its manifest declares two secrets, each delivered as a file: `OPS_CONTROLLER_TOKEN`, which `server.py`
+sends as the Bearer on every dashboard call, and `ORCHESTRATION_MCP_TOKEN`, which the model gateway
+presents to this server. A request without it gets a 401, and the server does not start without one.

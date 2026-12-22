@@ -1,0 +1,1 @@
+- **`ordo doctor` reads the GPU scheduler after the containers.** It read the scheduler first and the containers after waiting up to five minutes for health checks, so a model swap in between made the stopped chat engine look crashed and failed a deploy of a healthy stack. The scheduler records a swap before it stops a container, so reading it last sees every stop.

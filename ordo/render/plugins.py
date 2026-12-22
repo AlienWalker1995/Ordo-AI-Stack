@@ -178,8 +178,8 @@ class PluginService:
     # they join Caddy's netns and hit its port listeners on loopback. Mutually exclusive with
     # `networks:` — the renderer omits the network attachment when this is set.
     network_mode: str = ""
-    # The networks the service joins. `stack` is the stack network every service shares; any other
-    # name is a network private to this plugin (`<project>-<plugin>-<name>`, internal: no egress),
+    # The networks the service joins. `stack` is the stack network every service shares, `web` and
+    # `rag` are shared with the services that list them (SHARED_NETWORKS); any other name is a network private to this plugin (`<project>-<plugin>-<name>`, internal: no egress),
     # joined only by the plugin's services that list the same name. A service that must be reachable
     # by one peer and nobody else (the log shipper's read-only Docker API proxy) lists only its
     # private network. Default: the stack network alone.
@@ -228,7 +228,7 @@ class PluginService:
 
     def compose_networks(self, stack_net: str, private_net: Callable[[str], str]) -> list[str] | None:
         """The compose networks this service joins, or None for the default (the stack network
-        alone). `private_net(name)` names a plugin-private network."""
+        alone). `private_net(name)` names any other network."""
         if self.networks == (STACK_NETWORK,):
             return None
         return [stack_net if n == STACK_NETWORK else private_net(n) for n in self.networks]
@@ -290,6 +290,10 @@ class PluginService:
 
 
 STACK_NETWORK = "stack"
+# Networks that services of different plugins share, for a service only some of the stack may reach:
+# `web` joins the UIs that rely on the edge for sign-in with what serves them, and `rag` joins Qdrant
+# with its clients. The core services on each are compose.SHARED_NETWORK_CORE_MEMBERS.
+SHARED_NETWORKS = ("web", "rag")
 _PRIVATE_NETWORK_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 
 
@@ -391,7 +395,8 @@ class McpSpec:
     transport: str = "http"
     port: int = 0
     path: str = "/mcp"
-    network: str = "internal"        # internal: <project>-mcp-net only | stack: + <project>-net
+    # internal: <project>-mcp-net only | stack: + <project>-net | a SHARED_NETWORKS name: + that one
+    network: str = "internal"
     command: tuple[str, ...] = ()
     env: dict[str, str] = dataclasses.field(default_factory=dict)
     volumes: tuple[str, ...] = ()
@@ -428,8 +433,9 @@ class McpSpec:
         # for an image-backed server. A manifest healthcheck stays available as an OVERRIDE, for an
         # image that cannot run the default probe (searxng-mcp ships node, not python3).
         network = str(d.get("network", "internal") or "internal")
-        if network not in ("internal", "stack"):
-            raise ValueError(f"{prefix}: `network` must be internal or stack (got {network!r})")
+        allowed = ("internal", STACK_NETWORK, *SHARED_NETWORKS)
+        if network not in allowed:
+            raise ValueError(f"{prefix}: `network` must be one of {', '.join(allowed)} (got {network!r})")
         auth = dict(d.get("auth", {}) or {})
         auth_type = str(auth.get("type", "") or "")
         auth_secret = str(auth.get("secret", "") or "")

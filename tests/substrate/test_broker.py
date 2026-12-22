@@ -56,7 +56,8 @@ def test_docker_backend_scopes_to_its_project_via_compose_service_name():
     assert d._guard("ordo-agent") == "agent"
     # anything shaped like a raw path / not a bare service name is refused (belt-and-braces)
     import pytest
-    for bad in ("../etc", "a/b", " spaced ", ""):
+    # ... and so is a name `docker compose` would read as an option.
+    for bad in ("../etc", "a/b", " spaced ", "", "--remove-orphans", "-h", "ordo---force"):
         with pytest.raises(ValueError):
             d._guard(bad)
 
@@ -549,3 +550,37 @@ def test_a_swept_lease_whose_stop_failed_holds_the_card_until_the_stop_works():
     b.backend.stop = real_stop
     b.sweep_leases()                                          # the stop is tried again, and works
     assert "render" in b.backend.stopped and b.backend.started
+
+
+@pytest.mark.parametrize("end", ["complete", "expire"])
+def test_the_agents_containers_of_a_lease_stop_before_the_model_comes_back(end):
+    order = []
+
+    class Ordered(MockBackend):
+        docker_answers = False
+
+        def stop_ended_lease_containers(self, running):
+            if not self.docker_answers:
+                raise RuntimeError("docker did not answer")
+            order.append(f"stop the containers of every lease but {running}")
+
+        def start(self, service):
+            order.append(f"start {service}")
+
+    sched, backend = Scheduler(32), Ordered()
+    broker = Broker(sched, backend)
+    sched.cache_idle("inference-engine-gpu", 28)
+    backend.docker_answers = True
+    broker.request(Job(id="render", vram_gb=30, est_seconds=1))
+    order.clear()
+    backend.docker_answers = False
+    with pytest.raises(RuntimeError):
+        if end == "complete":
+            broker.complete("render")
+        else:
+            sched.tick(10_000_000)
+            broker.sweep_leases()
+    assert order == []   # still on the card, so the model stays down
+    backend.docker_answers = True
+    broker.sweep_leases()   # the timer's next tick
+    assert order == ["stop the containers of every lease but []", "start inference-engine-gpu"]

@@ -2,25 +2,37 @@
 
 ## Mental model
 
-Hermes (the `agent` service) has full Docker control of the host. Its
-manifest, `services/hermes/agent.yaml`, mounts `/var/run/docker.sock` and
-adds the container to group `0` so the unprivileged `hermes` user can use
-the socket. The docker CLI ships in the image.
+Hermes (the `agent` service) runs its own containers with the docker CLI and never holds the engine's
+socket. `ops-controller` serves it a guarded one on the `docker-guard` volume; the agent image links
+`/var/run/docker.sock` to it. `ordo/control/docker_guard.py` judges each request against
+`ordo/control/docker_policy.py` before the engine sees it.
 
-The guardrails are prompting, not enforcement: `services/hermes/seed/SOUL.md`
-carries the rules (take a scheduler GPU lease before any GPU work, never
-destroy its own container or persistent volumes). A raw socket bypasses the
-GPU lease, so a leaseless GPU container can still co-tenant the GPU with the
-resident model. The rejected enforcing alternative (a guarded socket
-proxy) is recorded in `docs/design/hermes-owns-docker.md`.
+| Works | Refused | Instead |
+|---|---|---|
+| `run`, `build`, `compose`, `exec`, `cp`, `logs`, networks | `--privileged`, added capabilities (`NET_ADMIN` is allowed), devices (`/dev/net/tun` is allowed), host namespaces, `seccomp=unconfined` | Ask the operator |
+| Host folders under the code folder (`CODE_ROOT`, `/c/dev`) | Any other host path, `/opt/data` and `/tmp` included (they are not host folders) | `--mount type=volume,src=ordo_hermes-home,dst=/x,volume-subpath=...` |
+| `exec` in other containers | `exec`, `cp` and `export` in a container with a right a container of yours could not be created with (privileged, a host namespace, an added capability or device, a host folder outside the code folder) | Its API, or the ops tools |
+| A container pinned to another card with `CUDA_VISIBLE_DEVICES=<full uuid>` | Any other GPU container without a lease | Take a lease, then `--label ordo.lease=<lease id>`; no `--restart`. It is stopped when the lease ends, before the model returns |
+| Removing volumes it created | Removing any other volume; `volume prune`, `container prune`, `image prune`, `network prune` | Ask the operator |
+| Reading its own container's and `ops-controller`'s logs and settings | Changing or entering either | The operator, from the host |
+| Any other image name | Building, tagging, pulling or removing `ordo/...` | `ordo build` on the host |
 
-Anything Hermes does over the raw socket is not audited by Ordo.
+Anything the policy does not know (an engine route, a container option) is refused: a new Docker
+version can need a line there. A refusal is a 403 that says what to do instead, and it is in the
+audit log as `docker.<what>`, `refused`.
 
-Removing the socket is decided: the agent's Docker work moves to ops-controller, one step at a time.
-Until its last step lands, the socket stays mounted.
-The seeded `SOUL.md` and the `ops-router` tools tell Hermes to use the control
-plane; an operator's live `SOUL.md` may grant more. The live `SOUL.md` sits in
-the `hermes-home` volume and is not re-seeded; edit it there.
+A folder mount is sent on as a mount of the `ordo_docker-guard-code` volume with a subpath, because
+the engine follows a link out of a bind mount's folder but not out of a volume. A path that does not
+exist is therefore an error, where plain Docker would create it. The guard needs Docker Engine 26
+or later (API 1.45): an older engine does not apply the subpath.
+
+What this does not cover:
+
+- The code folder is mounted read-write, so the agent can change anything the host runs from there.
+- A container of the agent can mount any existing volume read-write, the stack's data included.
+- `exec` in an ordinary service can read that service's secrets. Each `exec` is in the audit log.
+
+`ops-controller` down means no Docker for the agent.
 
 ## First-class ops tools (the `ops-router` plugin)
 
@@ -71,8 +83,8 @@ Rotation: at 10 MB the file rolls to `audit.1.log`; five generations are kept
 
 The agent image installs a `docker` wrapper at `/usr/local/bin/docker` (ahead of `/usr/bin` on `PATH`).
 It appends one JSON line per call to `/opt/data/logs/docker-calls.jsonl` (`ORDO_DOCKER_CALL_LOG`
-overrides the path) and then runs the real CLI unchanged. It exists to measure what the agent really
-needs before its Docker socket is removed. Values of `-e`/`--env`, `--build-arg` and login passwords
+overrides the path) and then runs the real CLI unchanged. It shows the whole
+command, which the audit log does not. Values of `-e`/`--env`, `--build-arg` and login passwords
 are redacted, an argument over 500 characters is cut, and the log rolls at 20 MB, keeping seven
 generations (`.1` is the newest rotation, `.7` the oldest; up to 140 MB total).
 
@@ -94,8 +106,7 @@ example `curl --unix-socket`, or a Docker SDK) is not logged, and neither is a c
 Redaction covers the enumerated flag values only: the rest of the command text reaches the log
 verbatim, so a secret passed as a bare argument (for example `docker run img tool --token abc`) is
 written as given. And because only CLI calls are logged, a zero count in the window proves no `docker`
-CLI activity, not that the socket saw no traffic; the exit step "the logged socket traffic is zero"
-cannot be certified from this log alone.
+CLI activity, not that the socket saw no traffic. The guard's audit records cover every client.
 
 ## Adding a new control-plane verb
 

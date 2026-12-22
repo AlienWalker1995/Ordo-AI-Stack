@@ -47,8 +47,8 @@ FILE_SPEC: dict[str, set[str]] = {
     # + OAUTH2_PROXY_CLIENT_* as GOOGLE_CLIENT_*: the edge requires a site hostname, which turns on
     # LiteLLM SSO (that wiring has its own tests in test_litellm_google_sso.py)
     "model-gateway": {"LITELLM_MASTER_KEY", "LITELLM_SALT_KEY", "LITELLM_DB_PASSWORD",
-                      "THROUGHPUT_RECORD_TOKEN", "OAUTH2_PROXY_CLIENT_ID", "OAUTH2_PROXY_CLIENT_SECRET"}
-                     | LANGFUSE_PAIR,
+                      "THROUGHPUT_RECORD_TOKEN", "OAUTH2_PROXY_CLIENT_ID", "OAUTH2_PROXY_CLIENT_SECRET",
+                      "ORCHESTRATION_MCP_TOKEN"} | LANGFUSE_PAIR,
     "model-gateway-keys": {"LITELLM_MASTER_KEY", "LITELLM_KEY_HERMES", "LITELLM_KEY_EDGE",
                            "LITELLM_KEY_EVALS", "LITELLM_KEY_OPEN_WEBUI", "LITELLM_KEY_COMFYUI"},
     "litellm-db": {"LITELLM_DB_PASSWORD"},
@@ -60,7 +60,7 @@ FILE_SPEC: dict[str, set[str]] = {
               "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY"},
     "comfyui-gate": {"OPS_CONTROLLER_TOKEN"},
     "mcp-comfyui": {"OPS_CONTROLLER_TOKEN"},
-    "mcp-orchestration": {"OPS_CONTROLLER_TOKEN"},
+    "mcp-orchestration": {"OPS_CONTROLLER_TOKEN", "ORCHESTRATION_MCP_TOKEN"},
     "evals": {"OPS_CONTROLLER_TOKEN", "LITELLM_KEY_EVALS", "HERMES_API_SERVER_KEY"} | LANGFUSE_PAIR,
     "oauth2-proxy": {"OAUTH2_PROXY_CLIENT_SECRET", "OAUTH2_PROXY_COOKIE_SECRET"},
     "alertmanager": {"ALERTMANAGER_DISCORD_WEBHOOK_URL", "ALERTMANAGER_HEARTBEAT_URL"},
@@ -74,16 +74,15 @@ FILE_SPEC: dict[str, set[str]] = {
 }
 # Secrets still delivered in the environment (`KEY: ${KEY}`), each for a stated reason: the
 # software has no file variant (langfuse, couchdb, searxng, open-webui, the oauth2-proxy and
-# Hermes dashboard OIDC client ids), or the reader is the agent's image, which holds the Docker socket and
+# Hermes dashboard OIDC client ids), or the reader is the agent's image, which holds
 # the /c/dev mirror (so a file would hide nothing from it) and whose docker-exec'd CLI and skills
 # read these by name. Moving one to FILE_SPEC is the goal; adding one here needs a reason.
 ENV_SPEC: dict[str, set[str]] = {
     "agent": {"LITELLM_KEY_HERMES", "OPS_CONTROLLER_TOKEN_HERMES", "HERMES_API_SERVER_KEY",
               "HERMES_DASHBOARD_OIDC_CLIENT_ID"} | LANGFUSE_PAIR,
     # ComfyUI runs third-party custom nodes: a chat-only virtual key, never the master key or an
-    # ops-controller token. The two download tokens stay in the environment for the ComfyUI app
-    # and ComfyUI-Manager, which read them by name.
-    "comfyui": {"LITELLM_KEY_COMFYUI", "HF_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN"},
+    # ops-controller or download token.
+    "comfyui": {"LITELLM_KEY_COMFYUI"},
     "open-webui": {"LITELLM_KEY_OPEN_WEBUI"},
     "couchdb": {"COUCHDB_PASSWORD"},
     "oauth2-proxy": {"OAUTH2_PROXY_CLIENT_ID"},

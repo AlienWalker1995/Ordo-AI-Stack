@@ -20,8 +20,11 @@ import os
 import re
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 logger = logging.getLogger("Ordo")
+
+GATEWAY_ORIGIN = ("http", "model-gateway:11435")
 
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -121,7 +124,9 @@ class OrdoLLMRefine:
         api_key = (api_key or "").strip()
         if api_key == "local":  # the widget's old default, saved in existing workflows: never a real key
             api_key = ""
-        api_key = api_key or os.environ.get("MODEL_GATEWAY_KEY") or os.environ.get("OPENAI_API_KEY") or ""
+        # The container's own key goes to the gateway only: a workflow chooses the endpoint.
+        if not api_key and urlsplit(endpoint)[:2] == GATEWAY_ORIGIN:
+            api_key = os.environ.get("MODEL_GATEWAY_KEY") or ""
         payload = {
             "model": model,
             "messages": [

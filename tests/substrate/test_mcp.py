@@ -208,7 +208,12 @@ def test_orchestration_wiring():
     # The dashboard refuses anonymous internal callers on its ops-forwarding routes, so the adapter
     # sends the ops-controller bearer it is scoped to, read from a file (the manifest's `secret_files:`).
     assert "OPS_CONTROLLER_TOKEN" not in orc["env"]
-    assert [ref.key for ref in orc["secret_files"]] == ["OPS_CONTROLLER_TOKEN"]
+    assert [ref.key for ref in orc["secret_files"]] == ["OPS_CONTROLLER_TOKEN", "ORCHESTRATION_MCP_TOKEN"]
+    # It answers the gateway alone: LiteLLM presents the token, and nothing else holds it.
+    assert (orc["auth_type"], orc["auth_secret"]) == ("bearer_token", "ORCHESTRATION_MCP_TOKEN")
+    holders = [name for name, service in rc.compose_dict()["services"].items()
+               if "orchestration_mcp_token" in str(service.get("volumes", ""))]
+    assert sorted(holders) == ["mcp-orchestration", "model-gateway"]
     assert "OPS_CONTROLLER_TOKEN" in rc.required_secrets
     assert "DASHBOARD_AUTH_TOKEN" not in orc["env"]
     # it must reach dashboard:8080, so it joins the stack network as well as the internal MCP one
@@ -384,8 +389,7 @@ def test_the_gateway_config_digest_is_the_digest_of_what_write_puts_in_its_confi
 # other ordo-net container, the LAN, the tailnet and the internet. No egress filter applies to them
 # on Docker Desktop (SECURITY.md, "MCP SSRF"), so adding one widens the SSRF surface: justify it,
 # add it here and name it in that SECURITY.md row.
-STACK_NETWORK_MCP = {"bambu-printer-mcp", "comfyui-mcp", "google-workspace-mcp", "orchestration", "qdrant-rag",
-                     "searxng"}
+STACK_NETWORK_MCP = {"bambu-printer-mcp", "comfyui-mcp", "google-workspace-mcp", "orchestration", "searxng"}
 
 
 def test_stack_network_mcp_servers_are_the_documented_set():

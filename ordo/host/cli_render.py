@@ -110,6 +110,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if unpinned:
         print(f"! {len(unpinned)} catalog model(s) have no sha256 (download refuses unless "
               f"--allow-unverified): {', '.join(unpinned)}")
+    # First, though printed last: it waits for starting healthchecks, so the checks below that call a
+    # service do not reach one an apply has just recreated before it listens.
+    containers_ok, containers_line = doctor.container_health_check(
+        args.project, rendered_services=frozenset(rc.compose_dict()["services"]),
+        read_off_the_card=doctor.residents_off_the_card)
     substrate_ok, substrate_line = doctor.substrate_check(args.project)
     print(substrate_line)
     open_webui_ok, open_webui_line = doctor.open_webui_check(args.project)
@@ -124,9 +129,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     cpu_fallback_ok, cpu_fallback_line = doctor.cpu_fallback_check(
         args.project, int(rc.env["LLAMACPP_CPU_THREADS"]) if cpu_fallback_rendered else None)
     print(cpu_fallback_line)
-    containers_ok, containers_line = doctor.container_health_check(
-        args.project, rendered_services=frozenset(rc.compose_dict()["services"]),
-        off_the_card=doctor.residents_off_the_card(args.project))
     print(containers_line)
     if args.bundle:
         doctor.write_bundle(bundle, args.bundle)

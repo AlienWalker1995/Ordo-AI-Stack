@@ -17,6 +17,8 @@ services:
     # Vector DB — pinned to the exact version V1 runs. No host port in V2 (reached at qdrant:6333
     # on the project network; V1's 127.0.0.1 publish was host-debug only).
     image: qdrant/qdrant:v1.19.2@sha256:b7b0444c4c351c970b98e90a6f89c2ee4287c65b44e52b4cb503fa5b2aa927ad
+    # Qdrant has no key, so only its clients may reach it.
+    networks: [rag]
     volumes:
       # NAMED VOLUME, not a ${DATA_PATH} 9p bind: qdrant mmaps its segments, and on
       # Docker Desktop every 9p metadata op (stat during path walk) can wedge in
@@ -39,6 +41,7 @@ services:
     # query share the same 768-dim space. Stock upstream server image (Docker pulls it).
     # The CPU build every llama.cpp backend pins (ordo/render/llamacpp_backend.py), by tag + digest.
     image: ghcr.io/ggml-org/llama.cpp:server-v1.1.1@sha256:274fd90110965ee3c3bf519894745d139eb537c2ea045225c86a9fec8601a21c
+    networks: [stack, rag]
     # CPU only, deliberately: this image is the CPU build, so the weights (~0.3GB) and KV cache live
     # in RAM. It reserves no GPU and is no GPU resident, so a render never stops it and retrieval
     # stays up while one runs. A full re-embed of the current index (~15,600 chunks) takes roughly
@@ -86,6 +89,7 @@ services:
     # buildable image (build context services/rag). Embeds directly against
     # inference-engine-embed (litellm's /v1/embeddings 500s for the local embed model).
     image: ordo/rag-ingestion
+    networks: [rag]
     env:
       MODEL_GATEWAY_URL: http://inference-engine-embed:8080
       EMBED_MODEL: ${EMBED_MODEL:-${LLAMACPP_EMBED_MODEL:-embeddinggemma-2-Q8_0.gguf}}

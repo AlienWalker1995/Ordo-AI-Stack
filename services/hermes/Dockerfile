@@ -129,16 +129,18 @@ COPY codex /usr/local/bin/codex
 # ChatGPT subscription, and no shell snapshots (they record the environment, tokens included).
 COPY codex-managed-config.toml /etc/codex/managed_config.toml
 
-# Temporary measurement for removing the agent's Docker socket: /usr/local/bin/docker (ahead of
+# What the agent does with Docker, in full: /usr/local/bin/docker (ahead of
 # /usr/bin on PATH) appends one redacted JSON line per docker CLI call to a log, then runs the real
 # CLI unchanged; /opt/ordo/docker_call_summary.py reads the log (docs/runbooks/bounded-hermes.md).
 COPY docker-call-log /usr/local/bin/docker
+# The Docker socket every client looks for is ops-controller's guarded one (agent.yaml `docker-guard`).
+RUN ln -s /run/docker-guard/docker.sock /run/docker.sock
 COPY scripts/docker_call_summary.py /opt/ordo/docker_call_summary.py
 
 # The seed SOUL.md (execute, don't propose), copied into a home that has none on first boot.
 COPY seed/SOUL.md /opt/ordo-seed/SOUL.md
 
-# Vault federation: two-way sync of SOUL/memories with the Obsidian vault
+# Vault federation: two-way sync of the memory files with the Obsidian vault (not SOUL.md)
 # (introduced in #181; behavior in scripts/vault_federate.py's docstring).
 COPY scripts/vault_federate.py /opt/ordo/vault_federate.py
 
@@ -165,7 +167,13 @@ LABEL ordo.immutable-paths="/opt/hermes"
 # operator wants off goes in managed-config.yaml too. Policy goes here and not in the boot
 # hook: a value the hook writes into a home can be changed back by the agent, and a profile created
 # while the container runs would not have it until the next boot.
+# The guard hook (hermes_guard.py) runs before every terminal, execute_code, write_file and patch
+# call and refuses a few mistakes the souls forbid in prose (its docstring lists them). fail_closed: a
+# guard that crashes or times out refuses the call. hooks_auto_accept registers it in every home
+# without a per-home approval the agent could revoke; it also accepts hooks a home declares itself,
+# which run with the same rights as the agent's own terminal tool, so it grants nothing new.
 COPY managed-config.yaml /etc/hermes/config.yaml
+COPY hermes_guard.py /opt/ordo/hermes_guard.py
 COPY secret-env.sh /opt/ordo/secret-env.sh
 COPY ordo-init.sh /etc/cont-init.d/50-ordo
 RUN chmod -R a+rX,go-w /opt/ordo /opt/ordo-skills /opt/ordo-seed /opt/hermes/plugins/ops-router \

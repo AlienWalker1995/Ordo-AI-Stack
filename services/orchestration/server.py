@@ -10,6 +10,7 @@ views. Media generation itself runs via Hermes cron + the direct render_publish 
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -25,6 +26,24 @@ BASE = os.environ.get("ORCHESTRATION_DASHBOARD_URL", "http://dashboard:8080").rs
 # this adapter authenticates with the ops-controller bearer it is scoped to (plugin.yaml secrets).
 # A file under /run/secrets (OPS_CONTROLLER_TOKEN_FILE, the rendered delivery), else the env var.
 TOKEN = read_secret("OPS_CONTROLLER_TOKEN")
+
+
+def require_token(app: Any, token: str) -> Any:
+    """The ASGI app behind the bearer token LiteLLM presents (plugin.yaml `auth`). Without it any
+    container on these networks could call every tool, past the gateway's allowlist."""
+    if not token:
+        raise SystemExit("ORCHESTRATION_MCP_TOKEN is not set: refusing to serve without it")
+    expected = f"Bearer {token}".encode()
+
+    async def guarded(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and not hmac.compare_digest(
+                dict(scope["headers"]).get(b"authorization", b""), expected):
+            await send({"type": "http.response.start", "status": 401, "headers": [(b"www-authenticate", b"Bearer")]})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        await app(scope, receive, send)
+
+    return guarded
 
 
 def _clean_gemma_special_tokens(text: str) -> str:
@@ -240,4 +259,8 @@ def set_active_model(model_id: str, confirm: bool = False) -> dict:
 
 
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http")
+    import uvicorn
+
+    # What mcp.run(transport="streamable-http") does, with the token check in front.
+    uvicorn.run(require_token(mcp.streamable_http_app(), read_secret("ORCHESTRATION_MCP_TOKEN")),
+                host=mcp.settings.host, port=mcp.settings.port)

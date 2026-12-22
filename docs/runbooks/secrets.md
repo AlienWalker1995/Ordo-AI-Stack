@@ -209,7 +209,8 @@ ordo secrets rotate --internal     # or name keys: ordo secrets rotate OPS_CONTR
 ```
 `--internal` rotates every internal token the store holds:
 `LITELLM_MASTER_KEY`, `LITELLM_DB_PASSWORD`, every `LITELLM_KEY_*`,
-`OPS_CONTROLLER_TOKEN`, `THROUGHPUT_RECORD_TOKEN`, `OAUTH2_PROXY_COOKIE_SECRET`,
+`OPS_CONTROLLER_TOKEN`, `OPS_CONTROLLER_TOKEN_HERMES`, `THROUGHPUT_RECORD_TOKEN`,
+`ORCHESTRATION_MCP_TOKEN`, `OAUTH2_PROXY_COOKIE_SECRET`,
 `HERMES_API_SERVER_KEY`, and the Langfuse infra credentials
 (`LANGFUSE_DB_PASSWORD`, `_CLICKHOUSE_PASSWORD`, `_REDIS_AUTH`,
 `_MINIO_SECRET`, `_NEXTAUTH_SECRET`) and `IMMICH_DB_PASSWORD`. It never touches:
@@ -248,7 +249,7 @@ Regenerate at the provider first, then store the new value:
 | Provider | Where to regenerate | Key |
 |---|---|---|
 | Discord bot | https://discord.com/developers/applications -> bot -> Reset Token | `DISCORD_BOT_TOKEN` |
-| GitHub PAT | https://github.com/settings/tokens (revoke + create) | `GITHUB_PERSONAL_ACCESS_TOKEN`, `GITHUB_BACKUP_PAT` |
+| GitHub PAT | https://github.com/settings/tokens (revoke + create) | `GITHUB_BACKUP_PAT` |
 | Claude Code token | `claude setup-token` on a machine with a browser (revoke it from your Claude account settings) | `CLAUDE_CODE_OAUTH_TOKEN` |
 | GitHub App | the app's page -> *Generate a private key* (then delete the old key there) | `GITHUB_APP_PRIVATE_KEY` (base64 of the `.pem`, one line) |
 | HuggingFace | https://huggingface.co/settings/tokens | `HF_TOKEN` |

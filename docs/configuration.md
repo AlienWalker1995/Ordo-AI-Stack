@@ -22,7 +22,6 @@ Short reference for the env vars, MCP config, and compute overrides you'll touch
 | `DEFAULT_MODEL` | `local-chat` | Canonical model alias used by Open WebUI, Hermes, and LiteLLM |
 | `OPS_CONTROLLER_TOKEN` | *(empty)* | Bearer token the dashboard, Hermes' `OpsClient` and `comfyui-mcp` send to `ops-controller` (and `mcp-orchestration` sends to the dashboard's protected routes); each refuses to call it while the value is empty (`ordo init` generates one). Set as a secret in `out/secrets.env` |
 | `HF_TOKEN` | *(empty)* | Hugging Face token for gated model downloads; set as a secret in `out/secrets.env` |
-| `GITHUB_PERSONAL_ACCESS_TOKEN` | *(empty)* | GitHub token passed to `comfyui` as `GITHUB_TOKEN` for ComfyUI-Manager custom-node fetches; optional; set as a secret in `out/secrets.env` |
 | `LOCAL_INPUT_COST_PER_TOKEN` | `0` | Electricity-derived $/token for local model prompt input, computed by the render engine from `ordo.yaml`'s `cost:` block (see [Local Model Cost](#local-model-cost) below): never hand-set |
 | `LOCAL_OUTPUT_COST_PER_TOKEN` | `0` | Electricity-derived $/token for local model output, same source as above |
 
@@ -33,7 +32,7 @@ Short reference for the env vars, MCP config, and compute overrides you'll touch
 | Variable | Default | Purpose |
 |---|---|---|
 | `MEMORY_VAULT_PATH` | *(required by `memory-vault`)* | Host path of the shared markdown vault, mounted read-write at `/vault` in `mcp-memory-vault` |
-| `MEMORY_VAULT_READONLY_DIRS` | *(empty: no extra mounts)* | Folders of the vault, relative to `MEMORY_VAULT_PATH` and comma-separated (for example `notes/Canonical`), that agents must not write. Each is mounted a second time, read-only, over the read-write bind in `mcp-memory-vault` (`/vault/<folder>`) and over every read-write bind of the agent whose host path contains the vault (for example the `CODE_ROOT` mirror and `${DATA_PATH}:/workspace/data`), so the kernel refuses a write made by the folder's own path from the agent and through the MCP write tools. On a case-sensitive host filesystem that is every path; on a case-insensitive one (Windows binds) a differently cased path (`notes/canonical`) bypasses the mount, so there it stops accidental and rule-following writes, not a determined one, and the render warns. Full enforcement needs the vault outside every read-write bind of the agent, or a case-sensitive filesystem. When no agent bind contains the vault the render warns and mounts nothing in the agent. Absolute paths, `.`/`..` segments, empty segments, backslashes, `:` and `$` are refused at render, and each folder must exist (`ordo up` and `ordo apply` refuse before Docker would create an empty one). The evals runner keeps its own read-write bind. The notes folder sync (`ordo notes-sync`) is a host process on the folder itself, so it needs no bind. The agent also mounts the Docker socket, so it could still start a container that binds the folder read-write |
+| `MEMORY_VAULT_READONLY_DIRS` | *(empty: no extra mounts)* | Folders of the vault, relative to `MEMORY_VAULT_PATH` and comma-separated (for example `notes/Canonical`), that agents must not write. Each is mounted a second time, read-only, over the read-write bind in `mcp-memory-vault` (`/vault/<folder>`) and over every read-write bind of the agent whose host path contains the vault (for example the `CODE_ROOT` mirror and `${DATA_PATH}:/workspace/data`), so the kernel refuses a write made by the folder's own path from the agent and through the MCP write tools. On a case-sensitive host filesystem that is every path; on a case-insensitive one (Windows binds) a differently cased path (`notes/canonical`) bypasses the mount, so there it stops accidental and rule-following writes, not a determined one, and the render warns. Full enforcement needs the vault outside every read-write bind of the agent, or a case-sensitive filesystem. When no agent bind contains the vault the render warns and mounts nothing in the agent. Absolute paths, `.`/`..` segments, empty segments, backslashes, `:` and `$` are refused at render, and each folder must exist (`ordo up` and `ordo apply` refuse before Docker would create an empty one). The evals runner keeps its own read-write bind. The notes folder sync (`ordo notes-sync`) is a host process on the folder itself, so it needs no bind. A container the agent starts can also mount the code folder read-write, the vault included when it lies there |
 
 ### Hermes Agent
 
@@ -74,7 +73,7 @@ agent_mac_address: 02:00:00:00:00:01
 | `RAG_RECONCILE_MAX_DELETE_FRACTION` | `0.5` | A reconcile pass that would delete more than this share of the indexed sources is refused |
 | `RAG_RECONCILE_ALLOW_MASS_DELETE` | `0` | Set to `1` for one run to let a reconcile pass exceed that share, when the files really are gone |
 | `RAG_CHUNK_OVERLAP` | `50` | Chunk overlap in words |
-| `QDRANT_PORT` | `6333` | Internal port Qdrant listens on (`ordo-net` only, no host publish) |
+| `QDRANT_PORT` | `6333` | Internal port Qdrant listens on (`ordo-rag` only, no host publish) |
 
 ### Langfuse tracing (`--profile langfuse`, opt-in)
 
@@ -657,6 +656,7 @@ Named volumes (state; back up via a helper container, see [data.md](data.md)):
 | `models-gguf` | llama.cpp GGUF weights (what the backends actually read) |
 | `comfyui-models` | ComfyUI checkpoints, LoRAs, VAEs, encoders |
 | `comfyui-app` | ComfyUI application tree + custom nodes (version-pinned - see below) |
+| `docker-guard` | The agent's guarded Docker socket, served by `ops-controller` ([bounded-hermes.md](runbooks/bounded-hermes.md)) |
 | `comfyui-output` | ComfyUI render outputs (the asset scan walks them; reachable from Windows over `\\wsl.localhost`, see [data.md](data.md#comfyui-outputs)) |
 | `langfuse-db-data` | Langfuse Postgres (projects, users, API keys, datasets, scores) |
 | `langfuse-clickhouse-data` / `langfuse-clickhouse-logs` | Langfuse traces + observations (the high-volume half) |
