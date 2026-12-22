@@ -53,6 +53,7 @@ services:
     # and generic datasets are bind-mounted from the repo at /app, so a code change never runs a
     # stale copy baked into an old image.
     image: ordo/evals
+    networks: [stack, rag]
     restart: "no"
     env:
       PYTHONUNBUFFERED: "1"

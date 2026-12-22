@@ -73,7 +73,7 @@ agent_mac_address: 02:00:00:00:00:01
 | `RAG_RECONCILE_MAX_DELETE_FRACTION` | `0.5` | A reconcile pass that would delete more than this share of the indexed sources is refused |
 | `RAG_RECONCILE_ALLOW_MASS_DELETE` | `0` | Set to `1` for one run to let a reconcile pass exceed that share, when the files really are gone |
 | `RAG_CHUNK_OVERLAP` | `50` | Chunk overlap in words |
-| `QDRANT_PORT` | `6333` | Internal port Qdrant listens on (`ordo-net` only, no host publish) |
+| `QDRANT_PORT` | `6333` | Internal port Qdrant listens on (`ordo-rag` only, no host publish) |
 
 ### Langfuse tracing (`--profile langfuse`, opt-in)
 

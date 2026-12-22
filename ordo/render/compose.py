@@ -173,6 +173,21 @@ def _mcp_net(project: str) -> str:
     `<project>-net`). `internal: true` at the top level = no default gateway, no egress."""
     return f"{project}-mcp-net"
 
+
+# The core services on each network plugins share (plugins.SHARED_NETWORKS), joined when a plugin's
+# service uses it: the dashboard shows Grafana, Open WebUI and Qdrant, and Open WebUI calls the gateway.
+SHARED_NETWORK_CORE_MEMBERS: dict[str, tuple[str, ...]] = {
+    "web": ("dashboard", "model-gateway"),
+    "rag": ("dashboard",),
+}
+
+
+def _shared_nets(project: str) -> dict[str, dict[str, Any]]:
+    """The compose definition of each shared network. `rag` gives no egress; `web` is a plain bridge,
+    because Docker cannot publish a UI's loopback port from an internal network."""
+    return {"web": {"name": f"{project}-web"}, "rag": {"name": f"{project}-rag", "internal": True}}
+
+
 def plugin_private_net(project: str, plugin_id: str, name: str) -> str:
     """A network private to one plugin (a service's `networks:` entry other than `stack`): only the
     plugin's services that list the same name join it. Internal, so it gives no egress; a service
@@ -724,7 +739,7 @@ def default_mcp_healthcheck(port: int, path: str) -> dict[str, Any]:
     }
 
 
-def _mcp_service(server: dict[str, Any], *, net: str, mcp_net: str) -> dict[str, Any]:
+def _mcp_service(server: dict[str, Any], *, mcp_net: str, extra_nets: list[str]) -> dict[str, Any]:
     """ONE MCP server as a long-lived compose service, from its render record (ordo/render._render_mcp).
     Isolation parity with what the retired Docker gateway spawned (no-new-privileges, 1 CPU / 2 GB,
     init) plus: NO env_file (only the manifest's declared env reaches it), the internal MCP network
@@ -736,7 +751,7 @@ def _mcp_service(server: dict[str, Any], *, net: str, mcp_net: str) -> dict[str,
         "image": server["image"],
         "restart": "unless-stopped",
         "init": True,
-        "networks": [mcp_net] if server["network"] == "internal" else [mcp_net, net],
+        "networks": [mcp_net, *extra_nets],
         "security_opt": [NO_NEW_PRIVILEGES],
         "deploy": {"resources": {"limits": {"cpus": "1", "memory": "2g"}}},
         "labels": {
@@ -1195,16 +1210,19 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
     if listeners:
         _mount_edge_cert(svcs["ops-controller"])
     private_nets: list[str] = []
+    shared_nets = _shared_nets(project)
     for plugin, ps in (plugin_services or []):
         svcs[ps.name] = _plugin_service(ps, plugin, net=net,
                                         nvidia_gpu=nvidia_gpu, primary_uuid=primary_gpu_uuid,
                                         secondary_uuid=secondary_gpu_uuid,
                                         project=project, publish_local_ports=publish_local_ports,
                                         available_env=available_env, edge_ports=edge_ports)
-        joined = ps.compose_networks(net, lambda name, p=plugin: plugin_private_net(project, p.id, name))
+        joined = ps.compose_networks(net, lambda name, p=plugin: (
+            shared_nets[name]["name"] if name in shared_nets else plugin_private_net(project, p.id, name)))
         if joined is not None:
             svcs[ps.name]["networks"] = joined
-            private_nets.extend(n for n in joined if n != net and n not in private_nets)
+            shared = {definition["name"] for definition in shared_nets.values()}
+            private_nets.extend(n for n in joined if n != net and n not in shared and n not in private_nets)
         # A service whose GPU use is gate-enforced gets its gate rendered WITH it, from the same
         # declaration. Not opt-in and not a separate manifest entry: the two cannot disagree, and
         # an enabled gated service can never come up without the thing that arbitrates it.
@@ -1233,7 +1251,16 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
     # nothing here (LiteLLM dials them directly).
     for server in (mcp_servers or []):
         if not server["hosted"]:
-            svcs[server["service"]] = _mcp_service(server, net=net, mcp_net=_mcp_net(project))
+            extra_nets = {"internal": [], "stack": [net],
+                          **{name: [definition["name"]] for name, definition in shared_nets.items()}}
+            svcs[server["service"]] = _mcp_service(server, mcp_net=_mcp_net(project),
+                                                   extra_nets=extra_nets[server["network"]])
+
+    used_nets = {n for service in svcs.values() for n in service.get("networks") or ()}
+    used_shared = {name: definition for name, definition in shared_nets.items() if definition["name"] in used_nets}
+    for name, definition in used_shared.items():
+        for member in SHARED_NETWORK_CORE_MEMBERS[name]:
+            svcs[member]["networks"].append(definition["name"])
 
     if model_gateway_config_digest:
         for reader in MODEL_GATEWAY_CONFIG_READERS:
@@ -1251,6 +1278,7 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
         "services": svcs,
         "networks": {net: {"name": net}, _mcp_net(project): {"name": _mcp_net(project), "internal": True},
                      **{n: {"name": n} for n in gated_nets},
+                     **{definition["name"]: definition for definition in used_shared.values()},
                      **{n: {"name": n, "internal": True} for n in private_nets}},
     }
     # Declare any named volumes the plugin services reference (a `src:dst` where src is a bare

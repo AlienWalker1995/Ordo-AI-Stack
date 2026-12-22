@@ -389,8 +389,7 @@ def test_the_gateway_config_digest_is_the_digest_of_what_write_puts_in_its_confi
 # other ordo-net container, the LAN, the tailnet and the internet. No egress filter applies to them
 # on Docker Desktop (SECURITY.md, "MCP SSRF"), so adding one widens the SSRF surface: justify it,
 # add it here and name it in that SECURITY.md row.
-STACK_NETWORK_MCP = {"bambu-printer-mcp", "comfyui-mcp", "google-workspace-mcp", "orchestration", "qdrant-rag",
-                     "searxng"}
+STACK_NETWORK_MCP = {"bambu-printer-mcp", "comfyui-mcp", "google-workspace-mcp", "orchestration", "searxng"}
 
 
 def test_stack_network_mcp_servers_are_the_documented_set():

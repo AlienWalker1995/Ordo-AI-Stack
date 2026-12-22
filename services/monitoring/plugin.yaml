@@ -64,6 +64,7 @@ services:
     pids_limit: 256
     resources: {memory: 1g}
     image: prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2
+    networks: [stack, metrics]
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -121,8 +122,9 @@ services:
     pids_limit: 1024
     resources: {memory: 1g}
     image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
-    # The stack network for Caddy and Prometheus; the private `logs` network for Loki.
-    networks: [stack, logs]
+    # `web` for Caddy and the dashboard, `metrics` for Prometheus, `logs` for Loki. Not the stack
+    # network: an anonymous viewer can read every container's logs here.
+    networks: [web, metrics, logs]
     depends_on: [prometheus]
     # Served under /grafana/ behind Caddy (subpath rewrite); anonymous Viewer so the embed needs
     # no second login (SSO at Caddy is the real gate); embedding allowed for the dashboard iframe.

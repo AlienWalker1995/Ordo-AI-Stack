@@ -409,8 +409,36 @@ def test_loki_is_reachable_by_alloy_and_grafana_alone():
     assert c["networks"][private]["internal"] is True
     peers = sorted(n for n, s in c["services"].items() if private in (s.get("networks") or []))
     assert peers == ["alloy", "grafana", "loki"]
-    assert "ordo-net" in c["services"]["grafana"]["networks"], "Caddy and Prometheus still reach Grafana"
+    assert set(c["services"]["grafana"]["networks"]) & set(c["services"]["prometheus"]["networks"])
     assert "ordo-net" not in c["services"]["alloy"]["networks"], "Alloy calls only the proxy and Loki"
+
+
+def _reachable_from(c, name):
+    """The services that share a network with `name`."""
+    nets = set(c["services"][name]["networks"])
+    return {n for n, s in c["services"].items() if n != name and nets & set(s.get("networks") or [])}
+
+
+def test_the_uis_without_a_login_are_reachable_by_their_clients_alone():
+    """Grafana shows every container's logs to an anonymous viewer, Open WebUI runs with sign-in off
+    behind the edge's SSO, and Qdrant has no key. On the stack network every container could read
+    them (and other projects' containers join that network too), so none of the three is on it."""
+    c = render(_dual_gpu_src(plugins="auto"), CATALOG, REGISTRY).compose_dict()
+    web = {"caddy", "dashboard", "model-gateway", "searxng"}
+    rag = {"dashboard", "inference-engine-embed", "mcp-qdrant-rag", "rag-ingestion"}
+    assert _reachable_from(c, "qdrant") == rag | {"open-webui"}
+    assert _reachable_from(c, "open-webui") == web | rag | {"grafana", "qdrant"}
+    assert _reachable_from(c, "grafana") == web | {"alloy", "loki", "open-webui", "prometheus"}
+    assert c["networks"]["ordo-rag"] == {"name": "ordo-rag", "internal": True}
+    # A bridge: a UI's loopback port (no edge) cannot be published from an internal network.
+    assert c["networks"]["ordo-web"] == {"name": "ordo-web"}
+
+
+def test_a_core_service_joins_a_shared_network_only_when_a_plugin_uses_it():
+    c = render(_dual_gpu_src(plugins=[]), CATALOG, REGISTRY).compose_dict()
+    assert not {"ordo-web", "ordo-rag"} & set(c["networks"])
+    for service in ("dashboard", "model-gateway"):
+        assert not {"ordo-web", "ordo-rag"} & set(c["services"][service]["networks"])
 
 
 def test_a_service_cannot_declare_networks_and_network_mode():
