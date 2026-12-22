@@ -240,7 +240,9 @@ class DockerGuard:
             if e.status == 404:
                 return   # nothing to remove: the engine says so itself
             raise
-        if name not in (image.get("RepoTags") or []):
+        last = name.rsplit("/", 1)[-1]
+        tagged = name if ":" in last or "@" in name else f"{name}:latest"   # stored as <name>:latest
+        if tagged not in (image.get("RepoTags") or []):
             for tag in image.get("RepoTags") or []:
                 self.check_image_name(tag)
 

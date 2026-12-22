@@ -87,7 +87,7 @@ _ROUTES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
         ("POST", r"/images/create", "image.pull"),
         ("POST", rf"/images/{_IMAGE}/push", "image.push"),
         ("DELETE", rf"/images/{_IMAGE}", "image.remove"),
-        ("POST", r"/(?:images|build|networks)/prune", "prune"),
+        ("POST", r"/build/prune", "prune"),   # the build cache only
         ("POST", r"/auth", "auth"),
         # Volumes and networks.
         ("POST", r"/volumes/create", "volume.create"),
@@ -101,6 +101,10 @@ _REFUSED_ROUTES = {
     "/containers/prune": "a prune also removes stack containers that are stopped on purpose (a model evicted for "
                          "a GPU lease). Remove your own by name: docker rm <name>.",
     "/volumes/prune": "a prune can delete data nobody can restore. Remove your own by name: docker volume rm <name>.",
+    "/images/prune": "a prune also removes the image of a stack service whose container is gone, and the stack "
+                     "cannot start it again until the host rebuilds it. Remove your own by name: docker rmi <name>.",
+    "/networks/prune": "a prune also removes a stack network that has no running container. Remove your own by "
+                       "name: docker network rm <name>.",
     "/images/load": "a loaded archive can replace the image of a stack service. Build or pull the image instead.",
 }
 # Calls that turn into a raw two-way stream once the engine answers 101.

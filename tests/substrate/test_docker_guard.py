@@ -24,7 +24,8 @@ VOLUMES = {
     "nfs": {"Options": {"type": "nfs", "o": "addr=nas,rw", "device": ":/x"}},
     "host": {"Options": {"type": "tmpfs", "o": "ro,bind", "device": "/"}},   # made before the guard was there
 }
-IMAGES = {"sha256:stack": {"RepoTags": ["mine:1", "ordo/agent-hermes:1"]}, "mine:1": {"RepoTags": ["mine:1"]}}
+IMAGES = {"sha256:stack": {"RepoTags": ["mine:1", "ordo/agent-hermes:1"]}, "mine:1": {"RepoTags": ["mine:1"]},
+          "mine": {"RepoTags": ["mine:latest", "ordo/agent-hermes:1"]}}   # `docker tag ordo/agent-hermes:1 mine`
 
 
 class Engine:
@@ -143,6 +144,8 @@ def test_a_created_container_is_labelled_and_its_new_volume_can_be_removed_later
     ("POST", "/build?t=ok&t=ordo/agent", None),
     ("DELETE", "/images/ordo/agent-hermes:1", None),
     ("DELETE", "/images/sha256:stack?force=1", None),   # by id, every tag goes with it
+    ("POST", "/images/prune?filters=%7B%22dangling%22%3A%5B%22false%22%5D%7D", None),
+    ("POST", "/networks/prune", None),
 ])
 def test_a_refused_call_never_reaches_the_engine_and_is_audited(tmp_path, method, path, body):
     (answered,), engine, audit = run(tmp_path, request(method, path, body))
@@ -158,11 +161,13 @@ def test_what_the_agent_needs_goes_through_with_the_containers_full_id(tmp_path)
                        request("POST", "/containers/create", lease),
                        request("POST", "/commit?container=web&repo=mine", {}),
                        request("POST", "/containers/create", {"HostConfig": {"Binds": ["nfs:/v"]}}),
-                       request("DELETE", "/images/mine:1"))
+                       request("DELETE", "/images/mine:1"), request("DELETE", "/images/mine"),
+                       request("POST", "/build/prune"))
     assert engine.changes() == [("POST", "/v1.45/containers/id-web/exec"), ("POST", "/containers/id-web/stop"),
                                 ("DELETE", "/volumes/mine"), ("POST", "/containers/create"),
                                 ("POST", "/commit?container=web&repo=mine"), ("POST", "/containers/create"),
-                                ("DELETE", "/images/mine:1")]
+                                ("DELETE", "/images/mine:1"), ("DELETE", "/images/mine"),
+                                ("POST", "/build/prune")]
 
 
 def test_a_gpu_container_pinned_to_another_card_needs_no_lease(tmp_path):
