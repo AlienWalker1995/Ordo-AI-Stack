@@ -122,12 +122,12 @@ class DockerGuard:
         if call.name and action.startswith("container."):
             inspected = await self.inspect(call.name)
             path = path.replace(f"/containers/{call.name}", f"/containers/{inspected['Id']}", 1)
-            self.check_container(action, inspected, request.query)
+            await self.check_container(action, inspected, request.query)
         elif action == "image.commit":   # an image of a container holds its files
             committed = policy.query_values(request.query, "container")
             if len(committed) != 1:
                 raise Refused("a commit names one container")
-            self.check_container("container.copy", await self.inspect(committed[0]), "")
+            await self.check_container("container.copy", await self.inspect(committed[0]), "")
         if action in ("container.create", "container.exec", "container.update", "volume.create", "network.create",
                       "network.connect"):
             body = policy.parse_body(await read_body(request, reader))
@@ -141,7 +141,7 @@ class DockerGuard:
             await self.check_image(action, request.query)
         return path, None
 
-    def check_container(self, action: str, inspected: dict, query: str) -> None:
+    async def check_container(self, action: str, inspected: dict, query: str) -> None:
         shown = str(inspected.get("Name") or "").lstrip("/")
         if policy.is_protected(inspected, self.project):
             raise Refused(f"{shown} is your own container or the control plane, which the operator changes from the "
@@ -151,15 +151,16 @@ class DockerGuard:
                 raise Refused(f"{shown} can reach the host ({why}), so entering it is not available to you. "
                               "Use its own API, or ask the operator.")
         if action == "container.start" and policy.wants_gpu(inspected.get("HostConfig")):
-            self.check_gpu(inspected, (inspected.get("Config") or {}).get("Labels") or {})
+            await self.check_gpu(inspected, (inspected.get("Config") or {}).get("Labels") or {})
         if action == "container.update" and policy.wants_gpu(inspected.get("HostConfig")):
             raise Refused(f"{shown} is on the GPU: remove it and create it again with the settings you want")
         if action == "container.remove" and policy.query_flag(query, "v") and not is_ours(inspected.get("Config")):
             raise Refused(f"{shown} was not created by you, and removing its volumes can delete data. "
                           "Remove it without --volumes.")
 
-    def check_gpu(self, inspected: dict, labels: dict) -> None:
-        if labels.get(policy.LEASE_LABEL) or self.gpu_refusal(inspected):
+    async def check_gpu(self, inspected: dict, labels: dict) -> None:
+        # gpu_refusal renders the config and runs nvidia-smi: off the loop, so other connections keep going.
+        if labels.get(policy.LEASE_LABEL) or await asyncio.to_thread(self.gpu_refusal, inspected):
             policy.check_lease(labels, self.running_leases())
 
     async def check_body(self, action: str, body: dict[str, Any]) -> None:
@@ -169,7 +170,7 @@ class DockerGuard:
             await self.check_options(host)
             labels = dict(given.get("labels") or {})
             if policy.wants_gpu(host):
-                self.check_gpu(policy.as_inspected(body), labels)
+                await self.check_gpu(policy.as_inspected(body), labels)
                 if labels.get(policy.LEASE_LABEL):
                     policy.check_restart_policy(host)
             policy.set_field(body, "Labels", {**labels, **CREATED})
@@ -194,7 +195,7 @@ class DockerGuard:
             raise Refused("only bridge networks are available to you")
         elif action == "network.connect":
             inspected = await self.inspect(str(given.get("container") or ""))
-            self.check_container(action, inspected, "")
+            await self.check_container(action, inspected, "")
             policy.set_field(body, "Container", inspected["Id"])
 
     async def check_options(self, host_config: Any) -> None:

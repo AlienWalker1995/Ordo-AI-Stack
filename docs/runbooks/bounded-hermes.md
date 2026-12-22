@@ -23,7 +23,8 @@ audit log as `docker.<what>`, `refused`.
 
 A folder mount is sent on as a mount of the `ordo_docker-guard-code` volume with a subpath, because
 the engine follows a link out of a bind mount's folder but not out of a volume. A path that does not
-exist is therefore an error, where plain Docker would create it.
+exist is therefore an error, where plain Docker would create it. The guard needs Docker Engine 26
+or later (API 1.45): an older engine does not apply the subpath.
 
 What this does not cover:
 

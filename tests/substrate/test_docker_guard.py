@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import threading
 
 import pytest
 
@@ -206,3 +207,16 @@ def test_a_request_that_can_be_read_two_ways_is_refused(tmp_path, raw):
     (answered,), engine, audit = run(tmp_path, raw)
     assert answered.startswith(b"HTTP/1.1 403 ") and engine.seen == []
     assert [r["result"] for r in audit] == ["refused"]
+
+
+def test_the_gpu_check_runs_off_the_event_loop(tmp_path):
+    """It renders the config and runs nvidia-smi: on the loop it stalled every other connection."""
+    on_the_loop = []
+
+    def refusal(raw):
+        on_the_loop.append(threading.current_thread() is threading.main_thread())
+        return None
+
+    run(tmp_path, request("POST", "/containers/create", {"HostConfig": {"DeviceRequests": [{"Count": -1}]}}),
+        request("POST", "/containers/gpu/start"), gpu_refusal=refusal)
+    assert on_the_loop == [False, False]
