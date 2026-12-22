@@ -510,3 +510,42 @@ def test_a_failed_stop_in_the_sweep_still_stops_and_records_the_other_expired_le
     assert sorted(b.sweep_leases()) == ["first", "second"]
     assert "second" in b.backend.stopped
     assert sorted(r["id"] for r in hist.tail() if r["outcome"] == "swept") == ["first", "second"]
+
+
+def _docker_busy(service):
+    raise subprocess.CalledProcessError(1, ["docker", "stop", service], stderr="the engine is busy")
+
+
+def test_a_job_admitted_while_an_eviction_stop_failed_starts_once_the_stop_is_confirmed():
+    """The resident may still be on the card, so the job's container waits; it must not wait forever."""
+    b = _broker_with_two_chat_models()
+    real_stop, b.backend.stop = b.backend.stop, _docker_busy
+    b.request(Job("render", 31.8, "media"))
+    assert "render" not in b.backend.started
+    b.backend.stop = real_stop
+    b.sweep_leases()
+    assert "render" not in b.backend.started                  # not confirmed stopped yet
+    b.backend.list_services = lambda: {"services": [{"id": FAST, "state": "running"}]}
+    b.enforce_evictions()                                      # the guard stops it and confirms
+    b.sweep_leases()
+    assert "render" in b.backend.started
+
+
+def test_a_swept_lease_whose_stop_failed_holds_the_card_until_the_stop_works():
+    """A restore beside a container that may still run is two tenants on one card."""
+    s = Scheduler(32)
+    s.cache_idle("inference-engine-gpu", 25)
+    b = Broker(s, MockBackend())
+    b.request(Job("render", 18, "media", est_seconds=30))
+    b.backend.started.clear()
+    real_stop, b.backend.stop = b.backend.stop, _docker_busy
+    s.tick(70)
+    assert b.sweep_leases() == ["render"]
+    b.request(Job("next", 18, "media"))                       # any reconcile, not only the sweep's
+    b.sweep_leases()
+    assert b.backend.started == []                            # nothing restored or started beside it
+    b.scheduler.register_standby("inference-engine-smart", 25)
+    assert b.swap_residents("inference-engine-smart", "inference-engine-gpu") == "busy"   # nor swapped in
+    b.backend.stop = real_stop
+    b.sweep_leases()                                          # the stop is tried again, and works
+    assert "render" in b.backend.stopped and b.backend.started

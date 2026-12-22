@@ -856,6 +856,10 @@ class ContainerLifecycleError(RuntimeError):
     docker output so a caller can report WHY without re-reading the container."""
 
 
+# What a failed `docker stop` raises: docker could not answer, or could not confirm the end state.
+STOP_FAILURES = (subprocess.SubprocessError, ContainerLifecycleError, OSError)
+
+
 def _normalize_fractional_seconds(timestamp: str) -> str:
     """RFC3339Nano into a form every supported Python parses: Docker's fractional part may be any
     length, but 3.10's fromisoformat (the floor of requires-python) accepts only 3 or 6 digits —
@@ -1518,6 +1522,12 @@ class Broker:
         # report that as a stray started from outside. Guarded by its own small lock.
         self._evicting: set[str] = set()
         self._evicting_lock = threading.Lock()
+        # Swept jobs whose container stop failed: the books have ended them, but they may still be
+        # on the card, so nothing starts or is restored until a retried stop works (reconcile).
+        self._unstopped: set[str] = set()
+        # Jobs admitted while an evicted resident's stop failed: their containers start once the
+        # eviction guard has confirmed every evicted resident stopped.
+        self._unstarted: list[str] = []
 
     @property
     def state_persisted(self) -> bool:
@@ -1590,6 +1600,9 @@ class Broker:
     def reconcile(self) -> bool:
         """Apply the scheduler's decisions. True when anything was admitted, evicted or restored.
         Callers hold the operation lock."""
+        if not self._card_is_clear():
+            return False
+        self._start_unstarted()
         rejected_before = set(self.scheduler.status()["rejected"])
         admitted, evicted = self.scheduler.pump()
         if admitted or evicted:
@@ -1601,18 +1614,27 @@ class Broker:
         if self.history:
             for job_id in set(self.scheduler.status()["rejected"]) - rejected_before:
                 self.history.rejected(job_id)
+        stop_failed = False
         if evicted:               # stop LRU-evicted idle residents first to free VRAM
             try:
                 for name in evicted:
-                    self.backend.stop(name)
-                    self.scheduler.confirm_stopped(name)
+                    try:
+                        self.backend.stop(name)
+                    except STOP_FAILURES as e:
+                        # It may still be loaded: it stays "stopping" (the gate waits on that) and the
+                        # eviction guard stops it again on its next tick.
+                        logger.error("could not stop the evicted resident %s (%s)", name, e)
+                        stop_failed = True
+                    else:
+                        self.scheduler.confirm_stopped(name)
             finally:
                 with self._evicting_lock:
                     self._evicting.difference_update(evicted)
-        for job_id in admitted:   # then start the newly-admitted jobs
-            self._start_service(job_id)
-            if self.history:
-                self.history.started(job_id, evicted=list(self.scheduler.evicted_residents))
+        if stop_failed:
+            self._unstarted.extend(admitted)
+        else:
+            for job_id in admitted:   # then start the newly-admitted jobs
+                self._start_admitted(job_id)
         # Finally, restore any evicted resident whose GPU-heavy work has drained (the second half of
         # the media-lease contract). take_restorable() only returns residents that fit now with an
         # empty queue, so this never thrashes the LLM between back-to-back renders.
@@ -1622,6 +1644,32 @@ class Broker:
         for name in restored:
             self._start_service(name)
         return bool(admitted or evicted or restored)
+
+    def _card_is_clear(self) -> bool:
+        """Stop again every swept job whose stop failed. False while one may still be running."""
+        for job_id in sorted(self._unstopped):
+            try:
+                self.backend.stop(job_id)
+            except STOP_FAILURES as e:
+                logger.error("could not stop %s's container again (%s); nothing starts until it stops", job_id, e)
+            else:
+                self._unstopped.discard(job_id)
+        return not self._unstopped
+
+    def _start_unstarted(self) -> None:
+        """Start the jobs held back by a failed eviction stop, once no evicted resident may be loaded."""
+        if not self._unstarted or self.scheduler.status()["stopping_residents"]:
+            return
+        held, self._unstarted = self._unstarted, []
+        running = set(self.scheduler.running_ids)
+        for job_id in held:
+            if job_id in running:   # a job that ended meanwhile has nothing to start
+                self._start_admitted(job_id)
+
+    def _start_admitted(self, job_id: str) -> None:
+        self._start_service(job_id)
+        if self.history:
+            self.history.started(job_id, evicted=list(self.scheduler.evicted_residents))
 
     def _start_service(self, service: str) -> None:
         """Start the container of an admitted job, or of a resident being restored or swapped in. An
@@ -1650,6 +1698,8 @@ class Broker:
         if not self.operation_lock.acquire(blocking=False):
             return "busy"
         try:
+            if not self._card_is_clear():
+                return "busy"   # a swept job's container may still be on the card
             result = self.scheduler.swap_residents(activate, replacing)
             if result in ("swapped", "deferred"):
                 self._persist()   # before the containers move: a restart mid-swap adopts the new books
@@ -1783,11 +1833,12 @@ class Broker:
             expired = self.scheduler.sweep_expired_leases()
             for job_id in expired:
                 try:
-                    self.backend.stop(job_id)  # best-effort: ensure the stranded job's container is down
-                except (subprocess.SubprocessError, ContainerLifecycleError, OSError) as e:
-                    # The job is already ended in the books: one stop that fails must not skip the
-                    # other expired jobs, their history records, the reconcile or the save.
+                    self.backend.stop(job_id)  # ensure the stranded job's container is down
+                except STOP_FAILURES as e:
+                    # The job is already ended in the books: the other expired jobs and their history
+                    # records still go ahead, and reconcile retries this stop before anything starts.
                     logger.error("sweep: could not stop %s's container (%s)", job_id, e)
+                    self._unstopped.add(job_id)
                 if self.history:
                     self.history.ended(job_id, "swept")
             changed = self.reconcile()
