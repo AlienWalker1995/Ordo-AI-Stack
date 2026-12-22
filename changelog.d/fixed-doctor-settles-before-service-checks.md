@@ -1,0 +1,1 @@
+- **`ordo doctor` lets the containers settle before it calls a service.** Its Open WebUI check reached the model gateway an apply had just recreated before the gateway listened, and failed the deploy of a stack that was fine a minute later. The container check, which waits for starting healthchecks, now runs first; the report reads as before.
