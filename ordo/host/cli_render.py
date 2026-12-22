@@ -126,7 +126,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     print(cpu_fallback_line)
     containers_ok, containers_line = doctor.container_health_check(
         args.project, rendered_services=frozenset(rc.compose_dict()["services"]),
-        off_the_card=doctor.residents_off_the_card(args.project))
+        read_off_the_card=doctor.residents_off_the_card)
     print(containers_line)
     if args.bundle:
         doctor.write_bundle(bundle, args.bundle)

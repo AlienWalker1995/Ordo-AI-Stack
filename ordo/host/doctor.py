@@ -357,7 +357,7 @@ def residents_off_the_card(project: str, *,
 
 
 def container_health_check(project: str, *, rendered_services: set[str] | frozenset[str],
-                           off_the_card: set[str] | frozenset[str] = frozenset(),
+                           read_off_the_card: Callable[[str], frozenset[str]] | None = None,
                            settle_seconds: float = CONTAINER_SETTLE_SECONDS,
                            read: Callable[[str], list[dict[str, Any]]] | None = None,
                            sleep: Callable[[float], None] = time.sleep,
@@ -376,11 +376,13 @@ def container_health_check(project: str, *, rendered_services: set[str] | frozen
     running is judged as usual, and a leftover in another non-running state (restarting, dead) is
     judged too — it is an anomaly, not a benign stopped leftover.
 
-    An exited GPU resident in `off_the_card` (see residents_off_the_card) is not judged either: the
+    An exited GPU resident the scheduler lists as off the card (residents_off_the_card) is not judged either: the
     scheduler stopped it, so its frozen health status and its exit code describe that stop (the smart
     chat engine exits 137 when stopped, still unloading its weights). Judging it failed every apply
     made while the other chat model was loaded (2026-12-20). An engine that crashed while it had the
-    card is not in that set, and one that is still running is judged as usual."""
+    card is not in that set, and one that is still running is judged as usual. The scheduler is read
+    after the containers: it moves its books before it stops one, so a swap during the settle wait is
+    seen (an earlier read failed the deploy of 2026-12-21 on a healthy stack)."""
     # Looked up at call time (not a default argument) so a test can replace the module's reader.
     read = read or read_container_states
     deadline = clock() + settle_seconds
@@ -393,6 +395,7 @@ def container_health_check(project: str, *, rendered_services: set[str] | frozen
             rows = read(project)
     except ContainerUnreadable as e:
         return False, f"! containers: cannot read them ({e})"
+    off_the_card = read_off_the_card(project) if read_off_the_card else frozenset()
     # A benign leftover is an EXITED container of a removed service (apply stops it, keeps its
     # volumes). A leftover in another non-running state (restarting, dead) is an anomaly and is
     # judged below instead of listed as "stopped".
