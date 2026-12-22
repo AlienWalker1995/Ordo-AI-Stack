@@ -1,4 +1,5 @@
 """Broker reconciles scheduler decisions into container start/stop; Docker backend is scoped."""
+import subprocess
 import threading
 
 import pytest
@@ -457,6 +458,100 @@ def test_a_held_resident_keeps_a_render_waiting():
     assert b.scheduler.queued_ids == ["gate-comfyui"] and SMART not in b.backend.stopped
 
 
+@pytest.fixture
+def docker_that_fails(monkeypatch):
+    """Every docker call answers with an error, as a busy or restarting engine does."""
+    def run(argv, check=False, **_):
+        answered = subprocess.CompletedProcess(argv, 1, stdout="", stderr="the engine is busy")
+        if check:
+            answered.check_returncode()
+        return answered
+    monkeypatch.setattr("ordo.control.broker.subprocess.run", run)
+    return DockerBackend(project="ordo")
+
+
+@pytest.mark.parametrize("call", [
+    lambda backend: backend.stop("inference-engine-gpu"),
+    lambda backend: backend.list_services(),
+    lambda backend: backend.list_containers(),
+])
+def test_a_failed_docker_lookup_is_an_error_and_not_an_empty_answer(docker_that_fails, call):
+    with pytest.raises(subprocess.CalledProcessError, match="the engine is busy"):   # says why
+        call(docker_that_fails)
+
+
+def test_a_failed_listing_never_confirms_that_an_evicted_model_stopped(docker_that_fails):
+    sched = Scheduler(32)
+    sched.cache_idle("inference-engine-gpu", 28)
+    broker = Broker(sched, MockBackend())
+    broker.request(Job(id="render", vram_gb=30))
+    confirmed = []
+    sched.confirm_stopped = confirmed.append
+    broker.backend = docker_that_fails
+    with pytest.raises(subprocess.CalledProcessError):
+        broker.enforce_evictions()
+    assert confirmed == []
+
+
+def test_a_failed_stop_in_the_sweep_still_stops_and_records_the_other_expired_leases(tmp_path):
+    from ordo.control.lease_history import LeaseHistory
+
+    class FirstStopFails(MockBackend):
+        def stop(self, service):
+            if service == "first":
+                raise subprocess.CalledProcessError(1, ["docker", "ps"], stderr="the engine is busy")
+            super().stop(service)
+
+    hist = LeaseHistory(tmp_path / "h.jsonl", now_fn=lambda: 42.0)
+    sched = Scheduler(32)
+    b = Broker(sched, FirstStopFails(), history=hist)
+    b.request(Job("first", 10, "media"))
+    b.request(Job("second", 10, "media"))
+    sched.tick(4000)
+    assert sorted(b.sweep_leases()) == ["first", "second"]
+    assert "second" in b.backend.stopped
+    assert sorted(r["id"] for r in hist.tail() if r["outcome"] == "swept") == ["first", "second"]
+
+
+def _docker_busy(service):
+    raise subprocess.CalledProcessError(1, ["docker", "stop", service], stderr="the engine is busy")
+
+
+def test_a_job_admitted_while_an_eviction_stop_failed_starts_once_the_stop_is_confirmed():
+    """The resident may still be on the card, so the job's container waits; it must not wait forever."""
+    b = _broker_with_two_chat_models()
+    real_stop, b.backend.stop = b.backend.stop, _docker_busy
+    b.request(Job("render", 31.8, "media"))
+    assert "render" not in b.backend.started
+    b.backend.stop = real_stop
+    b.sweep_leases()
+    assert "render" not in b.backend.started                  # not confirmed stopped yet
+    b.backend.list_services = lambda: {"services": [{"id": FAST, "state": "running"}]}
+    b.enforce_evictions()                                      # the guard stops it and confirms
+    b.sweep_leases()
+    assert "render" in b.backend.started
+
+
+def test_a_swept_lease_whose_stop_failed_holds_the_card_until_the_stop_works():
+    """A restore beside a container that may still run is two tenants on one card."""
+    s = Scheduler(32)
+    s.cache_idle("inference-engine-gpu", 25)
+    b = Broker(s, MockBackend())
+    b.request(Job("render", 18, "media", est_seconds=30))
+    b.backend.started.clear()
+    real_stop, b.backend.stop = b.backend.stop, _docker_busy
+    s.tick(70)
+    assert b.sweep_leases() == ["render"]
+    b.request(Job("next", 18, "media"))                       # any reconcile, not only the sweep's
+    b.sweep_leases()
+    assert b.backend.started == []                            # nothing restored or started beside it
+    b.scheduler.register_standby("inference-engine-smart", 25)
+    assert b.swap_residents("inference-engine-smart", "inference-engine-gpu") == "busy"   # nor swapped in
+    b.backend.stop = real_stop
+    b.sweep_leases()                                          # the stop is tried again, and works
+    assert "render" in b.backend.stopped and b.backend.started
+
+
 @pytest.mark.parametrize("end", ["complete", "expire"])
 def test_the_agents_containers_of_a_lease_stop_before_the_model_comes_back(end):
     order = []
@@ -489,3 +584,27 @@ def test_the_agents_containers_of_a_lease_stop_before_the_model_comes_back(end):
     backend.docker_answers = True
     broker.sweep_leases()   # the timer's next tick
     assert order == ["stop the containers of every lease but []", "start inference-engine-gpu"]
+
+
+def test_a_failed_stray_stop_still_stops_the_other_strays_and_is_not_confirmed():
+    """Docker cannot stop "a" when it is evicted, nor on the guard's next tick; "b" was started again
+    from outside meanwhile."""
+    s = Scheduler(64)
+    s.cache_idle("a", 20)
+    s.cache_idle("b", 20)
+    b = Broker(s, MockBackend())
+    real_stop = b.backend.stop
+
+    def a_fails(service):
+        if service == "a":
+            _docker_busy(service)
+        real_stop(service)
+
+    b.backend.stop = a_fails
+    b.request(Job("render", 64, "media"))                      # evicts both; the stop of "a" fails
+    assert b.scheduler.status()["stopping_residents"] == ["a"]
+    b.backend.stopped.clear()
+    b.backend.list_services = lambda: {"services": [{"id": "a", "state": "running"}, {"id": "b", "state": "running"}]}
+    assert b.enforce_evictions() == ["a", "b"]
+    assert b.backend.stopped == ["b"]                           # the other stray is still stopped
+    assert b.scheduler.status()["stopping_residents"] == ["a"]  # and "a" is not confirmed

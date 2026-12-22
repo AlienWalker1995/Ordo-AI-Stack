@@ -846,10 +846,30 @@ START_CONFIRM_S = 10.0     # bound for confirming a started container is actuall
 RESTART_START_RETRY_BACKOFF_S = 5.0
 
 
+class DockerCommandFailed(subprocess.CalledProcessError):
+    """A docker command that exited non-zero, with docker's own reason in its message: callers report
+    str(e), and CalledProcessError's message stops at the exit status."""
+
+    def __str__(self) -> str:
+        return f"{super().__str__()} {(self.stderr or '').strip()}".rstrip()
+
+
+def _docker_output(argv: list[str]) -> str:
+    """stdout of a docker read; DockerCommandFailed when docker cannot answer."""
+    proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+    if proc.returncode != 0:
+        raise DockerCommandFailed(proc.returncode, argv, output=proc.stdout, stderr=proc.stderr)
+    return proc.stdout
+
+
 class ContainerLifecycleError(RuntimeError):
     """A stop/start cycle could not guarantee its end state: the container was still running
     after the exit-event-race bound, or it failed to come up after `docker start`. Carries the
     docker output so a caller can report WHY without re-reading the container."""
+
+
+# What a failed `docker stop` raises: docker could not answer, or could not confirm the end state.
+STOP_FAILURES = (subprocess.SubprocessError, ContainerLifecycleError, OSError)
 
 
 def _normalize_fractional_seconds(timestamp: str) -> str:
@@ -892,14 +912,13 @@ class DockerBackend:
 
     def _resolve(self, service: str) -> str | None:  # pragma: no cover - needs real docker
         """Compose service name -> running/stopped container name, or None if the service isn't in
-        this project. Uses the compose labels so the `-1` replica suffix is handled exactly."""
+        this project. Uses the compose labels so the `-1` replica suffix is handled exactly. A docker
+        that cannot answer raises: read as "no container", a stop would leave a model on the card."""
         service = self._guard(service)
-        proc = subprocess.run(
+        output = _docker_output(
             ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={self.project}",
-             "--filter", f"label=com.docker.compose.service={service}", "--format", "{{.Names}}"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
-        )
-        names = [n for n in proc.stdout.splitlines() if n.strip()]
+             "--filter", f"label=com.docker.compose.service={service}", "--format", "{{.Names}}"])
+        names = [n for n in output.splitlines() if n.strip()]
         return names[0] if names else None
 
     @staticmethod
@@ -1110,15 +1129,13 @@ class DockerBackend:
     def _project_ps(self, project: str | None = None) -> list[dict]:  # pragma: no cover - needs real docker
         """Every container of a compose project (this one by default) as {service, name, state,
         status, image}."""
-        proc = subprocess.run(
+        output = _docker_output(
             ["docker", "ps", "-a", "--no-trunc",
              "--filter", f"label=com.docker.compose.project={project or self.project}",
              "--format",
-             "{{.Label \"com.docker.compose.service\"}}\t{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t{{.ID}}"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
-        )
+             "{{.Label \"com.docker.compose.service\"}}\t{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t{{.ID}}"])
         rows = []
-        for line in proc.stdout.splitlines():
+        for line in output.splitlines():
             parts = line.split("\t")
             if len(parts) == 6 and parts[0]:
                 rows.append({"service": parts[0], "name": parts[1], "state": parts[2], "status": parts[3],
@@ -1216,11 +1233,8 @@ class DockerBackend:
         Harmonising either of these is a dashboard-facing change and belongs in its own slice, not
         smuggled into a port whose whole promise is that nothing user-facing moves.
         """
-        proc = subprocess.run(
-            ["docker", "ps", "-a", "--format", self.CONTAINER_PS_FORMAT],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
-        )
-        return [row for line in proc.stdout.splitlines() if (row := self.container_row(line))]
+        output = _docker_output(["docker", "ps", "-a", "--format", self.CONTAINER_PS_FORMAT])
+        return [row for line in output.splitlines() if (row := self.container_row(line))]
 
     # `docker ps` columns for list_containers, in the order container_row reads them.
     CONTAINER_PS_FORMAT = ("{{.Names}}\t{{.State}}\t{{.Image}}\t{{.Label \"com.docker.compose.project\"}}"
@@ -1531,6 +1545,12 @@ class Broker:
         # report that as a stray started from outside. Guarded by its own small lock.
         self._evicting: set[str] = set()
         self._evicting_lock = threading.Lock()
+        # Swept jobs whose container stop failed: the books have ended them, but they may still be
+        # on the card, so nothing starts or is restored until a retried stop works (reconcile).
+        self._unstopped: set[str] = set()
+        # Jobs admitted while an evicted resident's stop failed: their containers start once the
+        # eviction guard has confirmed every evicted resident stopped.
+        self._unstarted: list[str] = []
 
     @property
     def state_persisted(self) -> bool:
@@ -1603,9 +1623,12 @@ class Broker:
     def reconcile(self) -> bool:
         """Apply the scheduler's decisions. True when anything was admitted, evicted or restored.
         Callers hold the operation lock."""
+        if not self._card_is_clear():
+            return False
         # The agent's containers of a lease that ended come off the card before anything is started on
         # it. When docker fails here nothing is decided yet, so the next tick does it again.
         self.backend.stop_ended_lease_containers(self.scheduler.running_ids)
+        self._start_unstarted()
         rejected_before = set(self.scheduler.status()["rejected"])
         admitted, evicted = self.scheduler.pump()
         if admitted or evicted:
@@ -1617,18 +1640,27 @@ class Broker:
         if self.history:
             for job_id in set(self.scheduler.status()["rejected"]) - rejected_before:
                 self.history.rejected(job_id)
+        stop_failed = False
         if evicted:               # stop LRU-evicted idle residents first to free VRAM
             try:
                 for name in evicted:
-                    self.backend.stop(name)
-                    self.scheduler.confirm_stopped(name)
+                    try:
+                        self.backend.stop(name)
+                    except STOP_FAILURES as e:
+                        # It may still be loaded: it stays "stopping" (the gate waits on that) and the
+                        # eviction guard stops it again on its next tick.
+                        logger.error("could not stop the evicted resident %s (%s)", name, e)
+                        stop_failed = True
+                    else:
+                        self.scheduler.confirm_stopped(name)
             finally:
                 with self._evicting_lock:
                     self._evicting.difference_update(evicted)
-        for job_id in admitted:   # then start the newly-admitted jobs
-            self._start_service(job_id)
-            if self.history:
-                self.history.started(job_id, evicted=list(self.scheduler.evicted_residents))
+        if stop_failed:
+            self._unstarted.extend(admitted)
+        else:
+            for job_id in admitted:   # then start the newly-admitted jobs
+                self._start_admitted(job_id)
         # Finally, restore any evicted resident whose GPU-heavy work has drained (the second half of
         # the media-lease contract). take_restorable() only returns residents that fit now with an
         # empty queue, so this never thrashes the LLM between back-to-back renders.
@@ -1638,6 +1670,32 @@ class Broker:
         for name in restored:
             self._start_service(name)
         return bool(admitted or evicted or restored)
+
+    def _card_is_clear(self) -> bool:
+        """Stop again every swept job whose stop failed. False while one may still be running."""
+        for job_id in sorted(self._unstopped):
+            try:
+                self.backend.stop(job_id)
+            except STOP_FAILURES as e:
+                logger.error("could not stop %s's container again (%s); nothing starts until it stops", job_id, e)
+            else:
+                self._unstopped.discard(job_id)
+        return not self._unstopped
+
+    def _start_unstarted(self) -> None:
+        """Start the jobs held back by a failed eviction stop, once no evicted resident may be loaded."""
+        if not self._unstarted or self.scheduler.status()["stopping_residents"]:
+            return
+        held, self._unstarted = self._unstarted, []
+        running = set(self.scheduler.running_ids)
+        for job_id in held:
+            if job_id in running:   # a job that ended meanwhile has nothing to start
+                self._start_admitted(job_id)
+
+    def _start_admitted(self, job_id: str) -> None:
+        self._start_service(job_id)
+        if self.history:
+            self.history.started(job_id, evicted=list(self.scheduler.evicted_residents))
 
     def _start_service(self, service: str) -> None:
         """Start the container of an admitted job, or of a resident being restored or swapped in. An
@@ -1666,6 +1724,8 @@ class Broker:
         if not self.operation_lock.acquire(blocking=False):
             return "busy"
         try:
+            if not self._card_is_clear():
+                return "busy"   # a swept job's container may still be on the card
             result = self.scheduler.swap_residents(activate, replacing)
             if result in ("swapped", "deferred"):
                 self._persist()   # before the containers move: a restart mid-swap adopts the new books
@@ -1776,9 +1836,16 @@ class Broker:
         # before it starts it, so one that is running because it was just swapped in is not a stray.
         stopped_on_purpose = set(self.scheduler.evicted_residents) | set(self.scheduler.standby_residents)
         stray = sorted((stopped_on_purpose & running) - being_evicted)
+        still_running = set()
         for name in stray:
-            self.backend.stop(name)
-        for name in stopped_on_purpose - being_evicted:   # not running, or stopped just above
+            try:
+                self.backend.stop(name)
+            except STOP_FAILURES as e:
+                # It may still be on the card: not confirmed, so it stays "stopping" and is tried
+                # again on the next tick; the other strays are still stopped.
+                logger.error("could not stop %s, which runs while the scheduler holds it stopped (%s)", name, e)
+                still_running.add(name)
+        for name in stopped_on_purpose - being_evicted - still_running:   # not running, or stopped above
             self.scheduler.confirm_stopped(name)
         return stray
 
@@ -1798,7 +1865,13 @@ class Broker:
         try:
             expired = self.scheduler.sweep_expired_leases()
             for job_id in expired:
-                self.backend.stop(job_id)  # best-effort: ensure the stranded job's container is down
+                try:
+                    self.backend.stop(job_id)  # ensure the stranded job's container is down
+                except STOP_FAILURES as e:
+                    # The job is already ended in the books: the other expired jobs and their history
+                    # records still go ahead, and reconcile retries this stop before anything starts.
+                    logger.error("sweep: could not stop %s's container (%s)", job_id, e)
+                    self._unstopped.add(job_id)
                 if self.history:
                     self.history.ended(job_id, "swept")
             changed = self.reconcile()
