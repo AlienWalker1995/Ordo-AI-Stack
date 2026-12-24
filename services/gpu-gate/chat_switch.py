@@ -45,7 +45,7 @@ Configuration (env, all rendered by ordo/render/compose.py):
     SWITCH_RESIDENT_SERVICE, SWITCH_SMART_SERVICE  their compose services: the residents to swap
     SWITCH_LISTEN_PORT                        default 8080
     SWITCH_MIN_HOLD_S                         a model keeps the GPU this long while it has work (300)
-    SWITCH_BUSY_GRACE_S                       a model counts as busy this long after its last request (30)
+    SWITCH_BUSY_GRACE_S                       a model counts as busy this long after its last request (120)
     SWITCH_SMART_IDLE_S                       the smart model gives the GPU back after this idle (600)
     SWITCH_DRAIN_CAP_S                        longest wait for answers in progress before a swap (1200)
     SWITCH_READY_TIMEOUT_S                    longest wait for an engine's /health after a swap (900)
@@ -94,7 +94,7 @@ class SwitchConfig(gate.Config):
         self.services = {RESIDENT: gate._env("SWITCH_RESIDENT_SERVICE"), SMART: gate._env("SWITCH_SMART_SERVICE")}
         self.listen_port = int(gate._env_f("SWITCH_LISTEN_PORT", 8080))
         self.min_hold_seconds = gate._env_f("SWITCH_MIN_HOLD_S", 300.0)
-        self.busy_grace_seconds = gate._env_f("SWITCH_BUSY_GRACE_S", 30.0)
+        self.busy_grace_seconds = gate._env_f("SWITCH_BUSY_GRACE_S", 120.0)
         self.smart_idle_seconds = gate._env_f("SWITCH_SMART_IDLE_S", 600.0)
         self.drain_cap_seconds = gate._env_f("SWITCH_DRAIN_CAP_S", 1200.0)
         self.ready_timeout_seconds = gate._env_f("SWITCH_READY_TIMEOUT_S", 900.0)

@@ -122,7 +122,7 @@ The gateway effort tiers built earlier on this branch are removed.
 | Setting | Variable | Default |
 |---|---|---|
 | minimum hold after a swap, while the model has work | `SWITCH_MIN_HOLD_S` | 5 minutes |
-| a model still "has work" this long after its last request (a sequential caller's gap) | `SWITCH_BUSY_GRACE_S` | 30 seconds |
+| a model still "has work" this long after its last request (a sequential caller's gap) | `SWITCH_BUSY_GRACE_S` | 2 minutes |
 | smart idle drain | `SWITCH_SMART_IDLE_S` | 10 minutes |
 | wait for the card when a smart request arrives during other GPU work | `SWITCH_GPU_WAIT_S` | 60 minutes |
 | how long a swap ops-controller cannot do yet is asked again before the smart request is refused | `SWITCH_SWAP_RETRY_S` | 60 seconds |
