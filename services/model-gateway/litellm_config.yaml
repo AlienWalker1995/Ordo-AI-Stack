@@ -191,8 +191,8 @@ model_list:
       model: "openai/__SMART_WEIGHTS__"
       api_base: "__SMART_API_BASE__"
       api_key: "local"
-      timeout: 3600
-      stream_timeout: 3600
+      timeout: 90000  # 25 h: a request waits out a game stream that holds the GPU (chat-switch)
+      stream_timeout: 90000
       input_cost_per_token: __LOCAL_INPUT_COST_PER_TOKEN__
       output_cost_per_token: __LOCAL_OUTPUT_COST_PER_TOKEN__
       additional_drop_params: __SMART_ADDITIONAL_DROP_PARAMS__

@@ -510,6 +510,22 @@ async def test_resident_requests_fail_over_at_once_while_the_smart_model_waits_b
     assert smart.answered == ["s1"]
 
 
+@pytest.mark.asyncio
+async def test_a_smart_request_waits_out_a_game_stream_past_the_gpu_wait(harness):
+    """A game stream holds the card for as long as someone plays, so the smart request waits it out
+    however long it runs, instead of being refused after SWITCH_GPU_WAIT_S as behind a render."""
+    url, _, resident, smart, ops = await harness(SWITCH_GPU_WAIT_S="0.5")
+    ops.broker.request(Job("game-stream-job", 31.8, "game-stream"))
+    await _until(lambda: resident.up is False)
+    async with aiohttp.ClientSession() as s:
+        smart_request = asyncio.create_task(_chat(s, url, "smart", "s1"))
+        await _until(lambda: ops.swapped_to(SMART))
+        await asyncio.sleep(1.5)                                             # well past SWITCH_GPU_WAIT_S
+        assert not smart_request.done()
+        ops.broker.complete("game-stream-job")
+        assert await smart_request == (200, {"model": "smart", "id": "s1"})
+
+
 # --- 5. a swap that cannot be had ---------------------------------------------------------------------
 
 @pytest.mark.asyncio

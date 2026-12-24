@@ -77,6 +77,7 @@ RESIDENT = "resident"
 SMART = "smart"
 MODELS = (RESIDENT, SMART)
 CONTROL_PREFIX = "/_chat_switch"
+GAME_STREAM_KIND = "game-stream"  # the lease kind of a game streaming host (its stream lasts as long as the game)
 
 
 def _other(model: str) -> str:
@@ -383,6 +384,7 @@ class Switch:
             if answer == "deferred":
                 LOG.info("the smart model gets the GPU after other GPU work: resident requests fail over")
                 await self._set_behind_gpu_work(True)
+                await self._wait_out_game_streams()
             wait = self.cfg.gpu_wait_seconds if answer == "deferred" else self.cfg.ready_timeout_seconds
             if await self._wait_ready(SMART, wait):
                 self.last_smart_request = time.monotonic()
@@ -478,6 +480,21 @@ class Switch:
         if include_running:
             jobs += list(status.get("running") or [])
         return [job.get("id", "?") for job in jobs]
+
+    async def _wait_out_game_streams(self) -> None:
+        """A game stream holds the card for as long as someone plays (hours), so the smart requests wait it
+        out uncapped; SWITCH_GPU_WAIT_S counts from its end. A dead stream's lease expires, so this ends."""
+        while await self._game_stream_has_gpu():
+            await asyncio.sleep(self.cfg.tick_seconds)
+
+    async def _game_stream_has_gpu(self) -> bool:
+        try:
+            status = await self.arbiter.gpu()
+        except OPS_ERRORS as e:
+            LOG.warning("could not read the scheduler state: %s", e)
+            return False
+        jobs = list(status.get("running") or []) + list(status.get("queued") or [])
+        return any(job.get("kind") == GAME_STREAM_KIND for job in jobs)
 
     async def _wait_ready(self, model: str, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
