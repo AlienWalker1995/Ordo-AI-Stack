@@ -131,7 +131,7 @@
 # Compressed at the edge: neither upstream compresses its responses, and the phones reach these
 # sites through a Tailscale relay, so an uncompressed chat history (often 1 MB of JSON) or the
 # Webapp's 1.4 MB first-load bundle was the slow part. Caddy's default match covers only text,
-# JSON, JS and the like, never images or video, and leaves WebSocket upgrades alone.
+# JSON, JS, SVG and the like, never photos or video, and leaves WebSocket upgrades alone.
 # tests/test_edge_compression.py proves it on the pinned Caddy, streams included.
 # Args: <upstream>.
 (self_authenticating_service) {
