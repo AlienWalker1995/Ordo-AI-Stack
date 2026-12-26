@@ -127,10 +127,17 @@
 # Host and Origin reach the upstream untouched (no header_up): each of these services
 # checks them against, or builds its sign-in redirects from, its own public URL.
 # tests/test_caddyfile_invariants.py holds which sites may import this, and the pass-through.
+#
+# Compressed at the edge: neither upstream compresses its responses, and the phones reach these
+# sites through a Tailscale relay, so an uncompressed chat history (often 1 MB of JSON) or the
+# Webapp's 1.4 MB first-load bundle was the slow part. Caddy's default match covers only text,
+# JSON, JS and the like, never images or video, and leaves WebSocket upgrades alone.
+# tests/test_edge_compression.py proves it on the pinned Caddy, streams included.
 # Args: <upstream>.
 (self_authenticating_service) {
     import tls_tailnet
     import drop_sso_cookie
+    encode zstd gzip
     handle /healthz {
         respond "ok" 200
     }
