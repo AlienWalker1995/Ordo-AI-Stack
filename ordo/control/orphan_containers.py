@@ -64,7 +64,7 @@ def is_orphan(container: dict[str, Any], now: datetime) -> bool:
 
 def sweep(now: datetime | None = None) -> list[str]:
     """Remove every orphan container on the engine; returns their names. A failed listing raises;
-    a failed removal is skipped and tried again next sweep."""
+    a failed inspect logs and removes nothing; a failed removal is skipped and tried again next sweep."""
     now = now or datetime.now(UTC)
     listed = subprocess.run(["docker", "ps", "--all", "--quiet", "--no-trunc"],
                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=True)
@@ -74,6 +74,9 @@ def sweep(now: datetime | None = None) -> list[str]:
     inspected = subprocess.run(["docker", "inspect", *ids], capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=60)
     # A container removed between the listing and the inspect fails the call but the rest are printed.
+    # A total failure (non-zero exit, nothing on stdout) would otherwise parse as [] and be silent.
+    if inspected.returncode != 0 and not inspected.stdout.strip():
+        print(f"[orphans] docker inspect failed: {inspected.stderr.strip()}", flush=True)
     containers = json.loads(inspected.stdout or "[]")
     removed = []
     for container in containers:

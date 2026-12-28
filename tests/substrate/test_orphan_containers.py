@@ -67,3 +67,16 @@ def test_the_sweep_removes_only_the_orphans(monkeypatch):
     assert orphans.sweep(NOW) == ["left-behind"]
     assert ["docker", "rm", "--force", "old"] in calls
     assert not any(argv[:2] == ["docker", "rm"] and "new" in argv for argv in calls)
+
+
+def test_a_total_inspect_failure_is_logged_not_silent(monkeypatch, capsys):
+    class Result:
+        def __init__(self, stdout="", returncode=0, stderr=""):
+            self.stdout, self.stderr, self.returncode = stdout, stderr, returncode
+
+    monkeypatch.setattr(
+        orphans.subprocess, "run",
+        lambda argv, **_kw: Result("old\n") if argv[:2] == ["docker", "ps"]
+        else Result(returncode=1, stderr="Cannot connect to the Docker daemon"))
+    assert orphans.sweep(NOW) == []
+    assert "docker inspect failed: Cannot connect to the Docker daemon" in capsys.readouterr().out
