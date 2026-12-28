@@ -19,7 +19,7 @@ from ..render.hardware import detect
 from ..render.models_volume import DockerRunner, volume_files
 from ..render.plugins import PluginRegistry
 from ..secret_env import SecretFileError, read_secret
-from . import principals
+from . import orphan_containers, principals
 from .comfyui_reclaim import SWEEP_SECONDS as COMFYUI_RECLAIM_SECONDS
 from .gpus import gpu_indexes
 from .metrics import immutable_changes_loop
@@ -125,6 +125,19 @@ def cmd_serve(args: argparse.Namespace) -> int:  # pragma: no cover - binds a so
 
     if cp.netns_repair is not None:
         threading.Thread(target=_netns_loop, daemon=True, name="netns-repair").start()
+
+    # Containers nothing owns: an agent's or a test's `docker run` left behind (orphan_containers.py).
+    def _orphans_loop() -> None:
+        while True:
+            time.sleep(orphan_containers.SWEEP_SECONDS)
+            try:
+                removed = orphan_containers.sweep()
+                if removed:
+                    print(f"[orphans] removed {removed}: no compose project owns them", flush=True)
+            except Exception as e:  # noqa: BLE001 - the control plane must survive a sweep hiccup
+                print(f"[orphans] sweep error: {e}", flush=True)
+
+    threading.Thread(target=_orphans_loop, daemon=True, name="orphan-containers").start()
 
     # The immutable-path reading for GET /metrics (metrics.py). Its own thread: `docker diff` can take
     # longer than Prometheus waits for a scrape, so a scrape only reads the last reading.

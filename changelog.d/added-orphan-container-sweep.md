@@ -1,0 +1,1 @@
+- **ops-controller removes containers nothing owns.** A container with no compose project, left by an agent's or a test's `docker run`, is removed an hour after it stops, or after it has run for a day. A container labelled `ordo.keep`, a running lease container and Docker's own builders and extensions are left alone. The sweep runs every 10 minutes and logs what it removed.
