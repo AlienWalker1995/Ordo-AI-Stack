@@ -358,6 +358,7 @@ def residents_off_the_card(project: str, *,
 
 def container_health_check(project: str, *, rendered_services: set[str] | frozenset[str],
                            read_off_the_card: Callable[[str], frozenset[str]] | None = None,
+                           exclusions: dict[str, list[str]] | None = None,
                            settle_seconds: float = CONTAINER_SETTLE_SECONDS,
                            read: Callable[[str], list[dict[str, Any]]] | None = None,
                            sleep: Callable[[float], None] = time.sleep,
@@ -382,7 +383,14 @@ def container_health_check(project: str, *, rendered_services: set[str] | frozen
     made while the other chat model was loaded (2026-12-20). An engine that crashed while it had the
     card is not in that set, and one that is still running is judged as usual. The scheduler is read
     after the containers: it moves its books before it stops one, so a swap during the settle wait is
-    seen (an earlier read failed the deploy of 2026-12-21 on a healthy stack)."""
+    seen (an earlier read failed the deploy of 2026-12-21 on a healthy stack).
+
+    A service the render marks ``ordo.stops-while-running`` with another (``exclusions``, from
+    stack.stops_while_running) is stopped by the broker while its owner runs, and the serve loop's
+    guard keeps it stopped (the CPU fallback while the smart engine holds the chat slot): its frozen
+    stopped state describes that stop, so judging it failed every apply made in that state
+    (2026-12-28, review of #592). It is excused only while an owner actually runs; otherwise it is
+    judged as usual."""
     # Looked up at call time (not a default argument) so a test can replace the module's reader.
     read = read or read_container_states
     deadline = clock() + settle_seconds
@@ -404,11 +412,24 @@ def container_health_check(project: str, *, rendered_services: set[str] | frozen
     off_card = sorted(r["service"] for r in rows
                       if r["service"] in off_the_card and r["service"] not in leftovers
                       and r["state"] == "exited" and not r["oneoff"])
-    judged = [r for r in rows if r["service"] not in leftovers and r["service"] not in off_card]
+    # A service the render excludes from running beside an owner (the CPU fallback while the smart
+    # engine runs) is stopped by the broker and kept stopped by the serve loop's guard, so its frozen
+    # stopped state is excused exactly while an owner runs (broker.enforce_stops_while_running).
+    excl = exclusions or {}
+    held_down = {other for owner in excl
+                 if any(r["service"] == owner and r["state"] == "running" for r in rows)
+                 for other in excl[owner]}
+    guarded = sorted(r["service"] for r in rows
+                     if r["service"] in held_down and r["service"] not in leftovers
+                     and r["state"] == "exited" and not r["oneoff"])
+    judged = [r for r in rows if r["service"] not in leftovers and r["service"] not in off_card
+              and r["service"] not in guarded]
     leftover_note = (f"; stopped, no longer rendered: {', '.join(leftovers)} (`docker rm` them to clear)"
                      if leftovers else "")
     if off_card:
         leftover_note += f"; off the GPU by the scheduler: {', '.join(off_card)}"
+    if guarded:
+        leftover_note += f"; stopped while its owner runs: {', '.join(guarded)}"
     problems = container_problems(judged)
     if problems:
         return False, (f"! containers: {'; '.join(problems)} (read `docker logs ordo-<service>-1`)"

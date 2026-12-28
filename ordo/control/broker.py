@@ -37,7 +37,15 @@ import yaml
 
 from ..render import stack
 from ..render.changed_set import DockerState, RenderedService, RunningContainer, StackState, Staged
-from ..render.stack import compose_argv, lifecycle_group, load_compose, on_demand_services, plan_named, profiles_in
+from ..render.stack import (
+    compose_argv,
+    lifecycle_group,
+    load_compose,
+    on_demand_services,
+    plan_named,
+    profiles_in,
+    stops_while_running,
+)
 from .docker_policy import LEASE_LABEL
 from .logs import TAIL_DEFAULT, LogLine, instant, merge_streams
 from .scheduler import Job, Scheduler
@@ -1545,6 +1553,10 @@ class Broker:
         # report that as a stray started from outside. Guarded by its own small lock.
         self._evicting: set[str] = set()
         self._evicting_lock = threading.Lock()
+        # Held while a service with stops_while_running services is started, from the stop of those
+        # services to its own start, so the timer's guard (enforce_stops_while_running) never sees it
+        # down in between and starts them again.
+        self._exclusive_start_lock = threading.Lock()
         # Swept jobs whose container stop failed: the books have ended them, but they may still be
         # on the card, so nothing starts or is restored until a retried stop works (reconcile).
         self._unstopped: set[str] = set()
@@ -1704,15 +1716,51 @@ class Broker:
         missing; anything else is started if it names a container and is otherwise an abstract lease
         (`start` does nothing)."""
         try:
-            on_demand = service in on_demand_services(self.backend.rendered_compose())
+            doc = self.backend.rendered_compose()
         except (OSError, yaml.YAMLError) as e:
             logger.error("cannot read the rendered compose to start %s (%s); starting it as a plain service",
                       service, e)
-            on_demand = False
-        if on_demand:
-            self.backend.compose_up(service)
-        else:
-            self.backend.start(service)
+            doc = {}
+        excluded = stops_while_running(doc).get(service, [])
+        with self._exclusive_start_lock:
+            # Those services go down first: a stop that fails raises, and `service` does not start.
+            for other in excluded:
+                self.backend.stop(other)
+            if service in on_demand_services(doc):
+                self.backend.compose_up(service)
+            else:
+                self.backend.start(service)
+
+    def enforce_stops_while_running(self) -> list[str]:
+        """Keep each service's stops_while_running services (stack.STOPS_WHILE_RUNNING_LABEL) stopped
+        while it runs, and start them again once it is down. Returns what it stopped or started.
+
+        `_start_service` stops them before such a service starts; this catches the rest: one started
+        from outside (a whole-stack `up`), and the start again after the service went down by any
+        path (a swap back, an eviction, a crash). Called on the serve loop's timer, like
+        enforce_evictions. A start in progress holds `_exclusive_start_lock`, and then this tick does
+        nothing."""
+        if not self._exclusive_start_lock.acquire(blocking=False):
+            return []
+        try:
+            exclusions = stops_while_running(self.backend.rendered_compose())
+            if not exclusions:
+                return []
+            state = {row.get("id"): row.get("state")
+                     for row in (self.backend.list_services() or {}).get("services", [])}
+            running_owners = {owner for owner in exclusions if state.get(owner) == "running"}
+            held_down = {other for owner in running_owners for other in exclusions[owner]}
+            changed = []
+            for other in sorted({other for others in exclusions.values() for other in others}):
+                if other in held_down and state.get(other) == "running":
+                    self.backend.stop(other)
+                    changed.append(other)
+                elif other not in held_down and state.get(other) == "exited":
+                    self.backend.start(other)
+                    changed.append(other)
+            return changed
+        finally:
+            self._exclusive_start_lock.release()
 
     def swap_residents(self, activate: str, replacing: str) -> str:
         """Give the slot `replacing` has on the card to the standby resident `activate`: stop one,

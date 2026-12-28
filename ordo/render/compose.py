@@ -136,6 +136,8 @@ SMART_CHAT_MODEL = "local-chat-smart"
 # (ordo/render/stack.py), and its launcher loads only while ops-controller lists it among the
 # residents holding their place on the card (run-on-demand.sh).
 SMART_CHAT_PROFILE = "smart-chat"
+# The CPU chat fallback's service (services/inference-engine-cpu), which the smart engine stops while it runs.
+CPU_FALLBACK_SERVICE = "inference-engine-cpu"
 # The proxy in front of both GPU chat engines that swaps the GPU between them (services/gpu-gate/chat_switch.py).
 CHAT_SWITCH_SERVICE = "chat-switch"
 CHAT_SWITCH_PORT = 8080
@@ -1253,6 +1255,14 @@ def render_compose(*, nvidia_gpu: bool, llamacpp_backend: LlamaCppBackend,
             gate_name, gate_svc = _gpu_gate(ps, plugin, claims[ps.name], net=net,
                                             upstream_net=upstream_net, project=project)
             svcs[gate_name] = gate_svc
+
+    # The smart chat engine pins its routed experts in RAM (its catalog `ram_gb`), and the CPU fallback
+    # loads its model when local-chat fails over to it, which it does while the smart engine has the GPU
+    # chat slot. Together they need more than the Docker VM has, and pinned memory cannot be swapped:
+    # the VM stalls and takes the host with it (2026-12-27). So the fallback is down while the smart
+    # engine runs, and local-chat fails at once instead.
+    if SMART_CHAT_SERVICE in svcs and CPU_FALLBACK_SERVICE in svcs:
+        svcs[SMART_CHAT_SERVICE]["labels"][stack.STOPS_WHILE_RUNNING_LABEL] = CPU_FALLBACK_SERVICE
 
     # MCP servers: one compose service per image-backed record; hosted (url-only) servers render
     # nothing here (LiteLLM dials them directly).

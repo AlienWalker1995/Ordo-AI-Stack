@@ -108,6 +108,10 @@ def cmd_serve(args: argparse.Namespace) -> int:  # pragma: no cover - binds a so
                     print(f"[scheduler] ERROR: evicted resident(s) {stray} were running during a GPU "
                           f"lease (started outside the scheduler, e.g. a whole-stack compose up); "
                           f"stopped them again", flush=True)
+                moved = broker.enforce_stops_while_running()
+                if moved:
+                    print(f"[scheduler] stopped or started {moved}, which may only run while the service "
+                          f"that stops them is down", flush=True)
             except Exception as e:  # noqa: BLE001 — the control plane must survive a sweep hiccup
                 print(f"[scheduler] lease sweep error: {e}", flush=True)
 
