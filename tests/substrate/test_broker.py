@@ -6,6 +6,7 @@ import pytest
 
 from ordo.control.broker import Broker, DockerBackend, MockBackend
 from ordo.control.scheduler import Job, Scheduler
+from ordo.render import stack
 
 
 def _broker(vram=32):
@@ -245,6 +246,54 @@ def test_nothing_is_stopped_when_no_resident_is_evicted():
     b.scheduler.cache_idle("inference-engine-gpu", 25)
     assert b.enforce_evictions() == []
     assert b.backend.stopped == []
+
+
+# --- stops_while_running: a service that may not share the host with another --------------------------
+
+def _exclusive_stack():
+    """The smart engine, which keeps the CPU fallback down while it runs, and the fallback itself."""
+    doc = {"services": {
+        "inference-engine-smart": {"image": "ninfer",
+                                   "labels": {stack.ON_DEMAND_LABEL: "true",
+                                              stack.STOPS_WHILE_RUNNING_LABEL: "inference-engine-cpu"}},
+        "inference-engine-cpu": {"image": "llama"},
+    }}
+    backend = MockBackend(doc)
+    backend.stop("inference-engine-smart")         # standby: the constructor's `up --all` started it
+    backend.stopped.clear()
+    return Broker(Scheduler(32), backend)
+
+
+def _states(b):
+    return {row["id"]: row["state"] for row in b.backend.list_services()["services"]}
+
+
+def test_starting_the_service_stops_the_one_it_excludes_first():
+    b = _exclusive_stack()
+    b._start_service("inference-engine-smart")
+    assert b.backend.stopped == ["inference-engine-cpu"]
+    assert b.backend.compose_up_calls == ["inference-engine-smart"]
+    assert _states(b) == {"inference-engine-smart": "running", "inference-engine-cpu": "exited"}
+
+
+def test_the_guard_stops_an_excluded_service_started_from_outside_and_starts_it_once_the_owner_is_down():
+    b = _exclusive_stack()
+    assert b.enforce_stops_while_running() == []                 # owner down, fallback up: as it should be
+    b._start_service("inference-engine-smart")
+    b.backend.start("inference-engine-cpu")                      # a whole-stack `up -d` from outside
+    assert b.enforce_stops_while_running() == ["inference-engine-cpu"]
+    assert _states(b)["inference-engine-cpu"] == "exited"
+    b.backend.stop("inference-engine-smart")                     # the swap back, an eviction or a crash
+    assert b.enforce_stops_while_running() == ["inference-engine-cpu"]
+    assert _states(b)["inference-engine-cpu"] == "running"
+
+
+def test_the_guard_waits_while_a_start_is_in_progress():
+    b = _exclusive_stack()
+    b.backend.stop("inference-engine-cpu")
+    with b._exclusive_start_lock:                                # between the fallback's stop and the owner's start
+        assert b.enforce_stops_while_running() == []
+    assert _states(b)["inference-engine-cpu"] == "exited"
 
 
 # --- on-demand services: brought up by their own lease, never by the stack -----------------------------

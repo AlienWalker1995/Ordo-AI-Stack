@@ -71,6 +71,13 @@ def test_the_smart_engine_is_dormant_and_only_a_resident_swap_starts_it():
     assert "models-gguf:/models:ro" in svc["volumes"]
 
 
+def test_the_smart_engine_stops_the_cpu_fallback_while_it_runs():
+    services = _render(smart_model=SMART).compose_dict()["services"]
+    assert compose.CPU_FALLBACK_SERVICE in services                 # `plugins: auto` on a 102 GB host enables it
+    assert stack.stops_while_running({"services": services}) == {
+        compose.SMART_CHAT_SERVICE: [compose.CPU_FALLBACK_SERVICE]}
+
+
 def test_the_smart_engine_reads_its_own_env_under_the_launchers_names():
     rc = _render(smart_model=SMART)
     env = rc.compose_dict()["services"][compose.SMART_CHAT_SERVICE]["environment"]

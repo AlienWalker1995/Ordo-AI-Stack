@@ -141,6 +141,23 @@ def on_demand_services(doc: dict) -> set[str]:
     return found
 
 
+# On a service: the services (comma-separated) ops-controller keeps stopped while it runs, and
+# starts again once it is down (ordo/control/broker.py, enforce_stops_while_running).
+STOPS_WHILE_RUNNING_LABEL = "ordo.stops-while-running"
+
+
+def stops_while_running(doc: dict) -> dict[str, list[str]]:
+    """{service: the services its STOPS_WHILE_RUNNING_LABEL names} for every service that has one."""
+    found = {}
+    for name, service in services_of(doc).items():
+        labels = (service or {}).get("labels") or {}
+        value = str(labels.get(STOPS_WHILE_RUNNING_LABEL, "")) if isinstance(labels, dict) else ""
+        others = [other.strip() for other in value.split(",") if other.strip()]
+        if others:
+            found[name] = others
+    return found
+
+
 def services_of(doc: dict) -> dict:
     """The rendered compose's `services:` map ({} when it has none)."""
     return doc.get("services") or {}
