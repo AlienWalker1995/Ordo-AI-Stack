@@ -197,6 +197,45 @@ def test_the_scheduler_is_read_after_the_containers_settle():
     assert line.endswith("off the GPU by the scheduler: inference-engine-gpu")
 
 
+def test_a_service_the_guard_holds_down_while_its_owner_runs_is_listed_not_judged():
+    """The CPU fallback is stopped while the smart engine runs (the broker stops it and the serve
+    loop's guard keeps it stopped) and keeps the health status it had when it stopped. Judging it
+    failed every `ordo apply` made in that state (2026-12-28, review of #592)."""
+    rendered = RENDERED | {"inference-engine-smart", "inference-engine-cpu"}
+    rows = [_row("couchdb"), _row("inference-engine-smart"),
+            _row("inference-engine-cpu", state="exited", health="unhealthy", exit_code=137)]
+    ok, line = doctor.container_health_check(
+        "ordo", rendered_services=rendered, read=lambda p: rows,
+        exclusions={"inference-engine-smart": ["inference-engine-cpu"]})
+    assert ok, line
+    assert line == ("containers: 2 running, none unhealthy, restarting or failed; stopped while "
+                    "its owner runs: inference-engine-cpu")
+
+
+def test_a_held_down_service_is_judged_when_its_owner_is_not_running():
+    """The guard only holds the fallback down while the smart engine runs: with the engine down the
+    fallback should be up, and its stopped state is the problem it always was."""
+    rendered = RENDERED | {"inference-engine-smart", "inference-engine-cpu"}
+    rows = [_row("couchdb"),
+            _row("inference-engine-smart", state="exited", health="unhealthy", exit_code=137),
+            _row("inference-engine-cpu", state="exited", health=None, exit_code=0)]
+    ok, line = doctor.container_health_check(
+        "ordo", rendered_services=rendered, read=lambda p: rows,
+        exclusions={"inference-engine-smart": ["inference-engine-cpu"]})
+    assert not ok and "inference-engine-cpu is stopped" in line
+
+
+def test_a_held_down_service_that_is_running_is_still_judged():
+    """An apply can recreate the fallback beside a running engine for up to one lease tick before the
+    guard stops it: while it runs it is judged as usual."""
+    rendered = RENDERED | {"inference-engine-smart", "inference-engine-cpu"}
+    rows = [_row("inference-engine-smart"), _row("inference-engine-cpu", health="unhealthy")]
+    ok, line = doctor.container_health_check(
+        "ordo", rendered_services=rendered, read=lambda p: rows,
+        exclusions={"inference-engine-smart": ["inference-engine-cpu"]})
+    assert not ok and "inference-engine-cpu is unhealthy" in line
+
+
 def test_doctor_lets_the_containers_settle_before_it_calls_a_service(tmp_path, monkeypatch, capsys):
     """The apply of 2026-12-22 recreated model-gateway, and doctor's Open WebUI check reached it before it
     listened (connection refused), so the deploy failed on a stack that was fine a minute later. The
@@ -206,7 +245,7 @@ def test_doctor_lets_the_containers_settle_before_it_calls_a_service(tmp_path, m
 
     def stub(name, line):
         def check(*args, **kwargs):
-            calls.append(name)
+            calls.append((name, kwargs))
             return True, line
         return check
 
@@ -219,6 +258,9 @@ def test_doctor_lets_the_containers_settle_before_it_calls_a_service(tmp_path, m
     monkeypatch.chdir(tmp_path)   # a fresh checkout: doctor reads the example source
 
     assert cli.main(["doctor"]) == 0
-    assert calls[0] == "containers"
+    assert calls[0][0] == "containers"
+    # cmd_doctor wires the render's stops_while_running mapping into the container check, so the
+    # stopped CPU fallback is excused while the smart engine runs (review of #592).
+    assert "exclusions" in calls[0][1]
     out = capsys.readouterr().out
     assert out.index("open-webui: stubbed") < out.index("containers: stubbed")
